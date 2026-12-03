@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Clipz Desk Capture",
+  "version": "0.1.0",
+  "description": "Send the page you choose to your private Clipz Desk inbox.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "options_page": "options.html"
+}
