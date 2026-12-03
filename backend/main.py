@@ -16,6 +16,11 @@ from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 from dotenv import load_dotenv
 
+try:
+    from .url_policy import UnsafeDownloadURL, validate_storage_download_url
+except ImportError:  # Modal loads this file as a top-level module.
+    from url_policy import UnsafeDownloadURL, validate_storage_download_url
+
 load_dotenv()
 
 # External APIs
@@ -2104,6 +2109,9 @@ async def upload_video_api(request: Request, background_tasks: BackgroundTasks, 
 
 @app.get("/clips/{filename}")
 async def serve_clip(filename: str, download: bool = False, name: Optional[str] = None):
+    # Never allow path traversal segments into the clip storage path.
+    if not filename or filename in {".", ".."} or os.path.basename(filename) != filename:
+        raise HTTPException(400, "Invalid clip filename.")
     if modal_volume:
         try:
             modal_volume.reload()
@@ -2150,14 +2158,20 @@ async def download_clip_endpoint(url: str, name: Optional[str] = "clip"):
             }
         )
 
-    # 2. If it is an external URL (e.g. Supabase Storage), stream with attachment header
+    # 2. Only proxy media from this deployment's configured Supabase project.
+    # Redirects are disabled because each redirect target would require validation.
+    try:
+        safe_storage_url = validate_storage_download_url(url, SUPABASE_URL)
+    except UnsafeDownloadURL as exc:
+        raise HTTPException(400, str(exc)) from exc
+
     session = None
     try:
         import aiohttp
         session = aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=None, connect=20, sock_read=120)
         )
-        upstream = await session.get(url)
+        upstream = await session.get(safe_storage_url, allow_redirects=False)
     except Exception as e:
         if session:
             await session.close()
@@ -2168,6 +2182,8 @@ async def download_clip_endpoint(url: str, name: Optional[str] = "clip"):
         status = upstream.status
         upstream.release()
         await session.close()
+        if 300 <= status < 400:
+            raise HTTPException(502, "Clip storage returned a redirect; redirects are not followed for security.")
         raise HTTPException(502, f"Clip storage returned HTTP {status}.")
 
     async def file_stream():
