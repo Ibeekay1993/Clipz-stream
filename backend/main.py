@@ -29,6 +29,9 @@ logger = logging.getLogger("backend_core")
 app = FastAPI(title="Clipz-Stream Backend (Groq + Supabase Architecture)")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"], expose_headers=["Content-Disposition", "*"])
 
+from creator_api import router as creator_router
+app.include_router(creator_router)
+
 # Storage Configuration
 _STORAGE_ROOT = os.getenv("CLIPZ_STORAGE_DIR")
 if not _STORAGE_ROOT and os.path.exists("/root/storage"):
@@ -2057,20 +2060,28 @@ async def create_job_api(body: ProcessRequest, background_tasks: BackgroundTasks
     return {"job_id": job_id, "status": "processing"}
 
 @app.get("/api/jobs/status/{job_id}")
-async def get_job_status(job_id: str):
+async def get_job_status(job_id: str, request: Request):
+    # Job IDs are not authorization tokens. Verify the caller before returning
+    # any account-owned result, including rendered media URLs.
     _load_jobs_from_disk()
-    if job_id in JOBS:
-        return JOBS[job_id]
-
-    if supabase:
+    record = JOBS.get(job_id)
+    if record is None and supabase:
         try:
-            res = supabase.table("jobs").select("*").eq("job_id", job_id).execute()
-            if res.data and len(res.data) > 0:
-                return res.data[0]
+            res = supabase.table("jobs").select("*").eq("job_id", job_id).limit(1).execute()
+            record = res.data[0] if res.data else None
         except Exception as e:
             logger.warning(f"Failed to fetch job status from Supabase DB ({job_id}): {e}")
+    if record is None:
+        raise HTTPException(404, "Job not found")
 
-    raise HTTPException(404, "Job not found")
+    owner_id = record.get("user_id")
+    if owner_id:
+        caller_id, _ = verify_request_user(request)
+        if not caller_id:
+            raise HTTPException(401, "Sign in to view this processing job.")
+        if caller_id != owner_id:
+            raise HTTPException(403, "You do not have access to this processing job.")
+    return record
 
 @app.post("/api/upload")
 async def upload_video_api(request: Request, background_tasks: BackgroundTasks, file: UploadFile = File(...), num_clips: int = Form(3), clip_duration: str = Form("auto"), user_id: Optional[str] = Form(None), burn_captions: bool = Form(True), caption_style: str = Form("neon")):
