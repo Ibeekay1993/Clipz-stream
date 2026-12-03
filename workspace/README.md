@@ -20,22 +20,36 @@ Clipz Desk is a personal creator workspace added alongside the existing Clipz St
 
 The anon key is designed to be public. Never place a Supabase service-role key, database password, or AI provider secret in `config.js`, extension files or browser code.
 
-## Current implemented slice
+## Implemented in the current repository
 
 - Supabase email/password sign-up and sign-in.
-- Owner-scoped persistent source captures and drafts using RLS.
-- Capture URL, platform, title and selected text/notes.
-- Draft types for standalone posts, captions, replies, quote posts, threads and commentary.
-- Copy text, delete items and set manual planning dates.
-- Planner explicitly treats dates as reminders, not publishing jobs.
-- Link to the existing Clipz Studio interface.
+- Owner-scoped source captures and drafts using RLS.
+- AI content generation through authenticated POST /api/creator/generate; provider keys remain server-side.
+- AI tasks: posts, captions, replies, quote posts, threads, summaries and repurposing.
+- Existing Clipz video processing submission from Media Studio, with authenticated job-status polling and clip previews.
+- Job-status ownership checks for account-owned processing jobs.
+- Manual publishing history: mark a ready draft as published; no social account posting occurs.
+- PWA share target for receiving shared text and URLs on supported Android browsers.
+- Existing Clipz Studio link and processing pipeline remain in place.
 
-## Not yet implemented / deliberately not simulated
+## Required staging configuration
 
-- AI generation: needs a server-side endpoint and an owner-provided AI provider key in staging secret storage. The browser must never receive that secret.
-- Clipz media-service job adapter and asset synchronization.
-- Chrome extension authenticated capture flow and Android share target.
-- Transcript extraction, media download policy and secure upload limits.
-- Full E2E suite and staging deployment verification.
+- Apply both SQL migrations in order.
+- Set SUPABASE_URL and SUPABASE_KEY on the staging backend.
+- Set GROQ_API_KEY in the staging backend secret manager. Optionally set CLIPZ_WRITING_MODEL.
+- Deploy the updated FastAPI backend to a separate staging service and put that URL in workspace/config.js.
+- Configure workspace/config.js with the staging Supabase URL and public anon key.
+- Keep AI provider keys, Supabase service-role keys and database passwords out of browser code.
+
+## Still outstanding
+
+- Connect processed clips to a durable Clipz Desk media-library table and storage bucket.
+- Add upload support, file-size/type validation and retention controls to the Desk workflow.
+- Add transcript retrieval and media metadata synchronisation.
+- Improve inbox search, tags, collections and duplicate detection.
+- Expand the planner into a calendar view with reminder notifications.
+- Complete extension capture confirmation and test supported sites.
+- Add full automated backend/frontend tests, security review and end-to-end staging verification.
+- Review the existing backend download proxy for SSRF controls and audit tracked cookie/build artifacts.
 
 Do not expose this workspace publicly until the security items above are completed and tested. Existing Clipz Studio has its own backend and security findings; this new workspace migration does not fix those unrelated issues.
