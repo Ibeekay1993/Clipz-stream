@@ -1,0 +1,9 @@
+{
+  "name": "Clipz Desk",
+  "short_name": "Clipz Desk",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#10151f",
+  "theme_color": "#10151f",
+  "description": "Personal creator workspace"
+}
