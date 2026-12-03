@@ -5,15 +5,5 @@
   "display": "standalone",
   "background_color": "#10151f",
   "theme_color": "#10151f",
-  "description": "Personal creator workspace",
-  "share_target": {
-    "action": "./",
-    "method": "GET",
-    "enctype": "application/x-www-form-urlencoded",
-    "params": {
-      "title": "title",
-      "text": "text",
-      "url": "url"
-    }
-  }
+  "description": "Personal creator workspace"
 }
