@@ -2161,7 +2161,7 @@ async def download_clip_endpoint(url: str, name: Optional[str] = "clip"):
     # 2. Only proxy media from this deployment's configured Supabase project.
     # Redirects are disabled because each redirect target would require validation.
     try:
-        safe_storage_url = validate_storage_download_url(url, SUPABASE_URL)
+        safe_storage_url = await run_in_threadpool(validate_storage_download_url, url, SUPABASE_URL)
     except UnsafeDownloadURL as exc:
         raise HTTPException(400, str(exc)) from exc
 
