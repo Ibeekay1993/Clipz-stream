@@ -2240,11 +2240,13 @@ async def download_clip_endpoint(url: str, name: Optional[str] = "clip"):
 async def capabilities():
     cookie_file = os.getenv("YTDLP_COOKIES_FILE")
     has_cookie_file = bool(cookie_file and os.path.exists(cookie_file))
-    youtube_configured = bool(os.getenv("RAPIDAPI_KEY") or os.getenv("YTDLP_COOKIES_CONTENT") or os.getenv("YTDLP_PROXY") or has_cookie_file)
+    youtube_auth_configured = bool(os.getenv("YTDLP_COOKIES_CONTENT") or os.getenv("YTDLP_PROXY") or has_cookie_file)
     return {
         "upload_enabled": True,
-        "youtube_link_import_enabled": youtube_configured,
-        "youtube_message": "YouTube link import needs a configured ingestion provider. Upload MP4 files for the most reliable clipping."
+        # yt-dlp is part of the backend image; missing optional cookies must not hide URL import.
+        "youtube_link_import_enabled": True,
+        "youtube_auth_configured": youtube_auth_configured,
+        "youtube_message": "YouTube URL import is enabled. Some restricted or age-gated videos may require valid YouTube cookies."
     }
 @app.get("/health")
 def health():

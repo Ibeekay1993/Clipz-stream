@@ -333,14 +333,19 @@ function switchMobileTab(tabName) {
 
 function extractYoutubeId(url) {
     if (!url) return null;
-    const patterns = [
-        /(?:youtu\.be\/|v\/|u\/\w\/|embed\/|shorts\/|watch\?v=|&v=)([A-Za-z0-9_-]{11})/,
-    ];
-    for (const p of patterns) {
-        const m = url.match(p);
-        if (m && m[1] && m[1].length === 11) return m[1];
+    try {
+        const parsed = new URL(url.trim());
+        const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+        const allowed = ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be', 'www.youtu.be', 'youtube-nocookie.com', 'www.youtube-nocookie.com'];
+        if (!allowed.includes(host)) return null;
+        const queryId = parsed.searchParams.get('v');
+        if (queryId && /^[A-Za-z0-9_-]{11}$/.test(queryId)) return queryId;
+        const parts = parsed.pathname.split('/').filter(Boolean);
+        const id = (host === 'youtu.be' || host === 'www.youtu.be') ? parts[0] : (['live', 'shorts', 'embed', 'v'].includes((parts[0] || '').toLowerCase()) ? parts[1] : null);
+        return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+    } catch (_error) {
+        return null;
     }
-    return null;
 }
 
 async function onUrlInputChange(event) {
