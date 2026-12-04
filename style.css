@@ -1810,3 +1810,23 @@ select.form-input {
     .caption-style-options { gap: 8px !important; }
     .caption-style-btn { padding: 9px 11px; }
 }
+
+
+/* Error recovery actions */
+.error-card .error-content { min-width: 0; }
+.error-card .error-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+}
+.error-card .error-actions .btn {
+    min-height: 38px;
+    padding: 8px 14px;
+    font-size: 0.8125rem;
+}
+@media (max-width: 560px) {
+    .error-card { align-items: flex-start; }
+    .error-card .error-actions { width: 100%; }
+    .error-card .error-actions .btn { flex: 1 1 auto; }
+}
