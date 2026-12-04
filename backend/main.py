@@ -272,85 +272,54 @@ class IngestionBlockedError(Exception):
     pass
 
 def download_video_ingest(url: str, out_dir: str, job_id: str = None) -> str:
+    """Download a source video using yt-dlp. YouTube no longer depends on RapidAPI."""
     if is_youtube_url(url):
         url = normalize_youtube_url(url)
+
+    os.makedirs(out_dir, exist_ok=True)
     out_file = os.path.join(out_dir, f"video_{uuid.uuid4().hex[:8]}.mp4")
+    is_youtube = is_youtube_url(url)
+    if job_id:
+        push_job_update(job_id, progress=8, current_step="Importing video from YouTube..." if is_youtube else "Importing video from source platform...")
 
-    # 1. If it's Twitch, Kick, or other streaming platforms, use yt-dlp's native platform extractors
-    if not is_youtube_url(url):
-        if job_id: push_job_update(job_id, progress=10, current_step="Ingesting stream from Twitch/Kick/Web platform...")
-        logger.info(f"Using yt-dlp multi-platform downloader for non-YouTube URL: {url}")
-        ydl_opts = {
-            "format": "bestvideo[height>=1080][vcodec*=avc1]+bestaudio[ext=m4a]/bestvideo[height>=1080]+bestaudio/bestvideo+bestaudio/best[height>=720]/best",
-            "merge_output_format": "mp4",
-            "final_ext": "mp4",
-            "outtmpl": out_file,
-            "quiet": True,
-            "no_warnings": True,
-            "retries": 3,
-            "socket_timeout": 30,
-        }
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                ydl.download([url])
-            if os.path.exists(out_file) and os.path.getsize(out_file) > 100_000:
-                if job_id: push_job_update(job_id, progress=20, current_step="Stream ingestion completed successfully.")
-                return out_file
-        except Exception as ye:
-            logger.warning(f"yt-dlp multi-platform ingest failed: {ye}")
-            raise Exception(f"Could not ingest stream from {url}: {ye}. Please use 'Upload Video File' instead.")
-
-    vid_match = re.search(r'(?:v=|\/)([0-9A-Za-z_-]{11})', url)
-    if not vid_match:
-        raise Exception("Could not parse YouTube video ID from URL")
-
-    v_id = vid_match.group(1)
-
-    rapidapi_key = os.getenv("RAPIDAPI_KEY")
-    if not rapidapi_key:
-        raise Exception("RAPIDAPI_KEY is missing from environment. Please add it to Modal Secrets.")
-
-    headers = {
-        'x-rapidapi-host': 'cloud-api-hub-youtube-downloader.p.rapidapi.com',
-        'x-rapidapi-key': rapidapi_key
+    ydl_opts = {
+        "format": "bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best",
+        "merge_output_format": "mp4",
+        "outtmpl": out_file,
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "retries": 3,
+        "fragment_retries": 3,
+        "socket_timeout": 45,
+        "continuedl": True,
     }
+    cookiefile = _cookiefile_path() if is_youtube else None
+    if cookiefile:
+        ydl_opts["cookiefile"] = cookiefile
+    proxy = os.getenv("YTDLP_PROXY")
+    if proxy:
+        ydl_opts["proxy"] = proxy
 
-    if job_id: push_job_update(job_id, progress=5, current_step="Connecting to high-speed ingest network...")
-
-    api_url = f"https://cloud-api-hub-youtube-downloader.p.rapidapi.com/download?id={v_id}"
-    logger.info(f"Fetching video info from API for {v_id}")
-    req = requests.get(api_url, headers=headers, timeout=20)
-
-    if req.status_code != 200 or (isinstance(req.json(), dict) and 'error' in req.json()):
-        raise Exception("Failed to fetch video stream from RapidAPI. Please use 'Upload Video File' instead.")
-
-    data = req.json()
-    formats = data if isinstance(data, list) else data.get('formats', [])
-    combined = [f for f in formats if str(f.get('acodec')) != 'none' and str(f.get('vcodec')) != 'none']
-
-    if not combined:
-        raise Exception("No combined audio/video streams found. Please use 'Upload Video File' instead.")
-
-    combined.sort(key=lambda x: int(x.get('height') or 0), reverse=True)
-    best_stream = combined[0]
-    stream_url = best_stream.get('url')
-
-    if not stream_url:
-        raise Exception("Stream URL was empty from API.")
-
-    if job_id: push_job_update(job_id, progress=10, current_step=f"Downloading high-resolution source video ({best_stream.get('height')}p)...")
-    logger.info(f"Downloading {best_stream.get('height')}p stream...")
-
-    stream_resp = requests.get(stream_url, stream=True, timeout=30)
-    if stream_resp.status_code == 200:
-        with open(out_file, "wb") as f_out:
-            for chunk in stream_resp.iter_content(chunk_size=1024*1024):
-                if chunk: f_out.write(chunk)
-        if os.path.getsize(out_file) > 100_000:
-            if job_id: push_job_update(job_id, progress=20, current_step="Video ingestion completed successfully.")
-            return out_file
-
-    raise Exception(f"Ingestion failed for {url}: Could not download media streams. Please use 'Upload Video File' instead.")
+    try:
+        logger.info("Starting yt-dlp ingestion for %s", "YouTube" if is_youtube else "non-YouTube source")
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            ydl.download([url])
+        candidates = [out_file, out_file + ".mp4", os.path.splitext(out_file)[0] + ".mp4"]
+        downloaded = next((path for path in candidates if os.path.exists(path) and os.path.getsize(path) > 100_000), None)
+        if not downloaded:
+            raise RuntimeError("The downloader finished without producing a valid video file.")
+        if downloaded != out_file:
+            os.replace(downloaded, out_file)
+        if job_id:
+            push_job_update(job_id, progress=20, current_step="Video import completed successfully.")
+        return out_file
+    except Exception as exc:
+        logger.exception("yt-dlp ingestion failed")
+        message = str(exc)
+        if is_youtube and ("Sign in to confirm" in message or "bot" in message.lower() or "403" in message):
+            raise IngestionBlockedError("YouTube blocked this server request. Configure a valid YTDLP_COOKIES_CONTENT or YTDLP_COOKIES_FILE in the backend secret settings, then retry. You can also upload the video file directly.") from exc
+        raise RuntimeError(f"Could not import this video: {message}. Try another source or upload the video file.") from exc
 
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be", "youtube-nocookie.com", "www.youtube-nocookie.com"}
 YOUTUBE_VIDEO_ID_RE = re.compile(r"^[0-9A-Za-z_-]{11}$")

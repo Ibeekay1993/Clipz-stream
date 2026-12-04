@@ -1677,3 +1677,12 @@ select.form-input {
     white-space: nowrap;
     border-width: 0;
 }
+
+
+/* Mobile wizard controls: keep actions in document flow so they never cover settings. */
+@media (max-width: 768px) {
+  .action-bar { position: static !important; bottom: auto !important; z-index: auto !important; margin-top: 18px; padding: 14px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); }
+  .wizard-panel { padding-bottom: 18px; }
+  .wizard-panel .card { scroll-margin-bottom: 90px; }
+  .action-bar .btn { min-height: 50px; }
+}
