@@ -2,6 +2,7 @@
 const MODAL_BASE_URL = "https://ibeekay1993--clipz-stream-fastapi-app.modal.run";
 
 let selectedFile = null;
+let selectedFilePreviewUrl = null;
 let currentWizardStep = 1;
 let currentSession = null;
 let burnCaptionsEnabled = true;
@@ -225,7 +226,14 @@ function goToWizardStep(stepNum) {
             }
             document.getElementById('video-preview-title').innerText = selectedFile.name;
             document.getElementById('video-preview-author').innerText = `File Upload • ${(selectedFile.size / (1024 * 1024)).toFixed(1)}MB`;
-            document.getElementById('video-preview-thumb').src = "https://images.unsplash.com/photo-1574717024653-61fd2cf4d44d?auto=format&fit=crop&w=400&q=80";
+            const previewVideo = document.getElementById('video-preview-file');
+            const previewImage = document.getElementById('video-preview-thumb');
+            if (previewImage) previewImage.style.display = 'none';
+            if (previewVideo && selectedFilePreviewUrl) {
+                previewVideo.src = selectedFilePreviewUrl;
+                previewVideo.style.display = 'block';
+                previewVideo.load();
+            }
             if (card) card.style.display = 'flex';
         } else {
             const urlInput = document.getElementById('yt-url-input');
@@ -239,7 +247,10 @@ function goToWizardStep(stepNum) {
                 showError("Invalid YouTube URL. Please check the link or upload the video file directly.");
                 return;
             }
-            document.getElementById('video-preview-thumb').src = `https://img.youtube.com/vi/${ytId}/hqdefault.jpg`;
+            const previewVideo = document.getElementById('video-preview-file');
+            const previewImage = document.getElementById('video-preview-thumb');
+            if (previewVideo) { previewVideo.pause(); previewVideo.removeAttribute('src'); previewVideo.style.display = 'none'; }
+            if (previewImage) { previewImage.src = 'https://img.youtube.com/vi/' + ytId + '/hqdefault.jpg'; previewImage.style.display = 'block'; }
             document.getElementById('video-preview-title').innerText = "YouTube Video Stream";
             document.getElementById('video-preview-author').innerText = "Waiting for cloud import";
             if (card) card.style.display = 'flex';
@@ -404,7 +415,9 @@ function handleFileDrop(event) {
 }
 
 function setFile(file) {
+    if (selectedFilePreviewUrl) URL.revokeObjectURL(selectedFilePreviewUrl);
     selectedFile = file;
+    selectedFilePreviewUrl = URL.createObjectURL(file);
     document.getElementById('dropzone-title').innerText = file.name;
     document.getElementById('dropzone-subtitle').innerText = `Size: ${(file.size / (1024 * 1024)).toFixed(1)} MB — ${file.type || 'video'}`;
     document.getElementById('file-action-container').style.display = 'block';
@@ -539,17 +552,6 @@ async function handleFileUploadSubmit() {
     if (!selectedFile) return;
     dismissError();
 
-    const MAX_FILE_SIZE_MB = 100;
-    const SOFT_RECOMMEND_MB = 500;
-    if (selectedFile.size > SOFT_RECOMMEND_MB * 1024 * 1024) {
-        showError(`File too large (${(selectedFile.size / (1024 * 1024)).toFixed(1)}MB). For videos over ${SOFT_RECOMMEND_MB}MB, use a YouTube link instead.`);
-        return;
-    }
-    if (selectedFile.size > MAX_FILE_SIZE_MB * 1024 * 1024) {
-        showError(`File too large (${(selectedFile.size / (1024 * 1024)).toFixed(1)}MB). The upload limit is ${MAX_FILE_SIZE_MB}MB.`);
-        return;
-    }
-
     const numClips = parseInt(document.getElementById('clips-count').value) || 3;
     const clipDuration = document.getElementById('clip-duration') ? document.getElementById('clip-duration').value : 'auto';
     showProgress("Uploading video...", 10);
@@ -600,8 +602,13 @@ function resetApp() {
         const ytInput = document.getElementById('yt-url-input');
         if (ytInput) ytInput.value = '';
         selectedFile = null;
+        if (selectedFilePreviewUrl) { URL.revokeObjectURL(selectedFilePreviewUrl); selectedFilePreviewUrl = null; }
+        const previewVideo = document.getElementById('video-preview-file');
+        if (previewVideo) { previewVideo.pause(); previewVideo.removeAttribute('src'); previewVideo.load(); previewVideo.style.display = 'none'; }
+        const previewImage = document.getElementById('video-preview-thumb');
+        if (previewImage) previewImage.style.display = 'block';
         document.getElementById('dropzone-title').innerText = "Drag & drop video here";
-        document.getElementById('dropzone-subtitle').innerText = "MP4, MKV, or WEBM — up to 100MB";
+        document.getElementById('dropzone-subtitle').innerText = "MP4, MKV, or WEBM — select your video (server capacity applies)";
         document.getElementById('file-action-container').style.display = 'none';
         document.getElementById('progress-card').style.display = 'none';
         resultsSection.style.display = 'none';
