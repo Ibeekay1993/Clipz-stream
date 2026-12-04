@@ -619,6 +619,49 @@ def get_duration(video_path: str) -> float:
         logger.warning(f"Could not probe video duration for {video_path}: {e}")
         return 0.0
 
+def probe_source_media(path: str) -> dict:
+    """Return validated source-media metadata for render diagnostics."""
+    if not path or not os.path.isfile(path):
+        raise RuntimeError("The source video file is missing or unavailable.")
+    size_bytes = os.path.getsize(path)
+    if size_bytes <= 1024:
+        raise RuntimeError(f"The source video file is empty or incomplete ({size_bytes} bytes).")
+
+    ffprobe_bin = resolve_media_binary("FFPROBE_BINARY", "ffprobe")
+    result = subprocess.run(
+        [
+            ffprobe_bin, "-v", "error",
+            "-show_entries", "stream=codec_type,width,height:format=duration,format_name",
+            "-of", "json", path,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or "ffprobe could not read the media file").strip()[-500:]
+        raise RuntimeError(f"The source video is not readable: {detail}")
+
+    payload = json.loads(result.stdout or "{}")
+    streams = payload.get("streams") or []
+    video_streams = [stream for stream in streams if stream.get("codec_type") == "video"]
+    audio_streams = [stream for stream in streams if stream.get("codec_type") == "audio"]
+    duration = float((payload.get("format") or {}).get("duration") or 0)
+    if not video_streams:
+        raise RuntimeError("The selected source does not contain a readable video stream.")
+    if duration <= 0:
+        raise RuntimeError("The selected source has an invalid or unavailable duration.")
+
+    return {
+        "path": path,
+        "size_bytes": size_bytes,
+        "duration": duration,
+        "video_streams": len(video_streams),
+        "audio_streams": len(audio_streams),
+        "format_name": (payload.get("format") or {}).get("format_name"),
+    }
+
+
 def validate_rendered_mp4(path: str, expected_min_duration: float = 0.5) -> None:
     if not os.path.exists(path):
         raise Exception("Rendered MP4 was not created")
@@ -1874,8 +1917,22 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                         else:
                             raise
 
-                    adj_start = float(clip['startSec']) - use_start
-                    adj_end = float(clip['endSec']) - use_start
+                    source_info = probe_source_media(sec_path)
+                    adj_start = max(0.0, float(clip['startSec']) - use_start)
+                    adj_end = min(source_info["duration"], float(clip['endSec']) - use_start)
+                    if adj_end <= adj_start:
+                        raise RuntimeError(
+                            f"Clip {i + 1} has an invalid time range for the downloaded source "
+                            f"({adj_start:.2f}s to {adj_end:.2f}s; source duration "
+                            f"{source_info['duration']:.2f}s)."
+                        )
+                    logger.info(
+                        "Render source validated: job=%s clip=%s path=%s size_bytes=%s "
+                        "duration=%.3f video_streams=%s audio_streams=%s clip_start=%.3f clip_end=%.3f",
+                        job_id, i + 1, sec_path, source_info["size_bytes"],
+                        source_info["duration"], source_info["video_streams"],
+                        source_info["audio_streams"], adj_start, adj_end,
+                    )
 
                     w_for_clip = []
                     if burn_captions:
@@ -1894,9 +1951,24 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
 
                     clip_url = transcode_and_upload(sec_path, adj_start, adj_end, fpath, words=w_for_clip, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token)
                 else:
-                    start_sec = float(clip['startSec'])
+                    source_info = probe_source_media(vpath)
+                    start_sec = max(0.0, float(clip['startSec']))
+                    end_sec = min(source_info["duration"], float(clip['endSec']))
+                    if end_sec <= start_sec:
+                        raise RuntimeError(
+                            f"Clip {i + 1} has an invalid time range "
+                            f"({start_sec:.2f}s to {end_sec:.2f}s; source duration "
+                            f"{source_info['duration']:.2f}s)."
+                        )
+                    logger.info(
+                        "Render source validated: job=%s clip=%s path=%s size_bytes=%s "
+                        "duration=%.3f video_streams=%s audio_streams=%s clip_start=%.3f clip_end=%.3f",
+                        job_id, i + 1, vpath, source_info["size_bytes"],
+                        source_info["duration"], source_info["video_streams"],
+                        source_info["audio_streams"], start_sec, end_sec,
+                    )
                     words_for_render = source_captions_from_clip(clip, start_sec) if burn_captions else []
-                    clip_url = transcode_and_upload(vpath, start_sec, float(clip['endSec']), fpath, words=words_for_render, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token)
+                    clip_url = transcode_and_upload(vpath, start_sec, end_sec, fpath, words=words_for_render, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token)
 
                 if clip_url.startswith("/clips/"):
                     clip_url = f"{base}{clip_url}"
@@ -1915,6 +1987,7 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                     clips_out[idx] = res_data
                 else:
                     errMsg = err[0] if err else "unknown error"
+                    clip_errors.append(f"Clip {idx + 1} initial render: {errMsg}")
         # Retry any failed clips with a centered-crop safe fallback so all requested clips are delivered
         for idx in range(len(clips_out)):
             if clips_out[idx] is None and idx < len(clips):
@@ -1973,11 +2046,13 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                             os.remove(fpath + ".ass")
                         except OSError as cleanup_error:
                             logger.warning(f"Could not remove subtitle temp file {fpath}.ass: {cleanup_error}")
-                    logger.error(f"Retry render also failed for clip {idx + 1}: {retry_err}")
+                    logger.exception("Retry render failed for job %s clip %s", job_id, idx + 1)
+                    clip_errors.append(f"Clip {idx + 1} retry: {retry_err}")
 
         clips_out = [c for c in clips_out if c is not None]
         if not clips_out:
-            detail = "; ".join(clip_errors) if clip_errors else "all clips failed before transcoding"
+            detail = "; ".join(clip_errors) if clip_errors else "No clip render results were returned."
+            logger.error("All render attempts failed for job %s. Per-clip diagnostics: %s", job_id, detail)
             raise Exception(f"No clips could be rendered into MP4 output. {detail}")
 
         if modal_volume:
