@@ -2131,9 +2131,21 @@ async def upload_video_api(request: Request, background_tasks: BackgroundTasks, 
         logger.info(f"Queued uploaded file background task for job {job_id}")
 
         return {"job_id": job_id, "status": "processing"}
+    except HTTPException:
+        try:
+            if os.path.exists(vpath):
+                os.remove(vpath)
+        except OSError:
+            logger.warning("Could not remove incomplete upload file for job %s", job_id)
+        raise
     except Exception as e:
-        logger.error(f"Upload failed: {e}")
-        raise HTTPException(500, str(e))
+        try:
+            if os.path.exists(vpath):
+                os.remove(vpath)
+        except OSError:
+            logger.warning("Could not remove incomplete upload file for job %s", job_id)
+        logger.exception("Upload failed for job %s", job_id)
+        raise HTTPException(500, "The video could not be accepted. Please retry the upload.") from e
 
 @app.get("/clips/{filename}")
 async def serve_clip(filename: str, download: bool = False, name: Optional[str] = None):
