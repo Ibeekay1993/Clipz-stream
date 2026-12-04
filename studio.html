@@ -100,7 +100,7 @@
                         <input type="file" id="file-input" accept="video/mp4,video/mkv,video/webm" style="display: none;" onchange="handleFileSelect(event)">
                         <div class="dropzone-icon"><i class="fa-solid fa-film"></i></div>
                         <div class="dropzone-title" id="dropzone-title">Drag & drop video here</div>
-                        <div class="dropzone-subtitle" id="dropzone-subtitle">MP4, MKV, or WEBM — up to 100MB</div>
+                        <div class="dropzone-subtitle" id="dropzone-subtitle">MP4, MKV, or WEBM — select your video</div>
                         <button type="button" class="btn btn-secondary">Browse File</button>
                     </div>
                     <div id="file-action-container" style="display: none; margin-top: 12px;">
@@ -123,6 +123,7 @@
                 <div class="video-preview" id="video-ingest-card" style="display: none;">
                     <div class="video-thumb">
                         <img id="video-preview-thumb" src="" alt="Video thumbnail">
+                        <video id="video-preview-file" controls playsinline preload="metadata" style="display:none; width:100%; height:100%; object-fit:cover; border-radius:inherit;"></video>
                     </div>
                     <div class="video-meta">
                         <span class="video-meta-status"><i class="fa-solid fa-circle-check"></i> Imported</span>
