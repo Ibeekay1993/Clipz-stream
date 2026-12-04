@@ -445,7 +445,7 @@ function showProgress(stepMsg, pct) {
     document.getElementById('progress-card').style.display = 'block';
     document.getElementById('error-card').style.display = 'none';
     document.getElementById('results-section').style.display = 'none';
-    document.getElementById('progress-step').innerText = stepMsg;
+    document.getElementById('progress-step').innerText = progressHeadlineFor(stepMsg, clampedPct);
     const sub = document.getElementById('progress-sub');
     if (sub) sub.innerText = progressSubtitleFor(stepMsg, clampedPct);
     document.getElementById('progress-pct').innerText = `${clampedPct}%`;
@@ -497,13 +497,22 @@ function setProcessingState(active) {
     });
 }
 
-function progressSubtitleFor(stepMsg, pct) {
+function progressHeadlineFor(stepMsg, pct) {
     const text = String(stepMsg || '').toLowerCase();
-    if (text.includes('download') || text.includes('ingest') || pct < 25) return 'Importing the highest quality source available.';
-    if (text.includes('transcrib') || text.includes('caption')) return 'Aligning speech timestamps for accurate burned-in captions.';
-    if (text.includes('analysis') || text.includes('moment') || text.includes('scor')) return 'Ranking hooks, emotion, questions, and payoff moments.';
-    if (text.includes('render') || text.includes('transcod') || pct > 70) return 'Reframing speakers and exporting vertical MP4 clips.';
-    return 'Processing your video with the cloud clipping engine.';
+    if (text.includes('complete') || pct >= 96) return 'Your clips are ready.';
+    if (text.includes('render') || text.includes('transcod') || pct >= 70) return 'Finalizing your clips...';
+    if (text.includes('vertical') || text.includes('clip') || pct >= 50) return 'Creating your vertical clips...';
+    if (text.includes('analysis') || text.includes('moment') || text.includes('scor') || pct >= 35) return 'Finding the best moments...';
+    if (text.includes('transcrib') || text.includes('caption') || pct >= 20) return 'Transcribing your video...';
+    return 'Importing your video...';
+}
+
+function progressSubtitleFor(stepMsg, pct) {
+    if (pct >= 70) return 'Rendering and preparing your clips for download.';
+    if (pct >= 50) return 'Turning the selected moments into vertical clips.';
+    if (pct >= 30) return 'Identifying the strongest moments in your video.';
+    if (pct >= 15) return 'Preparing an accurate transcript.';
+    return 'Checking your video and preparing it for processing.';
 }
 
 function dismissError() {
@@ -512,8 +521,21 @@ function dismissError() {
 
 function normalizeErrorMessage(msg) {
     const text = String(msg || "");
-    if (text.includes("Sign in to confirm") || text.includes("bot check")) {
-        return "YouTube media stream requires cookies. Please try another video link or use Upload Video File.";
+    const lower = text.toLowerCase();
+    if (text.includes("Sign in to confirm") || lower.includes("bot check")) {
+        return "This video source could not be accessed. Try another video link or upload the video file directly.";
+    }
+    if (
+        lower.includes("no clips could be rendered") ||
+        lower.includes("all clips failed") ||
+        lower.includes("ffmpeg") ||
+        lower.includes("ffprobe") ||
+        lower.includes("rapidapi") ||
+        lower.includes("httpsconnectionpool") ||
+        lower.includes("before transcoding") ||
+        lower.includes("read timed out")
+    ) {
+        return "We couldn't generate clips from this video source. Please retry or choose another video. Your original video has not been changed.";
     }
     return text;
 }
