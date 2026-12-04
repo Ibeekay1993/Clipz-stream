@@ -8,6 +8,7 @@ let currentSession = null;
 let burnCaptionsEnabled = true;
 let selectedCaptionStyle = 'neon';
 let isProcessingJob = false;
+let retryLastAction = null;
 
 document.addEventListener('DOMContentLoaded', () => {
     initializeAuth();
@@ -516,7 +517,34 @@ function progressSubtitleFor(stepMsg, pct) {
 }
 
 function dismissError() {
-    document.getElementById('error-card').style.display = 'none';
+    const card = document.getElementById('error-card');
+    if (card) card.style.display = 'none';
+}
+
+async function retryFailedAction() {
+    if (isProcessingJob || typeof retryLastAction !== 'function') return;
+    dismissError();
+    try {
+        await retryLastAction();
+    } catch (error) {
+        showError(error && error.message ? error.message : 'We could not retry this action. Please try again.');
+    }
+}
+
+function backToUpload() {
+    if (pollingInterval) {
+        clearInterval(pollingInterval);
+        pollingInterval = null;
+    }
+    setProcessingState(false);
+    const progress = document.getElementById('progress-card');
+    const workspace = document.getElementById('interactive-workspace');
+    const results = document.getElementById('results-section');
+    if (progress) progress.style.display = 'none';
+    if (workspace) workspace.style.display = 'none';
+    if (results) results.style.display = 'none';
+    dismissError();
+    goToWizardStep(1);
 }
 
 function normalizeErrorMessage(msg) {
@@ -543,6 +571,7 @@ function normalizeErrorMessage(msg) {
 // YouTube submit
 async function handleYoutubeSubmit(event) {
     if (event && event.preventDefault) event.preventDefault();
+    retryLastAction = () => handleYoutubeSubmit();
     dismissError();
     const url = document.getElementById('yt-url-input').value.trim();
     const numClips = parseInt(document.getElementById('clips-count').value) || 3;
@@ -572,6 +601,7 @@ async function handleYoutubeSubmit(event) {
 // File upload submit
 async function handleFileUploadSubmit() {
     if (!selectedFile) return;
+    retryLastAction = () => handleFileUploadSubmit();
     dismissError();
 
     const numClips = parseInt(document.getElementById('clips-count').value) || 3;
@@ -736,6 +766,7 @@ async function autoSubmitRenderJob(resultData) {
         showError("No clips found to render.");
         return;
     }
+    retryLastAction = () => autoSubmitRenderJob(resultData);
     try {
         const response = await fetch(`${MODAL_BASE_URL}/api/jobs/render`, {
             method: 'POST',
@@ -759,6 +790,7 @@ async function autoSubmitRenderJob(resultData) {
 
 async function submitRenderJob() {
     if (!currentWorkspaceJob) return;
+    retryLastAction = () => submitRenderJob();
     if (submitRenderJob._inFlight) return;
     submitRenderJob._inFlight = true;
 
