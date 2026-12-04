@@ -249,7 +249,11 @@
                     <div class="error-title">Something went wrong</div>
                     <div class="error-message" id="error-message">Unable to process video.</div>
                 </div>
-                <button type="button" class="error-dismiss" onclick="dismissError()"><i class="fa-solid fa-xmark"></i></button>
+                <div class="error-actions">
+                    <button type="button" class="btn btn-primary" id="error-retry-btn" onclick="retryFailedAction()">Retry</button>
+                    <button type="button" class="btn btn-secondary" onclick="backToUpload()">Back to upload</button>
+                </div>
+                <button type="button" class="error-dismiss" onclick="dismissError()" aria-label="Dismiss error"><i class="fa-solid fa-xmark"></i></button>
             </div>
 
             <!-- Interactive Workspace -->
