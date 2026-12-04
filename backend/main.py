@@ -2098,8 +2098,23 @@ async def upload_video_api(request: Request, background_tasks: BackgroundTasks, 
     job_id = uuid.uuid4().hex[:12]
     vpath = os.path.join(RAW_UPLOADS_DIR, f"uploaded_{job_id}{ext}")
     try:
+        # Stream the multipart upload to disk in bounded chunks instead of
+        # materializing the complete video in application memory.
+        uploaded_bytes = 0
         with open(vpath, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
+            while True:
+                chunk = await file.read(8 * 1024 * 1024)
+                if not chunk:
+                    break
+                buffer.write(chunk)
+                uploaded_bytes += len(chunk)
+            buffer.flush()
+            os.fsync(buffer.fileno())
+
+        if uploaded_bytes == 0:
+            raise HTTPException(status_code=400, detail="The uploaded file is empty. Please choose a video and try again.")
+
+        logger.info("Upload received: job=%s filename=%s bytes=%s", job_id, file.filename, uploaded_bytes)
 
         push_job_update(
             job_id=job_id,
