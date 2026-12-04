@@ -132,23 +132,23 @@
                     </div>
                 </div>
 
-                <div class="control-group" style="margin-bottom: var(--space-5);">
-                    <div class="control-row" style="justify-content: space-between; align-items: center;">
-                        <div>
-                            <div class="control-label" style="display: flex; align-items: center; gap: 8px;">
-                                <i class="fa-solid fa-closed-captioning" style="color: var(--accent);"></i>
+                <div class="control-group caption-settings-group">
+                    <div class="caption-toggle-row">
+                        <div class="caption-toggle-copy">
+                            <div class="control-label caption-toggle-label">
+                                <i class="fa-solid fa-closed-captioning" aria-hidden="true"></i>
                                 <span>Animated Captions</span>
                             </div>
-                            <div class="text-caption">Word-synced subtitles burned into your clips</div>
+                            <div class="text-caption caption-toggle-description">Word-synced subtitles burned into your clips</div>
                         </div>
-                        <label class="switch">
-                            <input type="checkbox" id="captions-toggle" checked onchange="toggleCaptions(this.checked)">
-                            <span class="switch-slider"></span>
+                        <label class="switch" for="captions-toggle" aria-label="Animated captions">
+                            <input type="checkbox" id="captions-toggle" role="switch" aria-checked="true" checked onchange="this.setAttribute('aria-checked', String(this.checked)); toggleCaptions(this.checked)">
+                            <span class="switch-slider" aria-hidden="true"></span>
                         </label>
                     </div>
 
                     <!-- Caption Style Selection -->
-                    <div id="caption-style-picker" style="margin-top: 14px; display: flex; flex-direction: column; gap: 8px;">
+                    <div id="caption-style-picker" class="caption-style-picker">
                         <span class="text-caption" style="font-weight: 600; color: var(--text-secondary);">Subtitle Style</span>
                         <div class="caption-style-options" style="display: flex; gap: 10px; flex-wrap: wrap;">
                             <button type="button" class="caption-style-btn active" data-style="neon" onclick="setCaptionStyle('neon')">
@@ -167,7 +167,7 @@
                     </div>
                 </div>
 
-                <div class="control-group">
+                <div class="control-group settings-field-group">
                     <div class="control-label">Number of clips</div>
                     <select id="clips-count" class="form-input" style="max-width: 200px;">
                         <option value="1">1 clip</option>
@@ -182,7 +182,7 @@
                     </select>
                 </div>
 
-                <div class="control-group" style="margin-top: var(--space-4);">
+                <div class="control-group settings-field-group clip-length-group">
                     <div class="control-label">Clip length</div>
                     <select id="clip-duration" class="form-input" style="max-width: 260px;">
                         <option value="auto">Auto (30s – 60s)</option>
