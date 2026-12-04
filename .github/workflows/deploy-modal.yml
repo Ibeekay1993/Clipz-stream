@@ -1,0 +1,57 @@
+name: Deploy Clipz backend to Modal
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clipz-modal-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy and health-check Clipz API
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Modal
+        run: python -m pip install --upgrade modal
+
+      - name: Validate deployment credentials
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+        run: |
+          test -n "$MODAL_TOKEN_ID" || (echo "Missing repository secret: MODAL_TOKEN_ID" && exit 1)
+          test -n "$MODAL_TOKEN_SECRET" || (echo "Missing repository secret: MODAL_TOKEN_SECRET" && exit 1)
+
+      - name: Deploy backend
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+        run: modal deploy backend/modal_app.py
+
+      - name: Verify live API health
+        run: |
+          for attempt in $(seq 1 18); do
+            if curl --fail --silent --show-error https://ibeekay1993--clipz-stream-fastapi-app.modal.run/health; then
+              echo
+              exit 0
+            fi
+            echo "Health check attempt $attempt/18 did not pass yet."
+            sleep 10
+          done
+          echo "The Modal deployment did not pass its health check."
+          exit 1
