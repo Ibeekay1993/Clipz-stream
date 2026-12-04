@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import List, Tuple, Dict, Optional, Any
 from enum import Enum
 import threading
+from urllib.parse import parse_qs, urlsplit
 import logging
 import concurrent.futures
 import yt_dlp
@@ -271,6 +272,8 @@ class IngestionBlockedError(Exception):
     pass
 
 def download_video_ingest(url: str, out_dir: str, job_id: str = None) -> str:
+    if is_youtube_url(url):
+        url = normalize_youtube_url(url)
     out_file = os.path.join(out_dir, f"video_{uuid.uuid4().hex[:8]}.mp4")
 
     # 1. If it's Twitch, Kick, or other streaming platforms, use yt-dlp's native platform extractors
@@ -349,13 +352,45 @@ def download_video_ingest(url: str, out_dir: str, job_id: str = None) -> str:
 
     raise Exception(f"Ingestion failed for {url}: Could not download media streams. Please use 'Upload Video File' instead.")
 
-def is_youtube_url(url: str) -> bool:
-    return "youtube.com" in url or "youtu.be" in url
+YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be", "youtube-nocookie.com", "www.youtube-nocookie.com"}
+YOUTUBE_VIDEO_ID_RE = re.compile(r"^[0-9A-Za-z_-]{11}$")
 
 
 def extract_youtube_id(url: str) -> Optional[str]:
-    match = re.search(r'(?:v=|youtu\.be/|/shorts/|/embed/)([0-9A-Za-z_-]{11})', url)
-    return match.group(1) if match else None
+    """Extract a YouTube video ID from watch, short, embed, live and nocookie URLs."""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    try:
+        value = url.strip()
+        parsed = urlsplit(value if "://" in value else f"https://{value}")
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if host not in YOUTUBE_HOSTS:
+            return None
+        query_id = parse_qs(parsed.query).get("v", [None])[0]
+        if query_id and YOUTUBE_VIDEO_ID_RE.fullmatch(query_id):
+            return query_id
+        segments = [part for part in parsed.path.split("/") if part]
+        if host in {"youtu.be", "www.youtu.be"}:
+            video_id = segments[0] if segments else None
+        elif len(segments) >= 2 and segments[0].lower() in {"live", "shorts", "embed", "v"}:
+            video_id = segments[1]
+        else:
+            video_id = None
+        return video_id if video_id and YOUTUBE_VIDEO_ID_RE.fullmatch(video_id) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def is_youtube_url(url: str) -> bool:
+    return extract_youtube_id(url) is not None
+
+
+def normalize_youtube_url(url: str) -> str:
+    """Canonicalize supported YouTube URL variants before sending them to yt-dlp."""
+    video_id = extract_youtube_id(url)
+    if not video_id:
+        raise ValueError("Unsupported or invalid YouTube URL.")
+    return f"https://www.youtube.com/watch?v={video_id}"
 
 
 def fetch_youtube_transcript_words(url_or_id: str) -> List[dict]:
@@ -426,6 +461,7 @@ def fetch_youtube_transcript_words(url_or_id: str) -> List[dict]:
 
 def download_youtube_section(url: str, out_dir: str, start: float, end: float, index: int, job_id: str = None) -> str:
     """Download only the selected YouTube time window to avoid full podcast downloads."""
+    url = normalize_youtube_url(url)
     os.makedirs(out_dir, exist_ok=True)
     section_start = max(0.0, start)
     section_end = max(section_start + 3.0, end)
@@ -2002,6 +2038,7 @@ def execute_job_bg(job_id: str, vpath: str, url_or_name: str, n: int, base: str,
 @app.post("/api/process")
 async def process_video_api(body: ProcessRequest, request: Request):
     if not body.url.strip(): raise HTTPException(400, "URL cannot be empty")
+    if is_youtube_url(body.url): body.url = normalize_youtube_url(body.url)
     base = str(request.base_url).rstrip("/")
     user_id, access_token = verify_request_user(request, body.user_id)
     try:
@@ -2039,6 +2076,7 @@ async def create_render_job_api(body: RenderRequest, background_tasks: Backgroun
 @app.post("/api/jobs/create")
 async def create_job_api(body: ProcessRequest, background_tasks: BackgroundTasks, request: Request = None):
     if not body.url.strip(): raise HTTPException(400, "URL cannot be empty")
+    if is_youtube_url(body.url): body.url = normalize_youtube_url(body.url)
     base = str(request.base_url).rstrip("/") if request else "https://ibeekay1993--clipz-stream-fastapi-app.modal.run"
     user_id, access_token = verify_request_user(request, body.user_id)
     job_id = uuid.uuid4().hex[:12]
