@@ -994,12 +994,12 @@ def validate_rendered_mp4(path: str, expected_min_duration: float = 0.5) -> None
         raise Exception(f"Rendered MP4 duration is invalid ({duration:.2f}s)")
 
 def render_worker_count(requested_clips: int) -> int:
-    configured = os.getenv("CLIP_RENDER_WORKERS", "3")
+    configured = os.getenv("CLIP_RENDER_WORKERS", "4")
     try:
         workers = int(configured)
     except ValueError:
-        workers = 2
-    workers = max(1, min(workers, 4))
+        workers = 4
+    workers = max(1, min(workers, 6))
     return min(workers, max(1, requested_clips))
 
 
@@ -1044,19 +1044,44 @@ def transcribe(video_path: str) -> List[dict]:
         if not audio_chunks:
             raise RuntimeError("The video does not contain an audio track to transcribe.")
 
-        client = Groq(api_key=api_key)
-        for chunk_index, audio_path in enumerate(audio_chunks):
-            with open(audio_path, "rb") as audio_file:
-                response = client.audio.transcriptions.create(
-                    file=(os.path.basename(audio_path), audio_file),
-                    model="whisper-large-v3",
-                    response_format="verbose_json",
-                    timestamp_granularities=["word"],
-                )
+        whisper_model = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo").strip() or "whisper-large-v3-turbo"
 
+        def _transcribe_single_chunk(chunk_tuple):
+            chunk_index, audio_path = chunk_tuple
+            client = Groq(api_key=api_key)
+            with open(audio_path, "rb") as audio_file:
+                try:
+                    response = client.audio.transcriptions.create(
+                        file=(os.path.basename(audio_path), audio_file),
+                        model=whisper_model,
+                        response_format="verbose_json",
+                        timestamp_granularities=["word"],
+                    )
+                except Exception as turbo_err:
+                    if whisper_model != "whisper-large-v3":
+                        logger.warning(f"Turbo whisper fallback to whisper-large-v3: {turbo_err}")
+                        audio_file.seek(0)
+                        response = client.audio.transcriptions.create(
+                            file=(os.path.basename(audio_path), audio_file),
+                            model="whisper-large-v3",
+                            response_format="verbose_json",
+                            timestamp_granularities=["word"],
+                        )
+                    else:
+                        raise
             data = response.model_dump() if hasattr(response, "model_dump") else response
             if not isinstance(data, dict):
                 raise RuntimeError("Speech transcription returned an unsupported response.")
+            return chunk_index, data
+
+        indexed_chunks = list(enumerate(audio_chunks))
+        if len(indexed_chunks) > 1:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(indexed_chunks))) as pool:
+                chunk_results = sorted(pool.map(_transcribe_single_chunk, indexed_chunks), key=lambda x: x[0])
+        else:
+            chunk_results = [_transcribe_single_chunk(indexed_chunks[0])]
+
+        for chunk_index, data in chunk_results:
 
             chunk_offset_ms = chunk_index * 600_000
             top_words = data.get("words") or []
@@ -1576,6 +1601,7 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
         audio_args = ["-af", "asetpts=PTS-STARTPTS", "-c:a", "aac", "-b:a", "256k", "-ar", "48000"] if has_audio else ["-an"]
         cmd = [
             resolve_media_binary("FFMPEG_BINARY", "ffmpeg"), "-y", "-hide_banner", "-loglevel", "error",
+            "-threads", "2",
             "-ss", str(max(0.0, start - 1.5)), "-i", src, "-ss", str(min(1.5, start)), "-t", str(dur),
             "-vf", filter_graph, *render_quality_args(),
             *audio_args, "-movflags", "+faststart", "-pix_fmt", "yuv420p", out
@@ -2296,18 +2322,16 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
 
                     w_for_clip = []
                     if burn_captions:
-                        # Attempt direct Whisper transcription on the downloaded clip audio for 100% word accuracy
-                        try:
-                            if os.getenv("GROQ_API_KEY") and sec_path and os.path.exists(sec_path):
-                                clip_whisper_words = transcribe(sec_path)
-                                if clip_whisper_words:
-                                    w_for_clip = clip_whisper_words
-                        except Exception as w_err:
-                            logger.warning(f"Whisper clip transcription fallback for clip {i}: {w_err}")
-
-                        # Fallback to source captions if whisper transcription was not used
+                        # Reuse accurate timestamped captions when already available to avoid redundant Whisper calls
+                        w_for_clip = source_captions_from_clip(clip, adj_start)
                         if not w_for_clip:
-                            w_for_clip = source_captions_from_clip(clip, adj_start)
+                            try:
+                                if os.getenv("GROQ_API_KEY") and sec_path and os.path.exists(sec_path):
+                                    clip_whisper_words = transcribe(sec_path)
+                                    if clip_whisper_words:
+                                        w_for_clip = clip_whisper_words
+                            except Exception as w_err:
+                                logger.warning(f"Whisper clip transcription fallback for clip {i}: {w_err}")
 
                     clip_url = transcode_and_upload(sec_path, adj_start, adj_end, fpath, words=w_for_clip, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio)
                 else:
