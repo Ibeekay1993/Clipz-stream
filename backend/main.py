@@ -534,21 +534,36 @@ async def auth_signup(body: AuthRequest, request: Request):
     email, password = validate_signup_credentials(body.email, body.password)
     res = requests.post(
         supabase_auth_url("signup"),
-        headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}", "Content-Type": "application/json"},
+        headers={"apikey": SUPABASE_KEY, "Content-Type": "application/json"},
         json={"email": email, "password": password},
         timeout=30,
     )
     if res.status_code >= 400:
+        logger.warning(f"Supabase signup error ({res.status_code}): {res.text[:300]}")
         try:
             err_data = res.json()
             raw_msg = str(err_data.get("msg") or err_data.get("error_description") or err_data.get("message") or "").lower()
+            err_code = str(err_data.get("error_code") or "").lower()
         except Exception:
             raw_msg = ""
-        if "already registered" in raw_msg or "already exists" in raw_msg:
+            err_code = ""
+        if res.status_code == 429 or "rate limit" in raw_msg or "over_email_send_rate_limit" in err_code:
+            raise HTTPException(
+                429,
+                "Signup email limit reached on Supabase. Disable 'Confirm email' in Supabase -> Authentication -> Providers -> Email for instant signups.",
+            )
+        if "already registered" in raw_msg or "already exists" in raw_msg or "user_already_exists" in err_code:
             raise HTTPException(409, "An account with this email already exists. Try signing in instead.")
-        if "rate limit" in raw_msg:
-            raise HTTPException(429, "Too many signup attempts. Please wait a few minutes and try again.")
-        raise HTTPException(400, "Could not create account. Please check your email and password.")
+        if "sending confirmation" in raw_msg or "smtp" in raw_msg or "mail" in raw_msg:
+            raise HTTPException(
+                503,
+                "Confirmation email could not be sent. Disable 'Confirm email' in Supabase -> Authentication -> Providers -> Email for instant signup.",
+            )
+        if "email_address_invalid" in err_code or "invalid" in raw_msg and "email" in raw_msg:
+            raise HTTPException(400, "Please use a valid email address (e.g. Gmail, Outlook, or your domain).")
+        if "password" in raw_msg:
+            raise HTTPException(400, "Password did not meet security requirements. Use 8+ chars with letters and numbers.")
+        raise HTTPException(400, "Could not create account right now. Please try again.")
     return compact_auth_response(res.json())
 
 @app.post("/api/auth/login")
@@ -561,7 +576,7 @@ async def auth_login(body: AuthRequest, request: Request):
     _check_login_lockout(ip, email)
     res = requests.post(
         supabase_auth_url("token?grant_type=password"),
-        headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}", "Content-Type": "application/json"},
+        headers={"apikey": SUPABASE_KEY, "Content-Type": "application/json"},
         json={"email": email, "password": body.password},
         timeout=30,
     )
