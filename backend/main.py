@@ -680,6 +680,15 @@ def _find_downloaded_media_file(base_path: str, min_bytes: int = 50_000) -> Opti
     return None
 
 
+def _pot_server_alive() -> bool:
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", 4416), timeout=0.25):
+            return True
+    except OSError:
+        return False
+
+
 def _yt_dlp_base_opts(is_youtube: bool = False, use_cookies: bool = True) -> dict:
     opts = {
         "quiet": True,
@@ -696,15 +705,20 @@ def _yt_dlp_base_opts(is_youtube: bool = False, use_cookies: bool = True) -> dic
     if is_youtube:
         cookiefile = _cookiefile_path() if use_cookies else None
         yt_args: Dict[str, Any] = {}
+        extractor_args: Dict[str, Any] = {}
         if cookiefile:
             opts["cookiefile"] = cookiefile
         else:
-            yt_args["player_client"] = ["android_vr", "tv_embedded", "ios", "mweb", "web"]
+            yt_args["player_client"] = ["mweb", "web", "android_vr", "tv_embedded", "ios"]
         po_token = (os.getenv("YTDLP_PO_TOKEN") or "").strip()
         if po_token and po_token.lower() != "dummy":
             yt_args["po_token"] = [po_token]
         if yt_args:
-            opts["extractor_args"] = {"youtube": yt_args}
+            extractor_args["youtube"] = yt_args
+        if _pot_server_alive():
+            extractor_args["youtubepot-bgutilhttp"] = {"base_url": ["http://127.0.0.1:4416"]}
+        if extractor_args:
+            opts["extractor_args"] = extractor_args
         if os.path.exists("/usr/local/bin/deno"):
             opts["js_runtimes"] = {"deno": {"path": "/usr/local/bin/deno"}}
         opts["remote_components"] = ["ejs:github"]
@@ -715,15 +729,26 @@ def _yt_dlp_base_opts(is_youtube: bool = False, use_cookies: bool = True) -> dic
 
 
 def _run_yt_dlp_with_fallback(extra_opts: dict, is_youtube: bool, runner):
-    """Run yt-dlp with cookies when configured; if YouTube rejects rotated/stale cookies, retry cookieless clients."""
-    primary_opts = {**_yt_dlp_base_opts(is_youtube=is_youtube, use_cookies=True), **extra_opts}
+    """Run yt-dlp with automatic PO-Token cookieless priority when bgutil is active, falling back to cookies."""
+    pot_ready = is_youtube and _pot_server_alive()
+    first_use_cookies = not pot_ready
+    primary_opts = {**_yt_dlp_base_opts(is_youtube=is_youtube, use_cookies=first_use_cookies), **extra_opts}
     try:
         with yt_dlp.YoutubeDL(primary_opts) as ydl:
             return runner(ydl)
     except Exception as primary_err:
-        if is_youtube and primary_opts.get("cookiefile"):
-            logger.warning("YouTube yt-dlp call failed with cookies (%s); retrying cookieless android_vr/tv_embedded fallback...", str(primary_err)[:180])
-            fallback_opts = {**_yt_dlp_base_opts(is_youtube=True, use_cookies=False), **extra_opts}
+        if is_youtube:
+            fallback_use_cookies = not first_use_cookies
+            if fallback_use_cookies and not _cookiefile_path():
+                raise
+            logger.warning(
+                "YouTube yt-dlp call failed (use_cookies=%s, pot=%s: %s); retrying with use_cookies=%s...",
+                first_use_cookies,
+                pot_ready,
+                str(primary_err)[:160],
+                fallback_use_cookies,
+            )
+            fallback_opts = {**_yt_dlp_base_opts(is_youtube=True, use_cookies=fallback_use_cookies), **extra_opts}
             with yt_dlp.YoutubeDL(fallback_opts) as ydl:
                 return runner(ydl)
         raise
@@ -3257,6 +3282,7 @@ def health():
         "r2_enabled": bool(R2_ENDPOINT_URL and R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY and R2_PUBLIC_BASE_URL),
         "supabase_enabled": bool(supabase),
         "groq_enabled": bool((os.getenv("GROQ_API_KEY") or "").strip()),
+        "pot_provider_enabled": _pot_server_alive(),
         "disk_free_mb": disk_free_mb,
         "quotas": {
             "guest_daily_clips": GUEST_DAILY_CLIP_LIMIT,
