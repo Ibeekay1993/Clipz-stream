@@ -1026,13 +1026,19 @@ function openVideoModal(clipIndex) {
 
     const modal = document.getElementById('video-modal');
     const player = document.getElementById('modal-video-player');
+    if (!modal || !player) return;
     player.src = url;
-    document.getElementById('modal-clip-title').innerText = title;
-    document.getElementById('modal-clip-desc').innerText = desc;
+    player.muted = false;
+    player.volume = 1;
+    const modalTitleEl = document.getElementById('modal-clip-title');
+    if (modalTitleEl) modalTitleEl.innerText = title;
+    const modalDescEl = document.getElementById('modal-clip-desc');
+    if (modalDescEl) modalDescEl.innerText = desc;
     window.currentClipUrl = url;
     window.currentClipTitle = title;
 
-    document.getElementById('timeline-duration').innerText = formatClipDuration(duration);
+    const durationEl = document.getElementById('timeline-duration');
+    if (durationEl) durationEl.innerText = formatClipDuration(duration);
 
     const transcriptContainer = document.getElementById('transcript-container');
     if (clip.captions && clip.captions.length > 0) {
@@ -1073,6 +1079,7 @@ function openVideoModal(clipIndex) {
     };
 
     modal.classList.add('active');
+    player.play().catch(() => {});
 }
 
 function closeVideoModal(event) {
