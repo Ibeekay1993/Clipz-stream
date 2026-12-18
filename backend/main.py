@@ -189,8 +189,25 @@ def render_quality_args() -> List[str]:
         "-bufsize", os.getenv("CLIP_RENDER_BUFSIZE", "36M"),
     ]
 
-def vertical_quality_filter(crop_x_expr: str = "(in_w-out_w)/2") -> str:
-    """Create a 9:16 crop without upscaling beyond the source's available detail."""
+def quality_frame_filter(crop_x_expr: str = "(in_w-out_w)/2", aspect_ratio: str = "9:16") -> str:
+    """Create a 9:16, 1:1, or 16:9 frame without upscaling beyond the source's available detail."""
+    ratio = (aspect_ratio or "9:16").strip()
+    if ratio == "1:1":
+        return (
+            "setpts=PTS-STARTPTS,"
+            f"crop=w='min(iw,ih)':h='min(iw,ih)':x='{crop_x_expr}':y='(ih-oh)/2',"
+            "scale=w='min(1080,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,"
+            "unsharp=5:5:0.45:3:3:0.20,"
+            "setsar=1"
+        )
+    if ratio == "16:9":
+        return (
+            "setpts=PTS-STARTPTS,"
+            "crop=w='min(iw,ih*16/9)':h='min(ih,iw*9/16)':x='(iw-ow)/2':y='(ih-oh)/2',"
+            "scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,"
+            "unsharp=5:5:0.45:3:3:0.20,"
+            "setsar=1"
+        )
     return (
         "setpts=PTS-STARTPTS,"
         f"crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='{crop_x_expr}':y='(ih-oh)/2',"
@@ -198,6 +215,10 @@ def vertical_quality_filter(crop_x_expr: str = "(in_w-out_w)/2") -> str:
         "unsharp=5:5:0.45:3:3:0.20,"
         "setsar=1"
     )
+
+
+def vertical_quality_filter(crop_x_expr: str = "(in_w-out_w)/2") -> str:
+    return quality_frame_filter(crop_x_expr=crop_x_expr, aspect_ratio="9:16")
 
 def worker_loop(directories, max_age, interval):
     while True:
@@ -218,6 +239,7 @@ class ProcessRequest(BaseModel):
     url: str
     num_clips: int = 3
     clip_duration: Optional[str] = "auto"
+    aspect_ratio: Optional[str] = "9:16"
     burn_captions: bool = True
     caption_style: Optional[str] = "neon"
     user_id: Optional[str] = None
@@ -225,6 +247,7 @@ class ProcessRequest(BaseModel):
 class RenderRequest(BaseModel):
     url: str
     clips: List[dict]
+    aspect_ratio: Optional[str] = "9:16"
     burn_captions: bool = True
     caption_style: Optional[str] = "neon"
     user_id: Optional[str] = None
@@ -587,7 +610,57 @@ def fetch_youtube_transcript_words(url_or_id: str) -> List[dict]:
         return sanitize_word_timestamps(words)
     except Exception as e:
         logger.warning(f"YouTubeTranscriptApi transcript fetch failed for {video_id}: {e}")
-        return []
+
+    # Fast cookie-authenticated yt-dlp JSON3 subtitle fallback (fetches full transcript in ~2-3s without downloading video)
+    try:
+        watch_url = f"https://www.youtube.com/watch?v={video_id}"
+        with tempfile.TemporaryDirectory(prefix="clipz-ytsubs-") as sub_dir:
+            sub_opts = {
+                **_yt_dlp_base_opts(is_youtube=True),
+                "skip_download": True,
+                "writesubtitles": True,
+                "writeautomaticsub": True,
+                "subtitleslangs": ["en", "en-US", "en-GB", "en-orig"],
+                "subtitlesformat": "json3",
+                "outtmpl": os.path.join(sub_dir, "%(id)s.%(ext)s"),
+            }
+            with yt_dlp.YoutubeDL(sub_opts) as ydl:
+                ydl.download([watch_url])
+            json3_files = sorted(
+                os.path.join(sub_dir, f) for f in os.listdir(sub_dir) if f.endswith(".json3")
+            )
+            if json3_files:
+                with open(json3_files[0], "r", encoding="utf-8") as sf:
+                    payload = json.load(sf)
+                yt_words: List[dict] = []
+                for ev in payload.get("events") or []:
+                    t_start = int(ev.get("tStartMs") or 0)
+                    d_dur = int(ev.get("dDurationMs") or 1200)
+                    segs = ev.get("segs") or []
+                    for seg in segs:
+                        seg_text = str(seg.get("utf8") or "").replace("\n", " ").strip()
+                        if not seg_text or seg_text == "\n":
+                            continue
+                        seg_offset = int(seg.get("tOffsetMs") or 0)
+                        parts = [p for p in re.split(r"\s+", seg_text) if p]
+                        if not parts:
+                            continue
+                        per_w = max(80, int(max(200, d_dur - seg_offset) / max(1, len(parts))))
+                        for idx_p, part in enumerate(parts):
+                            ws = t_start + seg_offset + idx_p * per_w
+                            we = ws + per_w
+                            if yt_words and ws < yt_words[-1]["endMs"]:
+                                ws = yt_words[-1]["endMs"]
+                                we = max(ws + 90, we)
+                            yt_words.append({"word": part, "startMs": ws, "endMs": we})
+                cleaned_yt = sanitize_word_timestamps(yt_words)
+                if cleaned_yt:
+                    logger.info(f"yt-dlp JSON3 subtitle fast-path fetched {len(cleaned_yt)} words for {video_id}.")
+                    return cleaned_yt
+    except Exception as sub_err:
+        logger.warning(f"yt-dlp JSON3 subtitle fallback failed for {video_id}: {sub_err}")
+
+    return []
 
 
 def download_youtube_section(url: str, out_dir: str, start: float, end: float, index: int, job_id: str = None) -> str:
@@ -618,12 +691,12 @@ def download_youtube_section(url: str, out_dir: str, start: float, end: float, i
 
     ydl_opts = {
         **_yt_dlp_base_opts(is_youtube=True),
-        "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best",
+        "format": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best",
         "merge_output_format": "mp4",
         "final_ext": "mp4",
         "outtmpl": out_file,
         "download_ranges": download_range_func(None, [(section_start, section_end)]),
-        "force_keyframes_at_cuts": True,
+        "force_keyframes_at_cuts": False,
         "progress_hooks": [_section_progress_hook],
     }
 
@@ -1399,14 +1472,17 @@ def upload_user_clip_to_supabase(local_path: str, user_id: str, access_token: st
         logger.warning(f"Supabase user clip upload error: {e}")
         return None
 
-def transcode_and_upload(src: str, start: float, end: float, out: str, words: List[dict] = None, burn_captions: bool = False, caption_style: str = "neon", user_id: str = None, access_token: str = None) -> str:
-    """Render a source-detail-preserving 9:16 crop with OpenCV face tracking and high-bitrate audio."""
+def transcode_and_upload(src: str, start: float, end: float, out: str, words: List[dict] = None, burn_captions: bool = False, caption_style: str = "neon", user_id: str = None, access_token: str = None, aspect_ratio: str = "9:16") -> str:
+    """Render a source-detail-preserving 9:16, 1:1, or 16:9 clip with OpenCV face tracking and high-bitrate audio."""
     dur = end - start
 
-    # 1. Analyze face positions for dynamic 9:16 speaker tracking
-    face_pts = analyze_face_centers(src, start, end)
-    crop_x_expr = build_dynamic_crop_x_expr(face_pts)
-    logger.info(f"OpenCV Face Tracking generated {len(face_pts)} face samples. Crop X expr: {crop_x_expr[:60]}...")
+    # 1. Analyze face positions for dynamic speaker tracking (for vertical/square crops)
+    if (aspect_ratio or "9:16") == "16:9":
+        crop_x_expr = "(in_w-out_w)/2"
+    else:
+        face_pts = analyze_face_centers(src, start, end)
+        crop_x_expr = build_dynamic_crop_x_expr(face_pts)
+        logger.info(f"OpenCV Face Tracking generated {len(face_pts)} face samples. Crop X expr: {crop_x_expr[:60]}...")
 
     # 2. Generate ASS subtitles when captions are enabled.
     ass_path = out + ".ass"
@@ -1417,7 +1493,7 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
         generate_ass_file(words, start, ass_path, end, style=caption_style)
         use_subtitles = os.path.exists(ass_path)
 
-    crop_filter = vertical_quality_filter(crop_x_expr)
+    crop_filter = quality_frame_filter(crop_x_expr, aspect_ratio=aspect_ratio)
     if use_subtitles:
         escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
         vf = f"{crop_filter},subtitles='{escaped_ass}',fps=30"
@@ -1452,7 +1528,7 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
                 os.remove(out)
         except Exception:
             pass
-        fallback_filter = vertical_quality_filter('(in_w-out_w)/2')
+        fallback_filter = quality_frame_filter('(in_w-out_w)/2', aspect_ratio=aspect_ratio)
         if use_subtitles:
             fallback_filter += f",subtitles='{escaped_ass}'"
         fallback_filter += ",fps=30"
@@ -1738,7 +1814,7 @@ def push_job_update(job_id: str, progress: int, current_step: str, status: str =
         except Exception as e:
             logger.warning(f"Failed to persist job status in Supabase Postgres ({job_id}): {e}")
 
-async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: str = None, burn_captions: bool = True, user_id: str = None, access_token: str = None, clip_duration: str = "auto", caption_style: str = "neon") -> dict:
+async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: str = None, burn_captions: bool = True, user_id: str = None, access_token: str = None, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16") -> dict:
     def update_job(prog: int, step: str):
         if job_id:
             push_job_update(job_id, prog, step, user_id=user_id, access_token=access_token)
@@ -1811,7 +1887,7 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
         fname = f"clip_{uuid.uuid4().hex[:8]}_{i}.mp4"
         fpath = os.path.join(CLIPS_DIR, fname)
         try:
-            clip_url = transcode_and_upload(vpath, chunk.start, chunk.end, fpath, words=chunk.words, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token)
+            clip_url = transcode_and_upload(vpath, chunk.start, chunk.end, fpath, words=chunk.words, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio)
             if clip_url.startswith("/clips/"):
                 clip_url = f"{base}{clip_url}"
 
@@ -2016,7 +2092,7 @@ async def run_youtube_transcript_first_pipeline(url: str, n: int, base: str, job
     return {"url": url, "duration": words[-1]["endMs"] / 1000.0 if words else 0, "clips": clips_out, "status": "needs_review"}
 
 
-def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, clip_duration: str = "auto", caption_style: str = "neon"):
+def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16"):
     try:
         if is_youtube_url(url):
             try:
@@ -2024,6 +2100,7 @@ def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = 
                 loop = asyncio.new_event_loop()
                 asyncio.set_event_loop(loop)
                 res = loop.run_until_complete(run_youtube_transcript_first_pipeline(url, n, base, job_id, user_id=user_id, access_token=access_token, clip_duration=clip_duration))
+                res["aspect_ratio"] = aspect_ratio
                 push_job_update(job_id, progress=100, current_step="Complete", status="completed", result=res, user_id=user_id, access_token=access_token)
                 return
             except Exception as fast_err:
@@ -2032,22 +2109,22 @@ def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = 
 
             try:
                 section_path = download_youtube_section(url, RAW_UPLOADS_DIR, 0.0, 90.0, 0, job_id)
-                execute_job_bg(job_id, section_path, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style)
+                execute_job_bg(job_id, section_path, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio)
                 return
             except Exception as section_err:
                 logger.warning(f"Bounded YouTube section fallback failed ({section_err}); trying full yt-dlp video ingest...")
                 push_job_update(job_id, progress=8, current_step="Downloading video stream for clipping...", user_id=user_id, access_token=access_token)
                 vpath = download_video_ingest(url, RAW_UPLOADS_DIR, job_id)
-                execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style)
+                execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio)
                 return
 
         vpath = download_video_ingest(url, RAW_UPLOADS_DIR, job_id)
-        execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style)
+        execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio)
     except Exception as e:
         logger.error(f"URL job {job_id} failed: {e}")
         push_job_update(job_id, progress=0, current_step="Failed", status="failed", error=str(e), user_id=user_id, access_token=access_token)
 
-def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, caption_style: str = "neon"):
+def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, caption_style: str = "neon", aspect_ratio: str = "9:16"):
     try:
         import asyncio
         loop = asyncio.new_event_loop()
@@ -2121,7 +2198,7 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                         if not w_for_clip:
                             w_for_clip = source_captions_from_clip(clip, adj_start)
 
-                    clip_url = transcode_and_upload(sec_path, adj_start, adj_end, fpath, words=w_for_clip, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token)
+                    clip_url = transcode_and_upload(sec_path, adj_start, adj_end, fpath, words=w_for_clip, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio)
                 else:
                     source_info = probe_source_media(vpath)
                     start_sec = max(0.0, float(clip['startSec']))
@@ -2140,7 +2217,7 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                         source_info["audio_streams"], start_sec, end_sec,
                     )
                     words_for_render = source_captions_from_clip(clip, start_sec) if burn_captions else []
-                    clip_url = transcode_and_upload(vpath, start_sec, end_sec, fpath, words=words_for_render, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token)
+                    clip_url = transcode_and_upload(vpath, start_sec, end_sec, fpath, words=words_for_render, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio)
 
                 if clip_url.startswith("/clips/"):
                     clip_url = f"{base}{clip_url}"
@@ -2240,12 +2317,12 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
         logger.error(f"Render job {job_id} failed: {e}")
         push_job_update(job_id, progress=0, current_step="Failed", status="failed", error=str(e), user_id=user_id, access_token=access_token)
 
-def execute_job_bg(job_id: str, vpath: str, url_or_name: str, n: int, base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, clip_duration: str = "auto", caption_style: str = "neon"):
+def execute_job_bg(job_id: str, vpath: str, url_or_name: str, n: int, base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16"):
     try:
         import asyncio
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-        res = loop.run_until_complete(run_pipeline(vpath, url_or_name, n, base, job_id, burn_captions=burn_captions, user_id=user_id, access_token=access_token, clip_duration=clip_duration, caption_style=caption_style))
+        res = loop.run_until_complete(run_pipeline(vpath, url_or_name, n, base, job_id, burn_captions=burn_captions, user_id=user_id, access_token=access_token, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio))
         push_job_update(job_id, progress=100, current_step="Complete", status="completed", result=res, user_id=user_id, access_token=access_token)
     except Exception as e:
         logger.error(f"Job {job_id} failed: {e}")
@@ -2288,7 +2365,7 @@ async def create_render_job_api(body: RenderRequest, background_tasks: Backgroun
         access_token=access_token
     )
 
-    background_tasks.add_task(execute_render_job_bg, job_id, safe_source, body.clips, base, user_id, access_token, body.burn_captions, body.caption_style or "neon")
+    background_tasks.add_task(execute_render_job_bg, job_id, safe_source, body.clips, base, user_id, access_token, body.burn_captions, body.caption_style or "neon", body.aspect_ratio or "9:16")
     logger.info(f"Queued render background task for job {job_id}")
 
     return {"job_id": job_id, "status": "processing"}
@@ -2312,7 +2389,7 @@ async def create_job_api(body: ProcessRequest, background_tasks: BackgroundTasks
 
     num_c = max(1, min(body.num_clips, 30))
 
-    background_tasks.add_task(execute_url_job_bg, job_id, safe_url, num_c, base, user_id, access_token, body.burn_captions, body.clip_duration, body.caption_style or "neon")
+    background_tasks.add_task(execute_url_job_bg, job_id, safe_url, num_c, base, user_id, access_token, body.burn_captions, body.clip_duration, body.caption_style or "neon", body.aspect_ratio or "9:16")
     logger.info(f"Queued URL background task for job {job_id}")
 
     return {"job_id": job_id, "status": "processing"}
@@ -2342,7 +2419,7 @@ async def get_job_status(job_id: str, request: Request):
     return record
 
 @app.post("/api/upload")
-async def upload_video_api(request: Request, background_tasks: BackgroundTasks, file: UploadFile = File(...), num_clips: int = Form(3), clip_duration: str = Form("auto"), user_id: Optional[str] = Form(None), burn_captions: bool = Form(True), caption_style: str = Form("neon")):
+async def upload_video_api(request: Request, background_tasks: BackgroundTasks, file: UploadFile = File(...), num_clips: int = Form(3), clip_duration: str = Form("auto"), user_id: Optional[str] = Form(None), burn_captions: bool = Form(True), caption_style: str = Form("neon"), aspect_ratio: str = Form("9:16")):
     enforce_rate_limit(request, "upload", max_requests=10, window_seconds=60)
     base = str(request.base_url).rstrip("/")
     verified_user_id, access_token = verify_request_user(request, user_id)
@@ -2382,7 +2459,7 @@ async def upload_video_api(request: Request, background_tasks: BackgroundTasks, 
 
         num_c = max(1, min(num_clips, 30))
 
-        background_tasks.add_task(execute_job_bg, job_id, vpath, file.filename, num_c, base, verified_user_id, access_token, burn_captions, clip_duration, caption_style)
+        background_tasks.add_task(execute_job_bg, job_id, vpath, file.filename, num_c, base, verified_user_id, access_token, burn_captions, clip_duration, caption_style, aspect_ratio)
         logger.info(f"Queued uploaded file background task for job {job_id}")
 
         return {"job_id": job_id, "status": "processing"}

@@ -169,7 +169,17 @@
                         <option value="long">60s – 90s</option>
                         <option value="extended">90s – 120s (2 minutes)</option>
                     </select>
-                    <div class="text-caption" style="margin-top: 4px;">Choose the target duration for each generated clip.</div>
+                    <div class="text-caption" style="margin-top: 4px;">Choose the target duration for each generated clip</div>
+                </div>
+
+                <div class="control-group settings-field-group">
+                    <div class="control-label">Aspect ratio</div>
+                    <select id="aspect-ratio" class="form-input" style="max-width: 260px;">
+                        <option value="9:16" selected>9:16 Vertical (TikTok, Reels, Shorts)</option>
+                        <option value="1:1">1:1 Square (Feed / LinkedIn)</option>
+                        <option value="16:9">16:9 Landscape (YouTube)</option>
+                    </select>
+                    <div class="text-caption" style="margin-top: 4px;">Active speaker tracking applies automatically to 9:16 and 1:1 crops</div>
                 </div>
             </div>
 
@@ -178,7 +188,7 @@
                     <i class="fa-solid fa-arrow-left"></i> Back
                 </button>
                 <button type="button" class="btn btn-primary" onclick="submitWizardJob()" data-processing-lock="true">
-                    Generate clips <i class="fa-solid fa-wand-magic-sparkles"></i>
+                    Generate clips
                 </button>
             </div>
         </div>
