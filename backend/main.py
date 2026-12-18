@@ -702,6 +702,27 @@ def fetch_youtube_transcript_words(url_or_id: str) -> List[dict]:
     return []
 
 
+def download_audio_only_ingest(url: str, out_dir: str, job_id: str = None) -> str:
+    """Download only low-bitrate audio (~1-8 MB, 3-5s) so Whisper + AI clip selection runs before touching video."""
+    if is_youtube_url(url):
+        url = normalize_youtube_url(url)
+    os.makedirs(out_dir, exist_ok=True)
+    stem = os.path.join(out_dir, f"audio_{uuid.uuid4().hex[:8]}")
+    if job_id:
+        push_job_update(job_id, progress=12, current_step="Downloading audio track for fast transcription...")
+    ydl_opts = {
+        **_yt_dlp_base_opts(is_youtube=is_youtube_url(url)),
+        "format": "bestaudio[abr<=128][ext=m4a]/bestaudio[ext=m4a]/bestaudio/worst",
+        "outtmpl": stem + ".%(ext)s",
+    }
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        ydl.download([url])
+    found = _find_downloaded_media_file(stem + ".m4a", min_bytes=5_000)
+    if not found:
+        raise RuntimeError("Audio-only fast download did not produce a readable audio file.")
+    return found
+
+
 def download_youtube_section(url: str, out_dir: str, start: float, end: float, index: int, job_id: str = None) -> str:
     """Download only the selected YouTube time window to avoid full podcast downloads."""
     url = normalize_youtube_url(url)
@@ -2144,16 +2165,66 @@ def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = 
                 push_job_update(job_id, progress=100, current_step="Complete", status="completed", result=res, user_id=user_id, access_token=access_token)
                 return
             except Exception as fast_err:
-                logger.warning(f"Transcript-first YouTube pipeline failed; trying bounded section fallback: {fast_err}")
-                push_job_update(job_id, progress=6, current_step="YouTube captions are blocked; trying a short media section instead...", user_id=user_id, access_token=access_token)
+                logger.warning(f"Transcript-first YouTube pipeline failed; switching to fast audio-only transcription: {fast_err}")
+                push_job_update(job_id, progress=10, current_step="Fetching audio track for fast AI analysis...", user_id=user_id, access_token=access_token)
 
+            # Audio-first fast path: download tiny audio (~3-5s) -> Groq Whisper -> select clips -> render ONLY selected windows!
             try:
-                section_path = download_youtube_section(url, RAW_UPLOADS_DIR, 0.0, 90.0, 0, job_id)
-                execute_job_bg(job_id, section_path, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio)
+                audio_path = download_audio_only_ingest(url, RAW_UPLOADS_DIR, job_id)
+                push_job_update(job_id, progress=24, current_step="Transcribing speech with Groq Whisper...", user_id=user_id, access_token=access_token)
+                words = transcribe(audio_path)
+                try:
+                    os.remove(audio_path)
+                except OSError:
+                    pass
+                min_sec, target_sec, max_sec = parse_duration_target(clip_duration)
+                chunks = semantic_chunks(words, min_sec=min_sec, max_sec=max_sec)
+                if not chunks and words:
+                    first_s = max(0.0, words[0]["startMs"] / 1000.0)
+                    last_e = max(first_s + 1.5, words[-1]["endMs"] / 1000.0)
+                    chunks = [Chunk(start=first_s, end=last_e, text=" ".join(w["word"] for w in words), words=list(words), score=80, viable=True)]
+                if not chunks:
+                    raise RuntimeError("No viable clip segments found in audio.")
+                push_job_update(job_id, progress=40, current_step="Selecting best viral moments...", user_id=user_id, access_token=access_token)
+                ai_analysis = orchestrate_multi_ai_pipeline(chunks, n)
+                chosen_chunks = []
+                for la in ai_analysis:
+                    cid = la.get("chunk_id", 0)
+                    if 0 <= cid < len(chunks):
+                        c = chunks[cid]
+                        c.score = la.get("viralScore", 85)
+                        c.hook = la.get("hookType", "General")
+                        c.reasons = [la.get("viralReason", "High-engagement hook")]
+                        chosen_chunks.append((c, la.get("title", c.title())))
+                if len(chosen_chunks) < n:
+                    scored = [score(c, min_sec=min_sec, max_sec=max_sec) for c in chunks]
+                    for hc in select(scored, n):
+                        if len(chosen_chunks) >= n:
+                            break
+                        if not any(cc[0].text == hc.text for cc in chosen_chunks):
+                            chosen_chunks.append((hc, hc.title()))
+                chosen_chunks = fill_requested_chunks(chosen_chunks, n, candidates=chunks)
+                clips_out = [
+                    {
+                        "id": i,
+                        "title": title_text,
+                        "startSec": round(chunk.start, 2),
+                        "endSec": round(chunk.end, 2),
+                        "viralScore": chunk.score or 85,
+                        "viralReason": chunk.reasons[0] if chunk.reasons else "High-engagement clip",
+                        "captions": response_captions_for_chunk(chunk),
+                        "hookType": chunk.hook,
+                        "durationSec": round(chunk.duration, 1),
+                        "vpath": url,
+                    }
+                    for i, (chunk, title_text) in enumerate(chosen_chunks)
+                ]
+                res = {"url": url, "duration": words[-1]["endMs"] / 1000.0 if words else 0, "clips": clips_out, "status": "needs_review", "aspect_ratio": aspect_ratio}
+                push_job_update(job_id, progress=100, current_step="Complete", status="completed", result=res, user_id=user_id, access_token=access_token)
                 return
-            except Exception as section_err:
-                logger.warning(f"Bounded YouTube section fallback failed ({section_err}); trying full yt-dlp video ingest...")
-                push_job_update(job_id, progress=8, current_step="Downloading video stream for clipping...", user_id=user_id, access_token=access_token)
+            except Exception as audio_err:
+                logger.warning(f"Audio-first fast path failed ({audio_err}); falling back to full yt-dlp video ingest...")
+                push_job_update(job_id, progress=15, current_step="Downloading video stream for clipping...", user_id=user_id, access_token=access_token)
                 vpath = download_video_ingest(url, RAW_UPLOADS_DIR, job_id)
                 execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio)
                 return
