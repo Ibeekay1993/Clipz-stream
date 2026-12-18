@@ -465,28 +465,100 @@ def read_auth_user(access_token: str) -> dict:
         raise HTTPException(401, "Invalid or expired login session.")
     return res.json()
 
+_LOGIN_FAILURES: Dict[str, List[float]] = {}
+_LOGIN_LOCK = threading.Lock()
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def validate_signup_credentials(email: str, password: str) -> Tuple[str, str]:
+    clean_email = (email or "").strip().lower()
+    if not clean_email or len(clean_email) > 254 or not _EMAIL_RE.match(clean_email):
+        raise HTTPException(400, "Please enter a valid email address.")
+    if not password or len(password) < 8 or len(password) > 128:
+        raise HTTPException(400, "Password must be between 8 and 128 characters.")
+    if not re.search(r"[A-Za-z]", password) or not re.search(r"\d", password):
+        raise HTTPException(400, "Password must include at least one letter and one number.")
+    return clean_email, password
+
+
+def validate_oauth_redirect(redirect_to: Optional[str]) -> str:
+    default_url = "https://studio.claimspilot.online/"
+    if not redirect_to:
+        return default_url
+    cleaned = redirect_to.strip()
+    parsed = urlsplit(cleaned)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    if origin in ALLOWED_ORIGINS:
+        return cleaned
+    return default_url
+
+
+def _check_login_lockout(ip: str, email: str) -> None:
+    key = f"{ip}:{email}"
+    now = time.time()
+    cutoff = now - 900  # 15-minute brute-force window
+    with _LOGIN_LOCK:
+        fails = [ts for ts in _LOGIN_FAILURES.get(key, []) if ts > cutoff]
+        if fails:
+            _LOGIN_FAILURES[key] = fails
+        elif key in _LOGIN_FAILURES:
+            del _LOGIN_FAILURES[key]
+        if len(fails) >= 5:
+            raise HTTPException(
+                429,
+                "Too many failed sign-in attempts. Please wait 15 minutes and try again.",
+                headers={"Retry-After": "900"},
+            )
+
+
+def _record_login_failure(ip: str, email: str) -> None:
+    key = f"{ip}:{email}"
+    now = time.time()
+    cutoff = now - 900
+    with _LOGIN_LOCK:
+        fails = [ts for ts in _LOGIN_FAILURES.get(key, []) if ts > cutoff]
+        fails.append(now)
+        _LOGIN_FAILURES[key] = fails
+
+
+def _clear_login_failures(ip: str, email: str) -> None:
+    key = f"{ip}:{email}"
+    with _LOGIN_LOCK:
+        _LOGIN_FAILURES.pop(key, None)
+
+
 @app.post("/api/auth/signup")
 async def auth_signup(body: AuthRequest, request: Request):
-    enforce_rate_limit(request, "auth_signup", max_requests=10, window_seconds=60)
-    email = body.email.strip().lower()
-    if not email or len(body.password) < 8:
-        raise HTTPException(400, "Email and an 8+ character password are required.")
+    # Strict signup rate limit (5 per 10 min per IP) prevents bot account spam even with instant signup enabled
+    enforce_rate_limit(request, "auth_signup", max_requests=5, window_seconds=600)
+    email, password = validate_signup_credentials(body.email, body.password)
     res = requests.post(
         supabase_auth_url("signup"),
         headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}", "Content-Type": "application/json"},
-        json={"email": email, "password": body.password},
+        json={"email": email, "password": password},
         timeout=30,
     )
     if res.status_code >= 400:
-        raise HTTPException(res.status_code, res.text)
+        try:
+            err_data = res.json()
+            raw_msg = str(err_data.get("msg") or err_data.get("error_description") or err_data.get("message") or "").lower()
+        except Exception:
+            raw_msg = ""
+        if "already registered" in raw_msg or "already exists" in raw_msg:
+            raise HTTPException(409, "An account with this email already exists. Try signing in instead.")
+        if "rate limit" in raw_msg:
+            raise HTTPException(429, "Too many signup attempts. Please wait a few minutes and try again.")
+        raise HTTPException(400, "Could not create account. Please check your email and password.")
     return compact_auth_response(res.json())
 
 @app.post("/api/auth/login")
 async def auth_login(body: AuthRequest, request: Request):
     enforce_rate_limit(request, "auth_login", max_requests=15, window_seconds=60)
-    email = body.email.strip().lower()
-    if not email or not body.password:
+    email = (body.email or "").strip().lower()
+    if not email or not body.password or len(body.password) > 128:
         raise HTTPException(400, "Email and password are required.")
+    ip = _client_ip(request)
+    _check_login_lockout(ip, email)
     res = requests.post(
         supabase_auth_url("token?grant_type=password"),
         headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}", "Content-Type": "application/json"},
@@ -494,7 +566,16 @@ async def auth_login(body: AuthRequest, request: Request):
         timeout=30,
     )
     if res.status_code >= 400:
-        raise HTTPException(res.status_code, res.text)
+        _record_login_failure(ip, email)
+        try:
+            err_msg = str(res.json().get("error_description") or res.json().get("msg") or "").lower()
+        except Exception:
+            err_msg = ""
+        if "not confirmed" in err_msg:
+            raise HTTPException(403, "Please confirm your email address, or ask the site admin to enable instant signup.")
+        # Generic error prevents account enumeration
+        raise HTTPException(401, "Invalid email or password.")
+    _clear_login_failures(ip, email)
     return compact_auth_response(res.json())
 
 @app.get("/api/auth/session")
@@ -511,8 +592,10 @@ async def auth_session(request: Request):
     }
 
 @app.get("/api/auth/google")
-async def auth_google(redirect_to: str):
-    url = f"{supabase_auth_url('authorize')}?provider=google&redirect_to={redirect_to}"
+async def auth_google(redirect_to: str = ""):
+    from urllib.parse import quote
+    safe_redirect = validate_oauth_redirect(redirect_to)
+    url = f"{supabase_auth_url('authorize')}?provider=google&redirect_to={quote(safe_redirect, safe='')}"
     return RedirectResponse(url)
 
 

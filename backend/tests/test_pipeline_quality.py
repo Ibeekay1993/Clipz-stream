@@ -253,5 +253,52 @@ class ProductionGuardrailTests(unittest.TestCase):
             self.assertTrue(os.path.exists(fresh_file))
 
 
+class AuthSecurityTests(unittest.TestCase):
+    def test_signup_credentials_require_valid_email_and_strong_password(self):
+        from backend.main import validate_signup_credentials
+        from fastapi import HTTPException
+
+        email, pw = validate_signup_credentials("  Creator@Claimspilot.Online ", "Clipz2026!")
+        self.assertEqual(email, "creator@claimspilot.online")
+        self.assertEqual(pw, "Clipz2026!")
+
+        for bad_email, bad_pw in [
+            ("not-an-email", "Clipz2026!"),
+            ("user@example.com", "short1"),
+            ("user@example.com", "alllettersonly"),
+            ("user@example.com", "1234567890"),
+            ("user@example.com", "a1" * 70),
+        ]:
+            with self.assertRaises(HTTPException):
+                validate_signup_credentials(bad_email, bad_pw)
+
+    def test_oauth_redirect_blocks_open_redirects(self):
+        from backend.main import validate_oauth_redirect
+
+        self.assertEqual(
+            validate_oauth_redirect("https://studio.claimspilot.online/studio.html"),
+            "https://studio.claimspilot.online/studio.html",
+        )
+        self.assertEqual(
+            validate_oauth_redirect("https://evil.example/phish"),
+            "https://studio.claimspilot.online/",
+        )
+
+    def test_login_lockout_triggers_after_five_failures_and_clears_on_success(self):
+        from backend.main import _check_login_lockout, _record_login_failure, _clear_login_failures
+        from fastapi import HTTPException
+
+        ip, email = "203.0.113.99", "lockout@example.com"
+        _clear_login_failures(ip, email)
+        for _ in range(5):
+            _record_login_failure(ip, email)
+        with self.assertRaises(HTTPException) as ctx:
+            _check_login_lockout(ip, email)
+        self.assertEqual(ctx.exception.status_code, 429)
+
+        _clear_login_failures(ip, email)
+        _check_login_lockout(ip, email)  # does not raise
+
+
 if __name__ == "__main__":
     unittest.main()

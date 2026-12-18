@@ -75,8 +75,16 @@
             .cua-eyebrow{font-size:12px;font-weight:500;color:#82e619;margin:0 0 8px}
             .cua-card h2{margin:0 0 8px;font-size:20px;font-weight:500;letter-spacing:-.01em}
             .cua-sub{margin:0 0 20px;font-size:13px;color:#9fb0c3;line-height:1.5}
+            .cua-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;border-radius:10px;background:#10141a;border:1px solid rgba(235,242,250,.08);margin-bottom:16px}
+            .cua-tab{height:34px;border:0;border-radius:7px;background:transparent;color:#9fb0c3;font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:background-color 140ms ease,color 140ms ease}
+            .cua-tab.active{background:#1e2631;color:#f0f4f8}
             .cua-field{display:grid;gap:6px;margin-bottom:12px;font-size:13px;color:#9fb0c3;font-weight:400}
+            .cua-pw-wrap{position:relative;display:flex;align-items:center}
             .cua-field input{width:100%;height:40px;padding:0 12px;border-radius:8px;border:1px solid rgba(235,242,250,.12);background:#10141a;color:#f0f4f8;font:inherit;outline:none}
+            .cua-pw-wrap input{padding-right:54px}
+            .cua-pw-toggle{position:absolute;right:8px;height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:#76889c;font:inherit;font-size:12px;cursor:pointer}
+            .cua-pw-toggle:hover{color:#f0f4f8;background:#1e2631}
+            .cua-hint{margin:-6px 0 12px;font-size:11.5px;color:#76889c}
             .cua-field input:focus{border-color:#82e619}
             .cua-btn{width:100%;height:40px;padding:0 16px;border-radius:8px;border:0;font:inherit;font-weight:600;font-size:14px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;transition:background-color 150ms cubic-bezier(.22,1,.36,1),border-color 150ms cubic-bezier(.22,1,.36,1)}
             .cua-btn-primary{background:#82e619;color:#091403}
@@ -104,32 +112,62 @@
                 <button type="button" class="cua-close" id="cua-close-btn" aria-label="Close">&times;</button>
                 <p class="cua-eyebrow">Clipz account</p>
                 <h2 id="cua-title">Sign in to Clipz</h2>
-                <p class="cua-sub">One account works across Clipz Studio, Video Downloader, and Workspace. Or keep using Clipz as a guest.</p>
+                <p class="cua-sub">One account unlocks higher daily quotas, saved Workspace drafts, and direct social publishing.</p>
+                <div class="cua-tabs" role="tablist">
+                    <button type="button" class="cua-tab active" id="cua-tab-signin" role="tab" aria-selected="true">Sign in</button>
+                    <button type="button" class="cua-tab" id="cua-tab-signup" role="tab" aria-selected="false">Create account</button>
+                </div>
                 <form id="cua-form">
                     <label class="cua-field">Email<input type="email" id="cua-email" autocomplete="email" placeholder="you@example.com" required></label>
-                    <label class="cua-field">Password<input type="password" id="cua-password" autocomplete="current-password" placeholder="At least 8 characters" minlength="8" required></label>
+                    <label class="cua-field">Password
+                        <span class="cua-pw-wrap">
+                            <input type="password" id="cua-password" autocomplete="current-password" placeholder="At least 8 characters" minlength="8" maxlength="128" required>
+                            <button type="button" class="cua-pw-toggle" id="cua-pw-toggle">Show</button>
+                        </span>
+                    </label>
+                    <p class="cua-hint" id="cua-pw-hint" style="display:none;">Use 8+ characters with at least one letter and one number.</p>
+                    <label class="cua-field" id="cua-confirm-wrap" style="display:none;">Confirm password
+                        <input type="password" id="cua-password-confirm" autocomplete="new-password" placeholder="Re-enter your password" minlength="8" maxlength="128">
+                    </label>
                     <button type="submit" class="cua-btn cua-btn-primary" id="cua-submit">Sign in</button>
                 </form>
                 <button type="button" class="cua-btn cua-btn-google" id="cua-google">Continue with Google</button>
                 <p class="cua-msg" id="cua-msg" role="status"></p>
                 <div class="cua-guest-note">
-                    <button type="button" id="cua-toggle-mode">Create a new account</button>
-                    &nbsp;·&nbsp;
-                    <button type="button" id="cua-guest-close">Continue as guest</button>
+                    <button type="button" id="cua-guest-close">Continue as guest (no account needed)</button>
                 </div>
             </div>
         `;
         document.body.appendChild(modal);
 
-        const updateModeUi = () => {
+        const updateModeUi = (signupFlag) => {
+            isSignUpMode = Boolean(signupFlag);
             document.getElementById("cua-title").textContent = isSignUpMode ? "Create your Clipz account" : "Sign in to Clipz";
             document.getElementById("cua-submit").textContent = isSignUpMode ? "Create account" : "Sign in";
-            document.getElementById("cua-toggle-mode").textContent = isSignUpMode ? "Already have an account? Sign in" : "Create a new account";
             document.getElementById("cua-password").autocomplete = isSignUpMode ? "new-password" : "current-password";
+            document.getElementById("cua-pw-hint").style.display = isSignUpMode ? "block" : "none";
+            document.getElementById("cua-confirm-wrap").style.display = isSignUpMode ? "grid" : "none";
+            document.getElementById("cua-password-confirm").required = isSignUpMode;
+            document.getElementById("cua-tab-signin").classList.toggle("active", !isSignUpMode);
+            document.getElementById("cua-tab-signup").classList.toggle("active", isSignUpMode);
+            document.getElementById("cua-tab-signin").setAttribute("aria-selected", String(!isSignUpMode));
+            document.getElementById("cua-tab-signup").setAttribute("aria-selected", String(isSignUpMode));
+            const msg = document.getElementById("cua-msg");
+            if (msg) { msg.textContent = ""; msg.className = "cua-msg"; }
         };
-        document.getElementById("cua-toggle-mode").addEventListener("click", () => {
-            isSignUpMode = !isSignUpMode;
-            updateModeUi();
+        modal._setMode = updateModeUi;
+
+        document.getElementById("cua-tab-signin").addEventListener("click", () => updateModeUi(false));
+        document.getElementById("cua-tab-signup").addEventListener("click", () => updateModeUi(true));
+
+        document.getElementById("cua-pw-toggle").addEventListener("click", () => {
+            const pw = document.getElementById("cua-password");
+            const cfw = document.getElementById("cua-password-confirm");
+            const btn = document.getElementById("cua-pw-toggle");
+            const show = pw.type === "password";
+            pw.type = show ? "text" : "password";
+            if (cfw) cfw.type = show ? "text" : "password";
+            btn.textContent = show ? "Hide" : "Show";
         });
 
         modal.addEventListener("click", (e) => {
@@ -145,9 +183,24 @@
             e.preventDefault();
             const email = document.getElementById("cua-email").value.trim();
             const password = document.getElementById("cua-password").value;
+            const confirmPassword = document.getElementById("cua-password-confirm").value;
             const btn = document.getElementById("cua-submit");
             const msg = document.getElementById("cua-msg");
             msg.className = "cua-msg";
+
+            if (isSignUpMode) {
+                if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+                    msg.className = "cua-msg err";
+                    msg.textContent = "Password must include at least one letter and one number.";
+                    return;
+                }
+                if (password !== confirmPassword) {
+                    msg.className = "cua-msg err";
+                    msg.textContent = "Passwords do not match.";
+                    return;
+                }
+            }
+
             msg.textContent = isSignUpMode ? "Creating account..." : "Signing in...";
             btn.disabled = true;
             try {
@@ -161,10 +214,10 @@
                 if (!res.ok) throw new Error(data.detail || data.message || "Authentication failed.");
                 if (data.access_token) {
                     setSession(data);
-                    msg.textContent = "Signed in across all Clipz tools.";
-                    setTimeout(closeModal, 500);
+                    msg.textContent = isSignUpMode ? "Account created! You're signed in." : "Signed in across all Clipz tools.";
+                    setTimeout(closeModal, 450);
                 } else {
-                    msg.textContent = data.message || "Check your email to confirm your account.";
+                    msg.textContent = data.message || "Account created. Check your email or sign in now.";
                 }
             } catch (err) {
                 msg.className = "cua-msg err";
@@ -175,9 +228,12 @@
         });
     }
 
-    function openModal() {
+    function openModal(mode) {
         ensureModal();
         const modal = document.getElementById("clipz-unified-auth-modal");
+        if (modal && typeof modal._setMode === "function") {
+            modal._setMode(mode === "signup");
+        }
         const msg = document.getElementById("cua-msg");
         if (msg) { msg.textContent = ""; msg.className = "cua-msg"; }
         if (modal) modal.classList.add("open");
@@ -216,6 +272,7 @@
         signOut,
         getAuthHeaders,
         openModal,
+        openAuthModal: openModal,
         closeModal,
         onChange,
     };
@@ -224,9 +281,23 @@
         if (e.key === SESSION_KEY) notify();
     });
 
+    async function verifyStoredSession() {
+        const s = getSession();
+        if (!s?.access_token) return;
+        try {
+            const res = await fetch(`${MODAL_BASE_URL}/api/auth/session`, {
+                headers: { Authorization: `Bearer ${s.access_token}` },
+            });
+            if (res.status === 401) {
+                setSession(null);
+            }
+        } catch {}
+    }
+
     document.addEventListener("DOMContentLoaded", async () => {
         ensureModal();
         await captureOAuthRedirect();
         notify();
+        verifyStoredSession();
     });
 })();
