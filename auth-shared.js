@@ -97,8 +97,8 @@
             .cua-guest-note button{background:none;border:0;color:#9bf23b;font-weight:500;cursor:pointer;font:inherit;text-decoration:underline;text-underline-offset:3px}
             .cua-nav-auth{display:inline-flex;align-items:center;gap:8px}
             .cua-nav-pill{font-size:12px;font-weight:400;font-family:"Geist Mono",ui-monospace,monospace;color:#76889c;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-            .cua-nav-btn{height:32px;padding:0 12px;border-radius:8px;border:1px solid rgba(130,230,25,.42);background:rgba(130,230,25,.14);color:#9bf23b;font:inherit;font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color 150ms cubic-bezier(.22,1,.36,1),color 150ms cubic-bezier(.22,1,.36,1)}
-            .cua-nav-btn:hover{background:#82e619;color:#091403}
+            .cua-nav-btn{height:32px;padding:0 12px;border-radius:8px;border:1px solid rgba(240,244,248,.14);background:#1f242b;color:#f2f4f7;font:inherit;font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color 150ms cubic-bezier(.22,1,.36,1),border-color 150ms cubic-bezier(.22,1,.36,1)}
+            .cua-nav-btn:hover{background:#2a313a;border-color:rgba(240,244,248,.24)}
             .cua-nav-btn.out{background:transparent;border-color:transparent;color:#9fb0c3}
             .cua-nav-btn.out:hover{color:#f0f4f8;background:#1e2631}
         `;

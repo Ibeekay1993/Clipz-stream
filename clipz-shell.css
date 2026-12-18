@@ -6,20 +6,20 @@
 
 :root {
     color-scheme: dark;
-    --bg-deep: #0b0e12;
-    --bg: #10141a;
-    --surface: #161c24;
-    --raised: #1e2631;
-    --hairline: rgba(235, 242, 250, 0.08);
-    --hairline-strong: rgba(235, 242, 250, 0.15);
-    --text: #f0f4f8;
-    --text-secondary: #9fb0c3;
-    --text-muted: #76889c;
-    --accent: #82e619;
-    --accent-bright: #9bf23b;
-    --accent-ink: #091403;
-    --accent-soft: rgba(130, 230, 25, 0.14);
-    --accent-border: rgba(130, 230, 25, 0.42);
+    --bg-deep: #0b0c0e;
+    --bg: #111316;
+    --surface: #171a1f;
+    --raised: #1f242b;
+    --hairline: rgba(240, 244, 248, 0.08);
+    --hairline-strong: rgba(240, 244, 248, 0.15);
+    --text: #f2f4f7;
+    --text-secondary: #9aa4b2;
+    --text-muted: #6c7685;
+    --accent: #6ec932;
+    --accent-bright: #84db48;
+    --accent-ink: #081204;
+    --accent-soft: rgba(110, 201, 50, 0.11);
+    --accent-border: rgba(110, 201, 50, 0.34);
     --danger: #e5484d;
     --danger-soft: rgba(229, 72, 77, 0.12);
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -143,7 +143,7 @@ body.clipz-shell-body {
 }
 
 .clipz-nav-item.active svg {
-    color: var(--accent);
+    color: var(--text);
 }
 
 .clipz-sidebar-footer {

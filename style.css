@@ -3,19 +3,19 @@
    ============================================ */
 
 :root {
-    --bg-base: #10141a;
-    --bg-surface: #161c24;
-    --bg-elevated: #1e2631;
-    --bg-inset: #0b0e12;
-    --border-subtle: rgba(235, 242, 250, 0.08);
-    --border-default: rgba(235, 242, 250, 0.12);
-    --border-strong: rgba(235, 242, 250, 0.18);
-    --text-primary: #f0f4f8;
-    --text-secondary: #9fb0c3;
-    --text-muted: #76889c;
-    --accent: #82e619;
-    --accent-hover: #9bf23b;
-    --accent-muted: rgba(130, 230, 25, 0.14);
+    --bg-base: #111316;
+    --bg-surface: #171a1f;
+    --bg-elevated: #1f242b;
+    --bg-inset: #0b0c0e;
+    --border-subtle: rgba(240, 244, 248, 0.08);
+    --border-default: rgba(240, 244, 248, 0.13);
+    --border-strong: rgba(240, 244, 248, 0.2);
+    --text-primary: #f2f4f7;
+    --text-secondary: #9aa4b2;
+    --text-muted: #6c7685;
+    --accent: #6ec932;
+    --accent-hover: #84db48;
+    --accent-muted: rgba(110, 201, 50, 0.11);
     --error: #e5484d;
     --error-bg: rgba(229, 72, 77, 0.1);
     --warning: #d99b26;

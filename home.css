@@ -1,19 +1,19 @@
 :root {
     color-scheme: dark;
-    --bg-deep: #0b0e12;
-    --bg: #10141a;
-    --surface: #161c24;
-    --raised: #1e2631;
-    --hairline: rgba(235, 242, 250, 0.08);
-    --hairline-strong: rgba(235, 242, 250, 0.15);
-    --text: #f0f4f8;
-    --text-secondary: #9fb0c3;
-    --text-muted: #76889c;
-    --accent: #82e619;
-    --accent-bright: #9bf23b;
-    --accent-ink: #091403;
-    --accent-soft: rgba(130, 230, 25, 0.14);
-    --accent-border: rgba(130, 230, 25, 0.42);
+    --bg-deep: #0b0c0e;
+    --bg: #111316;
+    --surface: #171a1f;
+    --raised: #1f242b;
+    --hairline: rgba(240, 244, 248, 0.08);
+    --hairline-strong: rgba(240, 244, 248, 0.15);
+    --text: #f2f4f7;
+    --text-secondary: #9aa4b2;
+    --text-muted: #6c7685;
+    --accent: #6ec932;
+    --accent-bright: #84db48;
+    --accent-ink: #081204;
+    --accent-soft: rgba(110, 201, 50, 0.11);
+    --accent-border: rgba(110, 201, 50, 0.34);
     --warm: #f59e0b;
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -180,14 +180,14 @@ body[data-clipz-page="home"] .clipz-content {
 }
 
 .btn-primary {
-    background: var(--accent);
-    color: var(--accent-ink);
+    background: #f2f4f7;
+    color: #0b0c0e;
     font-weight: 600;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
 }
 
 .btn-primary:hover {
-    background: var(--accent-bright);
+    background: #ffffff;
 }
 
 .btn-primary:active,
@@ -300,8 +300,8 @@ body[data-clipz-page="home"] .clipz-content {
 }
 
 .monitor-crop-guides {
-    border: 1px solid var(--accent-border);
-    background: rgba(11, 14, 18, 0.65);
+    border: 1px solid var(--hairline-strong);
+    background: rgba(11, 12, 14, 0.72);
     border-radius: 4px;
     padding: 2px 6px;
     align-self: flex-start;
@@ -311,7 +311,7 @@ body[data-clipz-page="home"] .clipz-content {
 
 .crop-tag {
     font-size: 10.5px;
-    color: var(--accent);
+    color: var(--text-secondary);
     font-family: "Geist Mono", ui-monospace, monospace;
 }
 
@@ -383,7 +383,7 @@ body[data-clipz-page="home"] .clipz-content {
 }
 
 .cut-row.active .cut-score {
-    color: var(--accent);
+    color: var(--text);
 }
 
 .cut-info {
@@ -447,7 +447,7 @@ body[data-clipz-page="home"] .clipz-content {
 }
 
 .wf-bar.hot {
-    background: rgba(130, 230, 25, 0.78);
+    background: rgba(110, 201, 50, 0.45);
 }
 
 .track-seg {
@@ -520,12 +520,12 @@ body[data-clipz-page="home"] .clipz-content {
 .tool-card:hover,
 .tool-card:focus-visible {
     background: var(--raised);
-    border-color: var(--accent-border);
+    border-color: var(--hairline-strong);
     transform: translateY(-2px);
 }
 
 .tool-card.primary-tool {
-    border-color: var(--accent-border);
+    border-color: var(--hairline-strong);
     box-shadow: inset 0 2px 0 var(--accent);
 }
 
@@ -533,7 +533,7 @@ body[data-clipz-page="home"] .clipz-content {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    color: var(--accent);
+    color: var(--text-secondary);
 }
 
 .tool-icon {
@@ -545,13 +545,14 @@ body[data-clipz-page="home"] .clipz-content {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    color: var(--accent);
+    color: var(--text-secondary);
     flex-shrink: 0;
 }
 
 .tool-card.primary-tool .tool-icon {
     background: var(--accent-soft);
     border-color: var(--accent-border);
+    color: var(--accent-bright);
 }
 
 .tool-code {
@@ -596,11 +597,16 @@ body[data-clipz-page="home"] .clipz-content {
 .tool-link {
     font-size: 13px;
     font-weight: 500;
-    color: var(--accent-bright);
+    color: var(--text-secondary);
     display: inline-flex;
     align-items: center;
     gap: 6px;
     padding-top: 4px;
+    transition: color 150ms var(--ease);
+}
+
+.tool-card:hover .tool-link {
+    color: var(--text);
 }
 
 .tool-arrow {
