@@ -7,7 +7,10 @@ let currentInspectedMedia = null;
 document.addEventListener("DOMContentLoaded", () => {
     renderDownloadHistory();
     const params = new URLSearchParams(window.location.search);
-    const incomingUrl = (params.get("url") || "").trim();
+    const rawUrl = (params.get("url") || "").trim();
+    const rawText = (params.get("text") || "").trim();
+    const extractedFromText = (rawText.match(/https?:\/\/[^\s]+/i) || [""])[0].trim();
+    const incomingUrl = rawUrl || extractedFromText;
     if (incomingUrl) {
         const input = document.getElementById("dl-url-input");
         if (input) {
