@@ -13,30 +13,19 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
 <body>
-    <!-- Top Banner -->
-    <div class="top-countdown-banner" id="top-countdown-banner">
-        <div class="countdown-timer" id="countdown-timer">
-            <span id="cd-h">23</span><span>h</span> <span id="cd-m">57</span><span>m</span> <span id="cd-s">00</span><span>s</span>
-        </div>
-        <div class="countdown-text">Guest projects expire after 24 hours. Sign in to save clips.</div>
-        <button class="btn btn-secondary" onclick="openAuthModal()" style="padding: 6px 14px; font-size: 0.8125rem;">Sign up</button>
-    </div>
-
-    <!-- Navigation -->
-    <header class="navbar">
-        <div class="nav-container">
-            <a href="/" class="logo" aria-label="Clipz home">
-                <div class="logo-icon"><i class="fa-solid fa-bolt-lightning"></i></div>
-                <span class="logo-text">Clipz<span class="highlight">Studio</span></span>
+    <!-- Unified Site Header (identical across Home, Studio, Downloader) -->
+    <header class="site-header">
+        <div class="header-inner">
+            <a class="brand" href="/" aria-label="Clipz home">
+                <span class="brand-mark" aria-hidden="true"></span>
+                <span>Clipz</span>
             </a>
-            <nav class="nav-links">
-                <a href="/" class="nav-item">Home</a>
-                <a href="/downloader.html" class="nav-item">Download Video</a>
-                <a href="/workspace/" class="nav-item">Creator Workspace</a>
-                <a href="/lclipz-android-latest.apk" download rel="noopener noreferrer" class="nav-item nav-download">
-                    <i class="fa-brands fa-android"></i> Get Android App
-                </a>
+            <nav class="site-nav" aria-label="Primary navigation">
+                <a href="/studio.html" class="active">Clip a video</a>
+                <a href="/downloader.html">Download video</a>
+                <a href="/workspace/">Workspace</a>
             </nav>
+            <div data-clipz-auth-slot></div>
         </div>
     </header>
 
@@ -405,6 +394,7 @@
         </div>
     </footer>
 
+    <script src="/auth-shared.js"></script>
     <script src="app.js"></script>
 </body>
 </html>
