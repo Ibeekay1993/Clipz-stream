@@ -64,11 +64,19 @@ async def add_security_headers(request: Request, call_next):
     return response
 
 
-# In-memory sliding-window rate limiter per (bucket, client_ip)
+# In-memory sliding-window rate limiter & daily quota guardrails (with automatic stale-key eviction)
 _RATE_LIMIT_BUCKETS: Dict[str, List[float]] = {}
 _RATE_LIMIT_LOCK = threading.Lock()
+_LAST_BUCKET_SWEEP_TS = 0.0
+_LAST_STORAGE_SWEEP_TS = 0.0
+_STORAGE_SWEEP_LOCK = threading.Lock()
 ALLOWED_UPLOAD_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov", ".m4v"}
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "500")) * 1024 * 1024
+GUEST_DAILY_CLIP_LIMIT = int(os.getenv("GUEST_DAILY_CLIP_LIMIT", "5"))
+USER_DAILY_CLIP_LIMIT = int(os.getenv("USER_DAILY_CLIP_LIMIT", "25"))
+GUEST_DAILY_DOWNLOAD_LIMIT = int(os.getenv("GUEST_DAILY_DOWNLOAD_LIMIT", "25"))
+USER_DAILY_DOWNLOAD_LIMIT = int(os.getenv("USER_DAILY_DOWNLOAD_LIMIT", "100"))
+LOCAL_STORAGE_TTL_SECONDS = int(os.getenv("CLIPZ_LOCAL_TTL_HOURS", "24")) * 3600
 
 
 def _client_ip(request: Optional[Request]) -> str:
@@ -80,12 +88,27 @@ def _client_ip(request: Optional[Request]) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def _sweep_rate_limit_buckets_locked(now: float) -> None:
+    global _LAST_BUCKET_SWEEP_TS
+    if now - _LAST_BUCKET_SWEEP_TS < 300:
+        return
+    _LAST_BUCKET_SWEEP_TS = now
+    stale_cutoff = now - 86400
+    for k in list(_RATE_LIMIT_BUCKETS.keys()):
+        kept = [ts for ts in _RATE_LIMIT_BUCKETS[k] if ts > stale_cutoff]
+        if kept:
+            _RATE_LIMIT_BUCKETS[k] = kept
+        else:
+            del _RATE_LIMIT_BUCKETS[k]
+
+
 def enforce_rate_limit(request: Optional[Request], bucket: str, max_requests: int, window_seconds: int = 60) -> None:
     ip = _client_ip(request)
     key = f"{bucket}:{ip}"
     now = time.time()
     cutoff = now - window_seconds
     with _RATE_LIMIT_LOCK:
+        _sweep_rate_limit_buckets_locked(now)
         hits = [ts for ts in _RATE_LIMIT_BUCKETS.get(key, []) if ts > cutoff]
         if len(hits) >= max_requests:
             raise HTTPException(
@@ -95,6 +118,81 @@ def enforce_rate_limit(request: Optional[Request], bucket: str, max_requests: in
             )
         hits.append(now)
         _RATE_LIMIT_BUCKETS[key] = hits
+
+
+def enforce_daily_quota(
+    request: Optional[Request],
+    bucket: str,
+    user_id: Optional[str] = None,
+    guest_limit: int = GUEST_DAILY_CLIP_LIMIT,
+    user_limit: int = USER_DAILY_CLIP_LIMIT,
+) -> int:
+    """Protect free-tier compute from abuse while giving signed-in creators higher daily limits."""
+    limit = user_limit if user_id else guest_limit
+    actor = f"user:{user_id}" if user_id else f"ip:{_client_ip(request)}"
+    key = f"daily:{bucket}:{actor}"
+    now = time.time()
+    cutoff = now - 86400
+    with _RATE_LIMIT_LOCK:
+        _sweep_rate_limit_buckets_locked(now)
+        hits = [ts for ts in _RATE_LIMIT_BUCKETS.get(key, []) if ts > cutoff]
+        if len(hits) >= limit:
+            hint = (
+                "Sign in free for a higher daily allowance."
+                if not user_id
+                else "Your 24-hour allowance resets automatically."
+            )
+            raise HTTPException(
+                status_code=429,
+                detail=f"Daily {bucket} limit reached ({limit}/24h). {hint}",
+                headers={"Retry-After": "3600"},
+            )
+        hits.append(now)
+        _RATE_LIMIT_BUCKETS[key] = hits
+        return max(0, limit - len(hits))
+
+
+def cleanup_stale_storage_files(
+    dirs: Optional[List[str]] = None,
+    max_age_seconds: int = LOCAL_STORAGE_TTL_SECONDS,
+) -> int:
+    """Remove expired temporary media files so Modal volume & container disk stay lean."""
+    target_dirs = dirs if dirs is not None else [RAW_UPLOADS_DIR, CLIPS_DIR, DOWNLOADS_DIR]
+    now = time.time()
+    removed = 0
+    for d in target_dirs:
+        if not d or not os.path.isdir(d):
+            continue
+        try:
+            for entry in os.scandir(d):
+                if not entry.is_file():
+                    continue
+                try:
+                    if now - entry.stat().st_mtime > max_age_seconds:
+                        os.unlink(entry.path)
+                        removed += 1
+                except OSError:
+                    pass
+        except OSError:
+            pass
+    if removed > 0:
+        logger.info("Storage TTL sweeper removed %d expired temporary file(s).", removed)
+        if modal_volume:
+            try:
+                modal_volume.commit()
+            except Exception:
+                pass
+    return removed
+
+
+def maybe_schedule_storage_sweep() -> None:
+    global _LAST_STORAGE_SWEEP_TS
+    now = time.time()
+    with _STORAGE_SWEEP_LOCK:
+        if now - _LAST_STORAGE_SWEEP_TS < 900:
+            return
+        _LAST_STORAGE_SWEEP_TS = now
+    threading.Thread(target=cleanup_stale_storage_files, daemon=True).start()
 
 
 # Cloudflare R2 Configuration (optional — 10GB free, $0 egress when configured in Modal clipz-secrets)
@@ -2492,6 +2590,8 @@ async def process_video_api(body: ProcessRequest, request: Request):
     safe_url = validate_public_media_url(body.url)
     base = str(request.base_url).rstrip("/")
     user_id, access_token = verify_request_user(request, body.user_id)
+    enforce_daily_quota(request, "clipping", user_id=user_id, guest_limit=GUEST_DAILY_CLIP_LIMIT, user_limit=USER_DAILY_CLIP_LIMIT)
+    maybe_schedule_storage_sweep()
     try:
         vpath = await run_in_threadpool(download_video_ingest, safe_url, RAW_UPLOADS_DIR)
         return await run_pipeline(vpath, safe_url, max(1, min(body.num_clips, 30)), base, burn_captions=body.burn_captions, user_id=user_id, access_token=access_token, clip_duration=body.clip_duration)
@@ -2534,6 +2634,8 @@ async def create_job_api(body: ProcessRequest, background_tasks: BackgroundTasks
     safe_url = validate_public_media_url(body.url)
     base = str(request.base_url).rstrip("/") if request else "https://ibeekay1993--clipz-stream-fastapi-app.modal.run"
     user_id, access_token = verify_request_user(request, body.user_id)
+    enforce_daily_quota(request, "clipping", user_id=user_id, guest_limit=GUEST_DAILY_CLIP_LIMIT, user_limit=USER_DAILY_CLIP_LIMIT)
+    maybe_schedule_storage_sweep()
     job_id = uuid.uuid4().hex[:12]
 
     push_job_update(
@@ -2979,6 +3081,9 @@ async def downloader_inspect_api(body: DownloaderInspectRequest, request: Reques
 async def downloader_fetch_api(body: DownloaderFetchRequest, request: Request):
     """Download a public video/audio in the requested quality and return a direct attachment URL."""
     enforce_rate_limit(request, "downloader_fetch", max_requests=15, window_seconds=60)
+    user_id, _ = verify_request_user(request, None)
+    enforce_daily_quota(request, "download", user_id=user_id, guest_limit=GUEST_DAILY_DOWNLOAD_LIMIT, user_limit=USER_DAILY_DOWNLOAD_LIMIT)
+    maybe_schedule_storage_sweep()
     url = validate_public_media_url(body.url)
     quality = body.quality if body.quality in ("best_mp4", "720p_mp4", "480p_mp4", "audio_mp3") else "best_mp4"
     base = str(request.base_url).rstrip("/")
@@ -3036,10 +3141,24 @@ async def capabilities():
     }
 @app.get("/health")
 def health():
+    try:
+        disk_free_mb = round(shutil.disk_usage(RAW_UPLOADS_DIR if os.path.exists(RAW_UPLOADS_DIR) else ".").free / (1024 * 1024), 1)
+    except Exception:
+        disk_free_mb = None
     return {
         "status": "ok",
-        "architecture": "Groq Llama-3-70B + Supabase Serverless",
+        "architecture": "Groq Whisper-Turbo + Llama-3 + Cloudflare R2 + Supabase",
         "build_id": os.getenv("BUILD_ID", "development"),
+        "r2_enabled": bool(R2_ENDPOINT_URL and R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY and R2_PUBLIC_BASE_URL),
+        "supabase_enabled": bool(supabase),
+        "groq_enabled": bool((os.getenv("GROQ_API_KEY") or "").strip()),
+        "disk_free_mb": disk_free_mb,
+        "quotas": {
+            "guest_daily_clips": GUEST_DAILY_CLIP_LIMIT,
+            "user_daily_clips": USER_DAILY_CLIP_LIMIT,
+            "guest_daily_downloads": GUEST_DAILY_DOWNLOAD_LIMIT,
+            "user_daily_downloads": USER_DAILY_DOWNLOAD_LIMIT,
+        },
     }
 
 @app.get("/")

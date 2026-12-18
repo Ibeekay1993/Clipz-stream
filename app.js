@@ -618,9 +618,10 @@ async function retryFailedAction() {
 }
 
 function backToUpload() {
-    if (pollingInterval) {
-        clearInterval(pollingInterval);
-        pollingInterval = null;
+    pollingToken += 1;
+    if (pollingTimer) {
+        clearTimeout(pollingTimer);
+        pollingTimer = null;
     }
     setProcessingState(false);
     const progress = document.getElementById('progress-card');
@@ -738,7 +739,11 @@ async function handleFileUploadSubmit() {
 
 // Reset
 function resetApp() {
-    if (pollingInterval) clearInterval(pollingInterval);
+    pollingToken += 1;
+    if (pollingTimer) {
+        clearTimeout(pollingTimer);
+        pollingTimer = null;
+    }
     clearLastResults();
     const resultsSection = document.getElementById('results-section');
     resultsSection.style.opacity = '0';
@@ -765,44 +770,79 @@ function resetApp() {
 }
 
 // Polling
-let pollingInterval = null;
+let pollingTimer = null;
+let pollingToken = 0;
 
 function pollJobStatus(jobId) {
-    if (pollingInterval) clearInterval(pollingInterval);
-    pollingInterval = setInterval(async () => {
+    if (pollingTimer) clearTimeout(pollingTimer);
+    const myToken = ++pollingToken;
+    let consecutive404 = 0;
+    let consecutiveErrors = 0;
+
+    const tick = async () => {
+        if (myToken !== pollingToken) return;
         try {
             const response = await fetch(`${MODAL_BASE_URL}/api/jobs/status/${jobId}`, {
                 headers: getAuthHeaders()
             });
+            if (myToken !== pollingToken) return;
+
             if (response.status === 404) {
-                clearInterval(pollingInterval);
-                setProcessingState(false);
-                showError("Processing interrupted: job not found on server.");
+                consecutive404 += 1;
+                if (consecutive404 >= 3) {
+                    setProcessingState(false);
+                    showError("Processing interrupted: job not found on server. Please retry.");
+                    return;
+                }
+                pollingTimer = setTimeout(tick, 2500);
                 return;
             }
-            if (!response.ok) return;
+            if (!response.ok) {
+                consecutiveErrors += 1;
+                if (consecutiveErrors >= 12) {
+                    setProcessingState(false);
+                    showError("Lost connection to the video server. Please retry.");
+                    return;
+                }
+                pollingTimer = setTimeout(tick, 3000);
+                return;
+            }
+
+            consecutive404 = 0;
+            consecutiveErrors = 0;
             const job = await response.json();
+            if (myToken !== pollingToken) return;
+
             if (job.status === 'completed') {
-                clearInterval(pollingInterval);
                 hideProgress();
                 if (job.result && job.result.status === 'needs_review') {
-                    // Auto-render immediately — no review step needed
                     showProgress("Finalising clips...", 85);
                     autoSubmitRenderJob(job.result);
                 } else {
                     renderResults(job.result);
                 }
-            } else if (job.status === 'failed') {
-                clearInterval(pollingInterval);
+                return;
+            }
+            if (job.status === 'failed') {
                 setProcessingState(false);
                 showError(normalizeErrorMessage(job.error) || "Job processing failed.");
-            } else {
-                showProgress(job.current_step || "Processing...", job.progress || 10);
+                return;
             }
+            showProgress(job.current_step || "Processing...", job.progress || 10);
+            pollingTimer = setTimeout(tick, 2500);
         } catch (e) {
             console.warn("Polling error:", e);
+            consecutiveErrors += 1;
+            if (consecutiveErrors >= 12) {
+                setProcessingState(false);
+                showError("Network interrupted while waiting for clips. Check your connection and retry.");
+                return;
+            }
+            pollingTimer = setTimeout(tick, 3000);
         }
-    }, 2500);
+    };
+
+    pollingTimer = setTimeout(tick, 1200);
 }
 
 // Interactive Workspace

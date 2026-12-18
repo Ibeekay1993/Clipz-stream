@@ -209,5 +209,49 @@ class SocialPublishingTests(unittest.TestCase):
                 validate_publish_video_url(bad)
 
 
+class ProductionGuardrailTests(unittest.TestCase):
+    def test_daily_quota_distinguishes_guests_and_signed_in_users(self):
+        from backend.main import enforce_daily_quota
+        from fastapi import HTTPException
+
+        class FakeClient:
+            host = "198.51.100.77"
+
+        class FakeRequest:
+            headers = {}
+            client = FakeClient()
+
+        req = FakeRequest()
+        rem = enforce_daily_quota(req, "test_daily_clip", user_id=None, guest_limit=2, user_limit=5)
+        self.assertEqual(rem, 1)
+        enforce_daily_quota(req, "test_daily_clip", user_id=None, guest_limit=2, user_limit=5)
+        with self.assertRaises(HTTPException) as ctx:
+            enforce_daily_quota(req, "test_daily_clip", user_id=None, guest_limit=2, user_limit=5)
+        self.assertEqual(ctx.exception.status_code, 429)
+
+        # Signed-in user gets their own higher quota bucket
+        rem_user = enforce_daily_quota(req, "test_daily_clip", user_id="user-abc", guest_limit=2, user_limit=5)
+        self.assertEqual(rem_user, 4)
+
+    def test_storage_ttl_sweeper_removes_only_expired_files(self):
+        import os, tempfile, time
+        from backend.main import cleanup_stale_storage_files
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            old_file = os.path.join(tmpdir, "stale.mp4")
+            fresh_file = os.path.join(tmpdir, "fresh.mp4")
+            with open(old_file, "wb") as f:
+                f.write(b"old")
+            with open(fresh_file, "wb") as f:
+                f.write(b"fresh")
+            old_ts = time.time() - 7200
+            os.utime(old_file, (old_ts, old_ts))
+
+            removed = cleanup_stale_storage_files(dirs=[tmpdir], max_age_seconds=3600)
+            self.assertEqual(removed, 1)
+            self.assertFalse(os.path.exists(old_file))
+            self.assertTrue(os.path.exists(fresh_file))
+
+
 if __name__ == "__main__":
     unittest.main()
