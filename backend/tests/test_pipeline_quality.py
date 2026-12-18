@@ -5,6 +5,7 @@ from backend.main import (
     ALLOWED_ORIGINS,
     ALLOWED_UPLOAD_EXTENSIONS,
     Chunk,
+    build_dynamic_crop_x_expr,
     detect_media_platform,
     enforce_rate_limit,
     extract_youtube_id,
@@ -149,6 +150,21 @@ class EnterpriseSecurityTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             enforce_rate_limit(req, "unit_test_bucket", max_requests=2, window_seconds=60)
         self.assertEqual(ctx.exception.status_code, 429)
+
+
+class SmartSpeakerFramingTests(unittest.TestCase):
+    def test_smart_mode_uses_instant_cut_for_speaker_switch_and_pan_for_small_move(self):
+        # Speaker A at 0.22 -> slight move to 0.25 (pan) -> jump to Speaker B at 0.78 (instant cut)
+        pts = [(0.0, 0.22), (1.0, 0.25), (2.0, 0.78)]
+        smart_expr = build_dynamic_crop_x_expr(pts, tracking_mode="smart")
+        pan_expr = build_dynamic_crop_x_expr(pts, tracking_mode="pan")
+        center_expr = build_dynamic_crop_x_expr(pts, tracking_mode="center")
+
+        self.assertEqual(center_expr, "(in_w-out_w)/2")
+        # Pan mode interpolates across BOTH transitions (2 lerps)
+        self.assertEqual(pan_expr.count("lerp("), 2)
+        # Smart mode interpolates only the small move (1 lerp) and hard-cuts the 0.25 -> 0.78 switch
+        self.assertEqual(smart_expr.count("lerp("), 1)
 
 
 if __name__ == "__main__":

@@ -665,12 +665,13 @@ async function handleYoutubeSubmit(event) {
 
     const clipDuration = document.getElementById('clip-duration') ? document.getElementById('clip-duration').value : 'auto';
     const aspectRatio = document.getElementById('aspect-ratio') ? document.getElementById('aspect-ratio').value : '9:16';
+    const trackingMode = document.getElementById('tracking-mode') ? document.getElementById('tracking-mode').value : 'smart';
     showProgress("Preparing your video...", 5);
     try {
         const response = await fetch(`${MODAL_BASE_URL}/api/jobs/create`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-            body: JSON.stringify({ url: url, num_clips: numClips, clip_duration: clipDuration, aspect_ratio: aspectRatio, burn_captions: burnCaptionsEnabled, caption_style: selectedCaptionStyle, user_id: getCurrentUserId() })
+            body: JSON.stringify({ url: url, num_clips: numClips, clip_duration: clipDuration, aspect_ratio: aspectRatio, tracking_mode: trackingMode, burn_captions: burnCaptionsEnabled, caption_style: selectedCaptionStyle, user_id: getCurrentUserId() })
         });
         if (!response.ok) {
             const errText = await response.text();
@@ -694,6 +695,7 @@ async function handleFileUploadSubmit() {
     const numClips = parseInt(document.getElementById('clips-count').value) || 3;
     const clipDuration = document.getElementById('clip-duration') ? document.getElementById('clip-duration').value : 'auto';
     const aspectRatio = document.getElementById('aspect-ratio') ? document.getElementById('aspect-ratio').value : '9:16';
+    const trackingMode = document.getElementById('tracking-mode') ? document.getElementById('tracking-mode').value : 'smart';
     showProgress("Uploading video...", 10);
 
     try {
@@ -702,6 +704,7 @@ async function handleFileUploadSubmit() {
         formData.append("num_clips", numClips);
         formData.append("clip_duration", clipDuration);
         formData.append("aspect_ratio", aspectRatio);
+        formData.append("tracking_mode", trackingMode);
         formData.append("burn_captions", burnCaptionsEnabled ? "true" : "false");
         formData.append("caption_style", selectedCaptionStyle);
         if (getCurrentUserId()) formData.append("user_id", getCurrentUserId());
@@ -859,10 +862,11 @@ async function autoSubmitRenderJob(resultData) {
     retryLastAction = () => autoSubmitRenderJob(resultData);
     try {
         const aspectRatio = resultData.aspect_ratio || (document.getElementById('aspect-ratio') ? document.getElementById('aspect-ratio').value : '9:16');
+        const trackingMode = resultData.tracking_mode || (document.getElementById('tracking-mode') ? document.getElementById('tracking-mode').value : 'smart');
         const response = await fetch(`${MODAL_BASE_URL}/api/jobs/render`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-            body: JSON.stringify({ url: resultData.url, clips: resultData.clips, aspect_ratio: aspectRatio, burn_captions: burnCaptionsEnabled, caption_style: selectedCaptionStyle, user_id: getCurrentUserId() })
+            body: JSON.stringify({ url: resultData.url, clips: resultData.clips, aspect_ratio: aspectRatio, tracking_mode: trackingMode, burn_captions: burnCaptionsEnabled, caption_style: selectedCaptionStyle, user_id: getCurrentUserId() })
         });
         if (!response.ok) {
             const errText = await response.text();

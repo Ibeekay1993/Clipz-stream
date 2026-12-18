@@ -279,6 +279,7 @@ class ProcessRequest(BaseModel):
     num_clips: int = 3
     clip_duration: Optional[str] = "auto"
     aspect_ratio: Optional[str] = "9:16"
+    tracking_mode: Optional[str] = "smart"
     burn_captions: bool = True
     caption_style: Optional[str] = "neon"
     user_id: Optional[str] = None
@@ -287,6 +288,7 @@ class RenderRequest(BaseModel):
     url: str
     clips: List[dict]
     aspect_ratio: Optional[str] = "9:16"
+    tracking_mode: Optional[str] = "smart"
     burn_captions: bool = True
     caption_style: Optional[str] = "neon"
     user_id: Optional[str] = None
@@ -1490,9 +1492,16 @@ def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fp
         logger.warning(f"OpenCV face tracking error: {e}")
         return []
 
-def build_dynamic_crop_x_expr(points: List[Tuple[float, float]]) -> str:
-    """Build dynamic FFmpeg linear interpolation crop x expression from face points, with smoothing."""
-    if not points: return "(in_w-out_w)/2"
+def build_dynamic_crop_x_expr(points: List[Tuple[float, float]], tracking_mode: str = "smart", cut_threshold: float = 0.18) -> str:
+    """
+    Build FFmpeg dynamic crop X expression from tracked face points:
+    - 'smart' (default): smooth pan for small speaker motion (<18% frame width), clean instant cut when switching speakers (>=18%).
+    - 'pan': continuous smooth linear interpolation across all movement.
+    - 'center': static centered crop.
+    """
+    mode = (tracking_mode or "smart").strip().lower()
+    if mode == "center" or not points:
+        return "(in_w-out_w)/2"
     smoothed = []
     curr_bin = None
     bin_vals = []
@@ -1512,10 +1521,14 @@ def build_dynamic_crop_x_expr(points: List[Tuple[float, float]]) -> str:
     if len(smoothed) >= 3:
         ts = [s[0] for s in smoothed]
         xs = [s[1] for s in smoothed]
-        xs_smooth = [xs[0]] + [
-            (xs[i-1] + xs[i] + xs[i+1]) / 3.0
-            for i in range(1, len(xs) - 1)
-        ] + [xs[-1]]
+        xs_smooth = [xs[0]]
+        for i in range(1, len(xs) - 1):
+            # In smart mode, never blur across an intentional speaker switch cut
+            if mode == "smart" and (abs(xs[i] - xs[i - 1]) >= cut_threshold or abs(xs[i + 1] - xs[i]) >= cut_threshold):
+                xs_smooth.append(xs[i])
+            else:
+                xs_smooth.append((xs[i - 1] + xs[i] + xs[i + 1]) / 3.0)
+        xs_smooth.append(xs[-1])
         smoothed = list(zip(ts, xs_smooth))
 
     expr_parts = []
@@ -1524,7 +1537,8 @@ def build_dynamic_crop_x_expr(points: List[Tuple[float, float]]) -> str:
         if i + 1 < len(smoothed):
             t_next, norm_next = smoothed[i + 1]
             dur = t_next - t_sec
-            if dur > 0:
+            is_speaker_cut = (mode == "smart" and abs(norm_next - norm_x) >= cut_threshold)
+            if dur > 0 and not is_speaker_cut:
                 x_next = f"min(max(0,in_w*{norm_next:.4f}-out_w/2),in_w-out_w)"
                 alpha = f"min(1,(t-{t_sec:.1f})/{dur:.1f})"
                 lerp_x = f"lerp({target_x},{x_next},{alpha})"
@@ -1563,17 +1577,17 @@ def upload_user_clip_to_supabase(local_path: str, user_id: str, access_token: st
         logger.warning(f"Supabase user clip upload error: {e}")
         return None
 
-def transcode_and_upload(src: str, start: float, end: float, out: str, words: List[dict] = None, burn_captions: bool = False, caption_style: str = "neon", user_id: str = None, access_token: str = None, aspect_ratio: str = "9:16") -> str:
+def transcode_and_upload(src: str, start: float, end: float, out: str, words: List[dict] = None, burn_captions: bool = False, caption_style: str = "neon", user_id: str = None, access_token: str = None, aspect_ratio: str = "9:16", tracking_mode: str = "smart") -> str:
     """Render a source-detail-preserving 9:16, 1:1, or 16:9 clip with OpenCV face tracking and high-bitrate audio."""
     dur = end - start
 
     # 1. Analyze face positions for dynamic speaker tracking (for vertical/square crops)
-    if (aspect_ratio or "9:16") == "16:9":
+    if (aspect_ratio or "9:16") == "16:9" or (tracking_mode or "smart") == "center":
         crop_x_expr = "(in_w-out_w)/2"
     else:
         face_pts = analyze_face_centers(src, start, end)
-        crop_x_expr = build_dynamic_crop_x_expr(face_pts)
-        logger.info(f"OpenCV Face Tracking generated {len(face_pts)} face samples. Crop X expr: {crop_x_expr[:60]}...")
+        crop_x_expr = build_dynamic_crop_x_expr(face_pts, tracking_mode=tracking_mode)
+        logger.info(f"OpenCV Face Tracking ({tracking_mode}) generated {len(face_pts)} face samples. Crop X expr: {crop_x_expr[:60]}...")
 
     # 2. Generate ASS subtitles when captions are enabled.
     ass_path = out + ".ass"
@@ -1901,7 +1915,7 @@ def push_job_update(job_id: str, progress: int, current_step: str, status: str =
         except Exception as e:
             logger.warning(f"Failed to persist job status in Supabase Postgres ({job_id}): {e}")
 
-async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: str = None, burn_captions: bool = True, user_id: str = None, access_token: str = None, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16") -> dict:
+async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: str = None, burn_captions: bool = True, user_id: str = None, access_token: str = None, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart") -> dict:
     def update_job(prog: int, step: str):
         if job_id:
             push_job_update(job_id, prog, step, user_id=user_id, access_token=access_token)
@@ -1974,7 +1988,7 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
         fname = f"clip_{uuid.uuid4().hex[:8]}_{i}.mp4"
         fpath = os.path.join(CLIPS_DIR, fname)
         try:
-            clip_url = transcode_and_upload(vpath, chunk.start, chunk.end, fpath, words=chunk.words, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio)
+            clip_url = transcode_and_upload(vpath, chunk.start, chunk.end, fpath, words=chunk.words, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode)
             if clip_url.startswith("/clips/"):
                 clip_url = f"{base}{clip_url}"
 
@@ -2179,7 +2193,7 @@ async def run_youtube_transcript_first_pipeline(url: str, n: int, base: str, job
     return {"url": url, "duration": words[-1]["endMs"] / 1000.0 if words else 0, "clips": clips_out, "status": "needs_review"}
 
 
-def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16"):
+def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart"):
     try:
         if is_youtube_url(url):
             try:
@@ -2188,6 +2202,7 @@ def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = 
                 asyncio.set_event_loop(loop)
                 res = loop.run_until_complete(run_youtube_transcript_first_pipeline(url, n, base, job_id, user_id=user_id, access_token=access_token, clip_duration=clip_duration))
                 res["aspect_ratio"] = aspect_ratio
+                res["tracking_mode"] = tracking_mode
                 push_job_update(job_id, progress=100, current_step="Complete", status="completed", result=res, user_id=user_id, access_token=access_token)
                 return
             except Exception as fast_err:
@@ -2245,23 +2260,23 @@ def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = 
                     }
                     for i, (chunk, title_text) in enumerate(chosen_chunks)
                 ]
-                res = {"url": url, "duration": words[-1]["endMs"] / 1000.0 if words else 0, "clips": clips_out, "status": "needs_review", "aspect_ratio": aspect_ratio}
+                res = {"url": url, "duration": words[-1]["endMs"] / 1000.0 if words else 0, "clips": clips_out, "status": "needs_review", "aspect_ratio": aspect_ratio, "tracking_mode": tracking_mode}
                 push_job_update(job_id, progress=100, current_step="Complete", status="completed", result=res, user_id=user_id, access_token=access_token)
                 return
             except Exception as audio_err:
                 logger.warning(f"Audio-first fast path failed ({audio_err}); falling back to full yt-dlp video ingest...")
                 push_job_update(job_id, progress=15, current_step="Downloading video stream for clipping...", user_id=user_id, access_token=access_token)
                 vpath = download_video_ingest(url, RAW_UPLOADS_DIR, job_id)
-                execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio)
+                execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode)
                 return
 
         vpath = download_video_ingest(url, RAW_UPLOADS_DIR, job_id)
-        execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio)
+        execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode)
     except Exception as e:
         logger.error(f"URL job {job_id} failed: {e}")
         push_job_update(job_id, progress=0, current_step="Failed", status="failed", error=str(e), user_id=user_id, access_token=access_token)
 
-def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, caption_style: str = "neon", aspect_ratio: str = "9:16"):
+def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart"):
     try:
         import asyncio
         loop = asyncio.new_event_loop()
@@ -2333,7 +2348,7 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                             except Exception as w_err:
                                 logger.warning(f"Whisper clip transcription fallback for clip {i}: {w_err}")
 
-                    clip_url = transcode_and_upload(sec_path, adj_start, adj_end, fpath, words=w_for_clip, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio)
+                    clip_url = transcode_and_upload(sec_path, adj_start, adj_end, fpath, words=w_for_clip, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode)
                 else:
                     source_info = probe_source_media(vpath)
                     start_sec = max(0.0, float(clip['startSec']))
@@ -2352,7 +2367,7 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                         source_info["audio_streams"], start_sec, end_sec,
                     )
                     words_for_render = source_captions_from_clip(clip, start_sec) if burn_captions else []
-                    clip_url = transcode_and_upload(vpath, start_sec, end_sec, fpath, words=words_for_render, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio)
+                    clip_url = transcode_and_upload(vpath, start_sec, end_sec, fpath, words=words_for_render, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode)
 
                 if clip_url.startswith("/clips/"):
                     clip_url = f"{base}{clip_url}"
@@ -2452,12 +2467,12 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
         logger.error(f"Render job {job_id} failed: {e}")
         push_job_update(job_id, progress=0, current_step="Failed", status="failed", error=str(e), user_id=user_id, access_token=access_token)
 
-def execute_job_bg(job_id: str, vpath: str, url_or_name: str, n: int, base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16"):
+def execute_job_bg(job_id: str, vpath: str, url_or_name: str, n: int, base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart"):
     try:
         import asyncio
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-        res = loop.run_until_complete(run_pipeline(vpath, url_or_name, n, base, job_id, burn_captions=burn_captions, user_id=user_id, access_token=access_token, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio))
+        res = loop.run_until_complete(run_pipeline(vpath, url_or_name, n, base, job_id, burn_captions=burn_captions, user_id=user_id, access_token=access_token, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode))
         push_job_update(job_id, progress=100, current_step="Complete", status="completed", result=res, user_id=user_id, access_token=access_token)
     except Exception as e:
         logger.error(f"Job {job_id} failed: {e}")
@@ -2500,7 +2515,7 @@ async def create_render_job_api(body: RenderRequest, background_tasks: Backgroun
         access_token=access_token
     )
 
-    background_tasks.add_task(execute_render_job_bg, job_id, safe_source, body.clips, base, user_id, access_token, body.burn_captions, body.caption_style or "neon", body.aspect_ratio or "9:16")
+    background_tasks.add_task(execute_render_job_bg, job_id, safe_source, body.clips, base, user_id, access_token, body.burn_captions, body.caption_style or "neon", body.aspect_ratio or "9:16", body.tracking_mode or "smart")
     logger.info(f"Queued render background task for job {job_id}")
 
     return {"job_id": job_id, "status": "processing"}
@@ -2524,7 +2539,7 @@ async def create_job_api(body: ProcessRequest, background_tasks: BackgroundTasks
 
     num_c = max(1, min(body.num_clips, 30))
 
-    background_tasks.add_task(execute_url_job_bg, job_id, safe_url, num_c, base, user_id, access_token, body.burn_captions, body.clip_duration, body.caption_style or "neon", body.aspect_ratio or "9:16")
+    background_tasks.add_task(execute_url_job_bg, job_id, safe_url, num_c, base, user_id, access_token, body.burn_captions, body.clip_duration, body.caption_style or "neon", body.aspect_ratio or "9:16", body.tracking_mode or "smart")
     logger.info(f"Queued URL background task for job {job_id}")
 
     return {"job_id": job_id, "status": "processing"}
@@ -2554,7 +2569,7 @@ async def get_job_status(job_id: str, request: Request):
     return record
 
 @app.post("/api/upload")
-async def upload_video_api(request: Request, background_tasks: BackgroundTasks, file: UploadFile = File(...), num_clips: int = Form(3), clip_duration: str = Form("auto"), user_id: Optional[str] = Form(None), burn_captions: bool = Form(True), caption_style: str = Form("neon"), aspect_ratio: str = Form("9:16")):
+async def upload_video_api(request: Request, background_tasks: BackgroundTasks, file: UploadFile = File(...), num_clips: int = Form(3), clip_duration: str = Form("auto"), user_id: Optional[str] = Form(None), burn_captions: bool = Form(True), caption_style: str = Form("neon"), aspect_ratio: str = Form("9:16"), tracking_mode: str = Form("smart")):
     enforce_rate_limit(request, "upload", max_requests=10, window_seconds=60)
     base = str(request.base_url).rstrip("/")
     verified_user_id, access_token = verify_request_user(request, user_id)
@@ -2594,7 +2609,7 @@ async def upload_video_api(request: Request, background_tasks: BackgroundTasks, 
 
         num_c = max(1, min(num_clips, 30))
 
-        background_tasks.add_task(execute_job_bg, job_id, vpath, file.filename, num_c, base, verified_user_id, access_token, burn_captions, clip_duration, caption_style, aspect_ratio)
+        background_tasks.add_task(execute_job_bg, job_id, vpath, file.filename, num_c, base, verified_user_id, access_token, burn_captions, clip_duration, caption_style, aspect_ratio, tracking_mode)
         logger.info(f"Queued uploaded file background task for job {job_id}")
 
         return {"job_id": job_id, "status": "processing"}
