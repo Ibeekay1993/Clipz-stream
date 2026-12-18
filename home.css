@@ -28,12 +28,12 @@ body {
 nav { display:flex; align-items:center; gap:8px; min-width:0; }
 nav a { color:var(--muted); text-decoration:none; padding:9px 12px; border-radius:9px; font-size:13px; font-weight:650; white-space:nowrap; }
 nav a:hover, nav a:focus-visible { color:var(--text); background:#ffffff0b; }
-main { flex:1; width:min(920px, calc(100% - 36px)); margin:0 auto; padding:48px 0 42px; }
-.hero { text-align:center; max-width:660px; margin:0 auto 26px; }
+main { flex:1; width:min(1080px, calc(100% - 36px)); margin:0 auto; padding:48px 0 42px; }
+.hero { text-align:center; max-width:680px; margin:0 auto 28px; }
 .eyebrow,.tag { font-size:10px; letter-spacing:.15em; font-weight:800; color:var(--green); }
 h1 { font-size:clamp(29px, 5vw, 42px); line-height:1.12; letter-spacing:-.04em; margin:10px 0; }
-.intro { color:var(--muted); font-size:15px; max-width:590px; margin:0 auto; }
-.tools { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+.intro { color:var(--muted); font-size:15px; max-width:620px; margin:0 auto; }
+.tools { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; }
 .tool-card {
     display:flex; align-items:flex-start; gap:15px; min-width:0; min-height:0;
     padding:20px; border:1px solid var(--line); border-radius:16px;
@@ -42,7 +42,10 @@ h1 { font-size:clamp(29px, 5vw, 42px); line-height:1.12; letter-spacing:-.04em; 
 }
 .tool-card:hover { transform:translateY(-2px); border-color:#10b98188; }
 .tool-card.featured { background:linear-gradient(145deg,#12372f,#111b29); border-color:#10b98166; }
+.tool-card.downloader { background:linear-gradient(145deg,#132a3d,#111b29); border-color:#38bdf855; }
+.tool-card.downloader:hover { border-color:#38bdf8aa; }
 .tool-icon { flex:0 0 42px; width:42px; height:42px; font-size:19px; border-radius:10px; }
+.tool-icon.download { background:#0ea5e9; color:#041c2c; }
 .tool-icon.creator { background:#25384a; color:#b8e8d4; }
 .tool-copy { min-width:0; flex:1; }
 .tag { font-size:9px; }
@@ -55,6 +58,9 @@ h2 { font-size:19px; line-height:1.25; margin:6px 0 7px; letter-spacing:-.02em; 
 .note p { color:var(--muted); font-size:13px; line-height:1.5; margin:0; }
 footer { text-align:center; padding:18px; color:#68778b; border-top:1px solid #ffffff10; font-size:12px; }
 a:focus-visible { outline:2px solid var(--green); outline-offset:3px; }
+@media(max-width:920px) {
+    .tools { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
 @media(max-width:680px) {
     .top { min-height:0; flex-wrap:wrap; gap:7px 12px; padding:10px 15px; }
     .brand { font-size:17px; }

@@ -1,6 +1,16 @@
 import unittest
+from fastapi import HTTPException
 
-from backend.main import Chunk, extract_youtube_id, fill_requested_chunks, is_youtube_url, normalize_youtube_url, semantic_chunks
+from backend.main import (
+    Chunk,
+    detect_media_platform,
+    extract_youtube_id,
+    fill_requested_chunks,
+    is_youtube_url,
+    normalize_youtube_url,
+    semantic_chunks,
+    validate_public_media_url,
+)
 
 
 class ClipSelectionTests(unittest.TestCase):
@@ -63,6 +73,29 @@ class YouTubeUrlTests(unittest.TestCase):
     def test_rejects_non_youtube_hosts_and_malformed_ids(self):
         self.assertIsNone(extract_youtube_id("https://youtube.com.attacker.example/live/HnfcXPAEPP4"))
         self.assertIsNone(extract_youtube_id("https://www.youtube.com/live/not-a-video-id"))
+
+
+class DownloaderSafetyTests(unittest.TestCase):
+    def test_blocks_localhost_and_private_ips(self):
+        for bad_url in [
+            "http://localhost:8000/secret",
+            "http://127.0.0.1/admin",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/internal",
+            "ftp://example.com/video.mp4",
+            "",
+        ]:
+            with self.subTest(bad_url=bad_url):
+                with self.assertRaises(HTTPException):
+                    validate_public_media_url(bad_url)
+
+    def test_detects_supported_social_platforms(self):
+        self.assertEqual(detect_media_platform("https://www.tiktok.com/@user/video/123"), "TikTok")
+        self.assertEqual(detect_media_platform("https://youtu.be/HnfcXPAEPP4"), "YouTube")
+        self.assertEqual(detect_media_platform("https://www.instagram.com/reel/abc/"), "Instagram")
+        self.assertEqual(detect_media_platform("https://x.com/user/status/123"), "X (Twitter)")
+        self.assertEqual(detect_media_platform("https://www.pinterest.com/pin/123/"), "Pinterest")
+        self.assertEqual(detect_media_platform("https://www.twitch.tv/videos/123"), "Twitch")
 
 
 if __name__ == "__main__":

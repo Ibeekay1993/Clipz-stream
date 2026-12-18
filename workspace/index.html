@@ -1,6 +1,97 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#10151f"><meta name="description" content="Your personal creator workspace. Capture ideas, shape content and publish manually."><link rel="manifest" href="./manifest.webmanifest"><link rel="stylesheet" href="./styles.css"><title>Clipz Desk — Creator workspace</title></head>
-<body><div id="auth" class="auth-shell"><form id="auth-form" class="auth-card"><a href="/" class="home-link">← Back to Clipz home</a><div class="brand-mark">C</div><p class="eyebrow">YOUR CREATOR WORKSPACE</p><h1>Sign in to Clipz Desk</h1><p class="muted">A private space for the content you collect and create.</p><label>Email<input id="email" type="email" autocomplete="email" required></label><label>Password<input id="password" type="password" autocomplete="current-password" minlength="8" required></label><button class="primary" id="auth-submit">Sign in</button><button type="button" class="text-button" id="toggle-auth">Create your account</button><button type="button" class="text-button" id="continue-guest">Continue as guest</button><p id="auth-message" class="message" role="status"></p></form></div>
-<div id="app" class="app-shell" hidden><aside class="sidebar"><a class="brand" href="#"><span class="brand-mark">C</span><span>Clipz <b>Desk</b></span></a><p class="side-label">WORKSPACE</p><nav id="navigation"><button data-view="overview" class="nav active">◫ <span>Overview</span></button><button data-view="inbox" class="nav">↧ <span>Content inbox</span></button><button data-view="drafts" class="nav">✎ <span>Draft studio</span></button><button data-view="planner" class="nav">▦ <span>Publishing planner</span></button><button data-view="media" class="nav">▶ <span>Media studio</span></button></nav><div class="sidebar-bottom"><span class="muted small">Personal workspace</span><button id="sign-out" class="nav">↪ <span>Sign out</span></button></div></aside>
-<main class="main"><header class="topbar"><div><p class="eyebrow">CLIPZ DESK</p><h1 id="page-title">Overview</h1></div><div class="user-pill" id="user-email"></div></header><section id="view" aria-live="polite"></section></main></div><div id="toast" class="toast" role="status"></div>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script><script src="./config.js"></script><script src="./app.js"></script></body></html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#090d16">
+    <meta name="description" content="Your personal Clipz Creator Workspace. Capture links and ideas, draft posts with AI, plan publishing, and send videos to Clipz Studio or Downloader.">
+    <link rel="icon" type="image/jpeg" href="/favicon.jpg">
+    <link rel="manifest" href="./manifest.webmanifest">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="./styles.css">
+    <title>Clipz Desk — Creator Workspace</title>
+</head>
+<body>
+    <!-- Main Workspace Shell (always accessible as Guest or Signed-in Clipz user) -->
+    <div id="app" class="app-shell">
+        <aside class="sidebar">
+            <a class="brand" href="/" aria-label="Clipz Home">
+                <span class="brand-mark"><i class="fa-solid fa-bolt-lightning"></i></span>
+                <span>Clipz<b class="brand-accent">Desk</b></span>
+            </a>
+
+            <p class="side-label">WORKSPACE</p>
+            <nav id="navigation" aria-label="Workspace sections">
+                <button type="button" data-view="overview" class="nav active">
+                    <i class="fa-solid fa-table-cells-large"></i>
+                    <span>Overview</span>
+                </button>
+                <button type="button" data-view="inbox" class="nav">
+                    <i class="fa-solid fa-inbox"></i>
+                    <span>Content Inbox</span>
+                    <span class="nav-count" id="nav-count-inbox">0</span>
+                </button>
+                <button type="button" data-view="drafts" class="nav">
+                    <i class="fa-solid fa-pen-nib"></i>
+                    <span>Draft Studio</span>
+                    <span class="nav-count" id="nav-count-drafts">0</span>
+                </button>
+                <button type="button" data-view="planner" class="nav">
+                    <i class="fa-regular fa-calendar-check"></i>
+                    <span>Publishing Planner</span>
+                </button>
+                <button type="button" data-view="media" class="nav">
+                    <i class="fa-solid fa-film"></i>
+                    <span>Media Studio</span>
+                </button>
+            </nav>
+
+            <p class="side-label" style="margin-top: 22px;">CLIPZ TOOLS</p>
+            <nav class="tool-links" aria-label="Clipz tools">
+                <a href="/studio.html" class="nav tool-link">
+                    <i class="fa-solid fa-scissors" style="color: #10b981;"></i>
+                    <span>Clip a Video</span>
+                </a>
+                <a href="/downloader.html" class="nav tool-link">
+                    <i class="fa-solid fa-cloud-arrow-down" style="color: #38bdf8;"></i>
+                    <span>Download Video</span>
+                </a>
+                <a href="/" class="nav tool-link">
+                    <i class="fa-solid fa-house"></i>
+                    <span>Clipz Home</span>
+                </a>
+            </nav>
+
+            <div class="sidebar-bottom">
+                <span class="muted small" id="workspace-mode-label">Guest mode (24h local)</span>
+                <button type="button" id="sign-out" class="nav sign-out-btn" hidden>
+                    <i class="fa-solid fa-right-from-bracket"></i>
+                    <span>Sign out</span>
+                </button>
+            </div>
+        </aside>
+
+        <main class="main">
+            <header class="topbar">
+                <div>
+                    <p class="eyebrow">CLIPZ DESK</p>
+                    <h1 id="page-title">Overview</h1>
+                </div>
+                <div class="topbar-right">
+                    <span data-clipz-auth-slot></span>
+                </div>
+            </header>
+
+            <section id="view" aria-live="polite"></section>
+        </main>
+    </div>
+
+    <div id="toast" class="toast" role="status"></div>
+
+    <script src="/auth-shared.js"></script>
+    <script src="./app.js"></script>
+</body>
+</html>

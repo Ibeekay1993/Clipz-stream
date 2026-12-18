@@ -2,20 +2,68 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0a0e17"><meta name="description" content="Clipz brings video clipping and creator tools together in one workspace.">
-<title>Clipz — Creator tools</title>
+<meta name="theme-color" content="#0a0e17"><meta name="description" content="Clipz brings AI video clipping, watermark-free video downloading, and creator tools together in one workspace.">
+<title>Clipz — Video Clipper, Downloader & Creator Tools</title>
+<link rel="icon" type="image/jpeg" href="/favicon.jpg">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/home.css">
 </head>
 <body>
-<header class="top"><a class="brand" href="/"><span class="mark">ϟ</span><span>Clipz<span class="green">Studio</span></span></a><nav><a href="/studio.html">Clip a video</a><a href="/workspace/">Creator Workspace</a></nav></header>
+<header class="top">
+    <a class="brand" href="/"><span class="mark">ϟ</span><span>Clipz<span class="green">Studio</span></span></a>
+    <nav aria-label="Primary navigation">
+        <a href="/studio.html">Clip a Video</a>
+        <a href="/downloader.html">Download Video</a>
+        <a href="/workspace/">Creator Workspace</a>
+        <span data-clipz-auth-slot></span>
+    </nav>
+</header>
 <main>
-<section class="hero"><p class="eyebrow">ONE HOME FOR YOUR CREATOR WORKFLOW</p><h1>What would you like to do?</h1><p class="intro">Choose a tool to get started. Your video clipping studio and creator workspace are separate tools, connected through Clipz.</p></section>
-<section class="tools" aria-label="Clipz tools">
-<a class="tool-card featured" href="/studio.html"><div class="tool-icon">▶</div><div class="tool-copy"><span class="tag">VIDEO TOOL</span><h2>Clip a Video</h2><p>Import a YouTube link or upload a video, choose your clip settings, then generate and review short clips.</p><span class="action">Open Clipz Studio <span aria-hidden="true">→</span></span></div></a>
-<a class="tool-card" href="/workspace/"><div class="tool-icon creator">✎</div><div class="tool-copy"><span class="tag">CONTENT WORKSPACE</span><h2>Creator Workspace</h2><p>Capture links and ideas, create drafts, organize content and plan your manual publishing.</p><span class="action">Open Creator Workspace <span aria-hidden="true">→</span></span><small>Sign in required to access your private workspace.</small></div></a>
-</section>
-<section class="note"><strong>How Clipz works</strong><p>Use Clip a Video for video processing. Use Creator Workspace for your content inbox, drafts and publishing reminders. You can return to this home screen at any time using the Clipz logo or Home link.</p></section>
-</main><footer>© 2026 Clipz. All rights reserved.</footer>
+    <section class="hero">
+        <p class="eyebrow">ONE HOME FOR YOUR CREATOR WORKFLOW</p>
+        <h1>What would you like to do?</h1>
+        <p class="intro">Clip long videos into viral shorts, download HD videos without watermarks, or organize drafts in your Creator Workspace — all connected through Clipz.</p>
+    </section>
+
+    <section class="tools" aria-label="Clipz tools">
+        <a class="tool-card featured" href="/studio.html">
+            <div class="tool-icon">▶</div>
+            <div class="tool-copy">
+                <span class="tag">AI VIDEO CLIPPER</span>
+                <h2>Clip a Video</h2>
+                <p>Import a YouTube, TikTok, Instagram, Twitch, or Kick link — or upload an MP4 — to auto-generate vertical clips with captions.</p>
+                <span class="action">Open Clipz Studio <span aria-hidden="true">→</span></span>
+            </div>
+        </a>
+
+        <a class="tool-card downloader" href="/downloader.html">
+            <div class="tool-icon download">↓</div>
+            <div class="tool-copy">
+                <span class="tag">MEDIA SAVER • NO WATERMARK</span>
+                <h2>Download a Video</h2>
+                <p>Paste a link from TikTok, YouTube, Instagram, Facebook, X, or Pinterest to save HD MP4 or MP3 — or send straight to Clipz Studio.</p>
+                <span class="action">Open Video Downloader <span aria-hidden="true">→</span></span>
+            </div>
+        </a>
+
+        <a class="tool-card" href="/workspace/">
+            <div class="tool-icon creator">✎</div>
+            <div class="tool-copy">
+                <span class="tag">CONTENT WORKSPACE</span>
+                <h2>Creator Workspace</h2>
+                <p>Capture links and ideas, create drafts, organize content and plan your manual publishing.</p>
+                <span class="action">Open Creator Workspace <span aria-hidden="true">→</span></span>
+                <small>Works right away as Guest, or sign in once to sync everywhere.</small>
+            </div>
+        </a>
+    </section>
+
+    <section class="note">
+        <strong>How Clipz works together</strong>
+        <p>Use <b>Download a Video</b> to save public videos in HD or MP3 without watermarks, then click <b>Clip in Studio</b> to turn any link into captioned vertical shorts. Use <b>Creator Workspace</b> for your content inbox, drafts, and publishing reminders.</p>
+    </section>
+</main>
+<footer>© 2026 Clipz. All rights reserved.</footer>
+<script src="/auth-shared.js"></script>
 </body></html>

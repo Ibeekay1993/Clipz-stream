@@ -30,7 +30,10 @@ logger = logging.getLogger("backend_core")
 app = FastAPI(title="Clipz-Stream Backend (Groq + Supabase Architecture)")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"], expose_headers=["Content-Disposition", "*"])
 
-from creator_api import router as creator_router
+try:
+    from backend.creator_api import router as creator_router
+except ImportError:
+    from creator_api import router as creator_router
 app.include_router(creator_router)
 
 # Storage Configuration
@@ -40,8 +43,10 @@ if not _STORAGE_ROOT and os.path.exists("/root/storage"):
 
 RAW_UPLOADS_DIR = os.path.join(_STORAGE_ROOT, "raw_uploads") if _STORAGE_ROOT else "raw_uploads"
 CLIPS_DIR = os.path.join(_STORAGE_ROOT, "clips") if _STORAGE_ROOT else "clips"
+DOWNLOADS_DIR = os.path.join(_STORAGE_ROOT, "downloads") if _STORAGE_ROOT else "downloads"
 os.makedirs(RAW_UPLOADS_DIR, exist_ok=True)
 os.makedirs(CLIPS_DIR, exist_ok=True)
+os.makedirs(DOWNLOADS_DIR, exist_ok=True)
 
 # Supabase Initialization
 SUPABASE_URL = os.getenv("SUPABASE_URL")
@@ -99,7 +104,7 @@ def worker_loop(directories, max_age, interval):
 @app.on_event("startup")
 async def startup_event():
     # Guest work remains on Modal volume for 24 hours; signed-in clips are copied to Supabase Storage.
-    threading.Thread(target=worker_loop, args=([CLIPS_DIR, RAW_UPLOADS_DIR], 86400, 3600), daemon=True).start()
+    threading.Thread(target=worker_loop, args=([CLIPS_DIR, RAW_UPLOADS_DIR, DOWNLOADS_DIR], 86400, 3600), daemon=True).start()
     if not supabase:
         logger.warning("Supabase credentials not found. Clips will be served locally instead of CDN.")
 
@@ -246,16 +251,15 @@ DEFAULT_YOUTUBE_COOKIES = """# Netscape HTTP Cookie File
 
 def _cookiefile_path():
     """
-    Resolve a cookies.txt for yt-dlp so requests look like a logged-in browser
-    instead of a bare datacenter IP (this is the #1 fix for 'Sign in to confirm
-    you're not a bot').
+    Resolve a user-configured cookies.txt for yt-dlp when provided via env vars.
+    Avoids injecting placeholder cookies that can trigger stricter YouTube checks.
     """
-    path_env = os.getenv("YTDLP_COOKIES_FILE")
-    if path_env and os.path.exists(path_env):
+    path_env = (os.getenv("YTDLP_COOKIES_FILE") or "").strip()
+    if path_env and path_env.lower() != "dummy" and os.path.exists(path_env):
         return path_env
 
-    content_env = os.getenv("YTDLP_COOKIES_CONTENT", DEFAULT_YOUTUBE_COOKIES)
-    if content_env:
+    content_env = (os.getenv("YTDLP_COOKIES_CONTENT") or "").strip()
+    if content_env and content_env.lower() != "dummy" and len(content_env) > 20:
         tmp_dir = tempfile.gettempdir() if hasattr(tempfile, "gettempdir") else "/tmp"
         tmp_path = os.path.join(tmp_dir, "yt_cookies.txt")
         try:
@@ -267,12 +271,63 @@ def _cookiefile_path():
     return None
 
 
-class IngestionBlockedError(Exception):
-    """Raised when YouTube refuses the download (bot check / login wall / geo-block)."""
-    pass
+def _find_downloaded_media_file(base_path: str, min_bytes: int = 50_000) -> Optional[str]:
+    stem = os.path.splitext(base_path)[0]
+    candidates = [
+        base_path,
+        base_path + ".mp4",
+        base_path + ".mkv",
+        base_path + ".webm",
+        stem + ".mp4",
+        stem + ".mkv",
+        stem + ".webm",
+        stem + ".m4a",
+        stem + ".mp3",
+    ]
+    for path in candidates:
+        if os.path.exists(path) and os.path.getsize(path) >= min_bytes:
+            return path
+    parent = os.path.dirname(base_path) or "."
+    prefix = os.path.basename(stem)
+    if os.path.isdir(parent):
+        for fname in os.listdir(parent):
+            if fname.startswith(prefix) and not fname.endswith((".part", ".ytdl")):
+                full = os.path.join(parent, fname)
+                if os.path.isfile(full) and os.path.getsize(full) >= min_bytes:
+                    return full
+    return None
+
+
+def _yt_dlp_base_opts(is_youtube: bool = False) -> dict:
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "retries": 3,
+        "fragment_retries": 3,
+        "socket_timeout": 45,
+        "continuedl": True,
+        "http_headers": {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        },
+    }
+    if is_youtube:
+        yt_args: Dict[str, Any] = {"player_client": ["tv_embedded", "android_vr", "ios", "mweb", "web"]}
+        po_token = (os.getenv("YTDLP_PO_TOKEN") or "").strip()
+        if po_token and po_token.lower() != "dummy":
+            yt_args["po_token"] = [po_token]
+        opts["extractor_args"] = {"youtube": yt_args}
+        cookiefile = _cookiefile_path()
+        if cookiefile:
+            opts["cookiefile"] = cookiefile
+    proxy = (os.getenv("YTDLP_PROXY") or "").strip()
+    if proxy and proxy.lower() != "dummy":
+        opts["proxy"] = proxy
+    return opts
+
 
 def download_video_ingest(url: str, out_dir: str, job_id: str = None) -> str:
-    """Download a source video using yt-dlp. YouTube no longer depends on RapidAPI."""
+    """Download a source video using yt-dlp across YouTube, TikTok, Instagram, Twitch, Kick, and web links."""
     if is_youtube_url(url):
         url = normalize_youtube_url(url)
 
@@ -283,30 +338,17 @@ def download_video_ingest(url: str, out_dir: str, job_id: str = None) -> str:
         push_job_update(job_id, progress=8, current_step="Importing video from YouTube..." if is_youtube else "Importing video from source platform...")
 
     ydl_opts = {
-        "format": "bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best",
+        **_yt_dlp_base_opts(is_youtube=is_youtube),
+        "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best",
         "merge_output_format": "mp4",
         "outtmpl": out_file,
-        "quiet": True,
-        "no_warnings": True,
-        "noplaylist": True,
-        "retries": 3,
-        "fragment_retries": 3,
-        "socket_timeout": 45,
-        "continuedl": True,
     }
-    cookiefile = _cookiefile_path() if is_youtube else None
-    if cookiefile:
-        ydl_opts["cookiefile"] = cookiefile
-    proxy = os.getenv("YTDLP_PROXY")
-    if proxy:
-        ydl_opts["proxy"] = proxy
 
     try:
         logger.info("Starting yt-dlp ingestion for %s", "YouTube" if is_youtube else "non-YouTube source")
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([url])
-        candidates = [out_file, out_file + ".mp4", os.path.splitext(out_file)[0] + ".mp4"]
-        downloaded = next((path for path in candidates if os.path.exists(path) and os.path.getsize(path) > 100_000), None)
+        downloaded = _find_downloaded_media_file(out_file, min_bytes=50_000)
         if not downloaded:
             raise RuntimeError("The downloader finished without producing a valid video file.")
         if downloaded != out_file:
@@ -455,23 +497,15 @@ def download_youtube_section(url: str, out_dir: str, start: float, end: float, i
                 )
 
     ydl_opts = {
-        "format": "bestvideo[height>=1080][vcodec*=avc1]+bestaudio[ext=m4a]/bestvideo[height>=1080]+bestaudio/bestvideo+bestaudio/best[height>=720]/best",
+        **_yt_dlp_base_opts(is_youtube=True),
+        "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best",
         "merge_output_format": "mp4",
         "final_ext": "mp4",
         "outtmpl": out_file,
-        "quiet": True,
-        "no_warnings": True,
-        "retries": 3,
-        "socket_timeout": 20,
         "download_ranges": download_range_func(None, [(section_start, section_end)]),
         "force_keyframes_at_cuts": True,
         "progress_hooks": [_section_progress_hook],
-        "extractor_args": {"youtube": yt_args},
     }
-    if cookiefile:
-        ydl_opts["cookiefile"] = cookiefile
-    if proxy:
-        ydl_opts["proxy"] = proxy
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -485,6 +519,10 @@ def download_youtube_section(url: str, out_dir: str, start: float, end: float, i
                 ydl.download([url])
         except Exception as e2:
             logger.warning(f"Full stream retry failed: {e2}")
+
+    found_file = _find_downloaded_media_file(out_file, min_bytes=50_000)
+    if found_file and found_file != out_file:
+        os.replace(found_file, out_file)
 
     if not os.path.exists(out_file) or os.path.getsize(out_file) < 50_000:
         logger.info("Attempting Cobalt API fallback for section download...")
@@ -1267,11 +1305,18 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
         vf = f"{crop_filter},fps=30"
 
     def run_render(filter_graph: str, label: str):
+        has_audio = True
+        try:
+            info = probe_source_media(src)
+            has_audio = info.get("audio_streams", 0) > 0
+        except Exception:
+            has_audio = True
+        audio_args = ["-af", "asetpts=PTS-STARTPTS", "-c:a", "aac", "-b:a", "256k", "-ar", "48000"] if has_audio else ["-an"]
         cmd = [
             resolve_media_binary("FFMPEG_BINARY", "ffmpeg"), "-y", "-hide_banner", "-loglevel", "error",
             "-ss", str(max(0.0, start - 1.5)), "-i", src, "-ss", str(min(1.5, start)), "-t", str(dur),
             "-vf", filter_graph, *render_quality_args(),
-            "-af", "asetpts=PTS-STARTPTS", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-movflags", "+faststart", "-pix_fmt", "yuv420p", out
+            *audio_args, "-movflags", "+faststart", "-pix_fmt", "yuv420p", out
         ]
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:
@@ -1599,6 +1644,11 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
 
     min_sec, target_sec, max_sec = parse_duration_target(clip_duration)
     chunks = semantic_chunks(words, min_sec=min_sec, max_sec=max_sec)
+    if not chunks and words:
+        # Short video with real spoken words: create a single real-word chunk instead of failing.
+        first_s = max(0.0, words[0]["startMs"] / 1000.0)
+        last_e = max(first_s + 1.5, words[-1]["endMs"] / 1000.0)
+        chunks = [Chunk(start=first_s, end=last_e, text=" ".join(w["word"] for w in words), words=list(words), score=80, viable=True)]
     if not chunks:
         raise RuntimeError("Speech was transcribed, but no suitable clip segments could be formed.")
 
@@ -1865,13 +1915,11 @@ def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = 
                 execute_job_bg(job_id, section_path, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style)
                 return
             except Exception as section_err:
-                logger.warning(f"Bounded YouTube section fallback failed: {section_err}")
-                if os.getenv("RAPIDAPI_KEY"):
-                    push_job_update(job_id, progress=8, current_step="Using configured YouTube ingestion provider...", user_id=user_id, access_token=access_token)
-                    vpath = download_video_ingest(url, RAW_UPLOADS_DIR, job_id)
-                    execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style)
-                    return
-                raise Exception("YouTube link import is not configured for this cloud server. Upload the video file directly to generate clips reliably.")
+                logger.warning(f"Bounded YouTube section fallback failed ({section_err}); trying full yt-dlp video ingest...")
+                push_job_update(job_id, progress=8, current_step="Downloading video stream for clipping...", user_id=user_id, access_token=access_token)
+                vpath = download_video_ingest(url, RAW_UPLOADS_DIR, job_id)
+                execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style)
+                return
 
         vpath = download_video_ingest(url, RAW_UPLOADS_DIR, job_id)
         execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style)
@@ -1894,6 +1942,13 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
         update_job(60, "FFmpeg 1080p HD Safe Crop & Subtitle Transcoding...")
         clips_out = [None] * len(clips)
         clip_errors = []
+        full_video_cache = {"path": None, "lock": threading.Lock()}
+
+        def get_full_video_fallback():
+            with full_video_cache["lock"]:
+                if not full_video_cache["path"] or not os.path.exists(full_video_cache["path"]):
+                    full_video_cache["path"] = download_video_ingest(url, RAW_UPLOADS_DIR)
+                return full_video_cache["path"]
 
         def process_clip(i, clip):
             fname = f"clip_{uuid.uuid4().hex[:8]}_{i}.mp4"
@@ -1908,14 +1963,11 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                     try:
                         sec_path = download_youtube_section(url, RAW_UPLOADS_DIR, section_start, section_end, i)
                     except Exception as ytdlp_err:
-                        logger.warning(f"yt-dlp section download failed for clip {i}, trying RapidAPI fallback: {ytdlp_err}")
-                        if os.getenv("RAPIDAPI_KEY"):
-                            update_job(60 + int((i / max(1, len(clips))) * 20), f"Downloading source via fallback provider (clip {i + 1})...")
-                            sec_path = download_video_ingest(url, RAW_UPLOADS_DIR)
-                            use_start = float(clip['startSec'])
-                            use_end = float(clip['endSec'])
-                        else:
-                            raise
+                        logger.warning(f"yt-dlp section download failed for clip {i}, falling back to full video download: {ytdlp_err}")
+                        update_job(60 + int((i / max(1, len(clips))) * 20), f"Downloading full source video (clip {i + 1})...")
+                        sec_path = get_full_video_fallback()
+                        use_start = 0.0
+                        use_end = float(clip['endSec'])
 
                     source_info = probe_source_media(sec_path)
                     adj_start = max(0.0, float(clip['startSec']) - use_start)
@@ -2224,6 +2276,8 @@ async def upload_video_api(request: Request, background_tasks: BackgroundTasks, 
 
 @app.get("/clips/{filename}")
 async def serve_clip(filename: str, download: bool = False, name: Optional[str] = None):
+    if os.path.basename(filename) != filename or ".." in filename:
+        raise HTTPException(400, "Invalid clip filename")
     if modal_volume:
         try:
             modal_volume.reload()
@@ -2306,6 +2360,298 @@ async def download_clip_endpoint(url: str, name: Optional[str] = "clip"):
             "Access-Control-Expose-Headers": "Content-Disposition"
         }
     )
+
+class DownloaderInspectRequest(BaseModel):
+    url: str
+
+
+class DownloaderFetchRequest(BaseModel):
+    url: str
+    quality: str = "best_mp4"
+
+
+def validate_public_media_url(raw_url: str) -> str:
+    """Validate that a user-provided media URL is a public http/https URL (blocks SSRF to local/private networks)."""
+    import ipaddress
+    import socket
+
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        raise HTTPException(400, "Please paste a video link.")
+    cleaned = raw_url.strip()
+    if len(cleaned) > 2048:
+        raise HTTPException(400, "Video link is too long.")
+    parsed = urlsplit(cleaned)
+    if parsed.scheme not in ("http", "https"):
+        raise HTTPException(400, "Only http:// and https:// video links are supported.")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host or host in ("localhost", "0.0.0.0") or host.endswith((".local", ".internal", ".localhost")):
+        raise HTTPException(400, "Private or local network links are not allowed.")
+
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
+            raise HTTPException(400, "Private or internal IP addresses are not allowed.")
+    except ValueError:
+        # Hostname, not raw IP — check resolved addresses when DNS is available
+        try:
+            infos = socket.getaddrinfo(host, None)
+            for info in infos:
+                addr = info[4][0]
+                ip_obj = ipaddress.ip_address(addr)
+                if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
+                    raise HTTPException(400, "This link resolves to a private network address and cannot be fetched.")
+        except HTTPException:
+            raise
+        except OSError:
+            pass
+
+    if is_youtube_url(cleaned):
+        return normalize_youtube_url(cleaned)
+    return cleaned
+
+
+def detect_media_platform(url: str, extractor: str = "") -> str:
+    combined = f"{url} {extractor}".lower()
+    if "tiktok" in combined:
+        return "TikTok"
+    if "youtube" in combined or "youtu.be" in combined:
+        return "YouTube"
+    if "instagram" in combined:
+        return "Instagram"
+    if "facebook" in combined or "fb.watch" in combined:
+        return "Facebook"
+    if "twitter" in combined or "x.com" in combined:
+        return "X (Twitter)"
+    if "pinterest" in combined or "pin.it" in combined:
+        return "Pinterest"
+    if "twitch" in combined:
+        return "Twitch"
+    if "kick.com" in combined:
+        return "Kick"
+    if "vimeo" in combined:
+        return "Vimeo"
+    if "reddit" in combined:
+        return "Reddit"
+    if extractor:
+        return extractor.split(":")[0].capitalize()
+    return "Web Video"
+
+
+def _inspect_media_sync(url: str) -> dict:
+    is_yt = is_youtube_url(url)
+    ydl_opts = {
+        **_yt_dlp_base_opts(is_youtube=is_yt),
+        "skip_download": True,
+    }
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+    if not info:
+        raise RuntimeError("No downloadable media found at this link.")
+    if "entries" in info and info["entries"]:
+        info = next((e for e in info["entries"] if e), info)
+
+    platform = detect_media_platform(url, info.get("extractor_key") or info.get("extractor") or "")
+    formats = info.get("formats") or []
+    heights = sorted({int(f.get("height") or 0) for f in formats if f.get("vcodec") not in (None, "none") and (f.get("height") or 0) > 0}, reverse=True)
+    max_height = heights[0] if heights else 1080
+
+    def _estimate_size(target_h: Optional[int], is_audio: bool = False) -> Optional[int]:
+        if is_audio:
+            audio_fmts = [f for f in formats if f.get("vcodec") in (None, "none") and f.get("acodec") not in (None, "none")]
+            sizes = [int(f.get("filesize") or f.get("filesize_approx") or 0) for f in audio_fmts]
+            sizes = [s for s in sizes if s > 0]
+            return max(sizes) if sizes else None
+        video_fmts = [
+            f for f in formats
+            if f.get("vcodec") not in (None, "none") and (f.get("height") or 0) <= (target_h or 1080)
+        ]
+        sizes = [int(f.get("filesize") or f.get("filesize_approx") or 0) for f in video_fmts]
+        sizes = [s for s in sizes if s > 0]
+        return max(sizes) if sizes else None
+
+    options = [
+        {
+            "id": "best_mp4",
+            "label": f"HD Video ({min(max_height, 1080)}p MP4)" if max_height >= 720 else "Best Video (MP4)",
+            "badge": "No Watermark" if platform in ("TikTok", "Instagram", "Pinterest") else "Best Quality",
+            "ext": "mp4",
+            "type": "video",
+            "filesize_bytes": _estimate_size(1080),
+        }
+    ]
+    if max_height > 720:
+        options.append({
+            "id": "720p_mp4",
+            "label": "Standard HD (720p MP4)",
+            "badge": "Balanced",
+            "ext": "mp4",
+            "type": "video",
+            "filesize_bytes": _estimate_size(720),
+        })
+    if max_height > 480:
+        options.append({
+            "id": "480p_mp4",
+            "label": "Data Saver (480p MP4)",
+            "badge": "Fast Download",
+            "ext": "mp4",
+            "type": "video",
+            "filesize_bytes": _estimate_size(480),
+        })
+    options.append({
+        "id": "audio_mp3",
+        "label": "Audio Only (MP3)",
+        "badge": "Music / Sound",
+        "ext": "mp3",
+        "type": "audio",
+        "filesize_bytes": _estimate_size(None, is_audio=True),
+    })
+
+    return {
+        "url": url,
+        "webpage_url": info.get("webpage_url") or url,
+        "title": info.get("title") or f"{platform} Video",
+        "uploader": info.get("uploader") or info.get("channel") or info.get("creator") or platform,
+        "duration": int(info.get("duration") or 0),
+        "thumbnail": info.get("thumbnail") or "",
+        "platform": platform,
+        "no_watermark": platform in ("TikTok", "Instagram", "Pinterest", "Facebook", "X (Twitter)"),
+        "options": options,
+    }
+
+
+def _fetch_media_sync(url: str, quality: str) -> dict:
+    is_yt = is_youtube_url(url)
+    os.makedirs(DOWNLOADS_DIR, exist_ok=True)
+    file_token = f"dl_{uuid.uuid4().hex[:10]}"
+    is_audio = quality == "audio_mp3"
+
+    if is_audio:
+        out_template = os.path.join(DOWNLOADS_DIR, f"{file_token}.%(ext)s")
+        ydl_opts = {
+            **_yt_dlp_base_opts(is_youtube=is_yt),
+            "format": "bestaudio/best",
+            "outtmpl": out_template,
+            "postprocessors": [{
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": "mp3",
+                "preferredquality": "192",
+            }],
+        }
+        target_ext = ".mp3"
+    else:
+        if quality == "720p_mp4":
+            fmt = "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best"
+        elif quality == "480p_mp4":
+            fmt = "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best[height<=480]/best"
+        else:
+            fmt = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best"
+        out_file = os.path.join(DOWNLOADS_DIR, f"{file_token}.mp4")
+        ydl_opts = {
+            **_yt_dlp_base_opts(is_youtube=is_yt),
+            "format": fmt,
+            "merge_output_format": "mp4",
+            "outtmpl": out_file,
+        }
+        target_ext = ".mp4"
+
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+    if "entries" in info and info["entries"]:
+        info = next((e for e in info["entries"] if e), info)
+
+    base_probe = os.path.join(DOWNLOADS_DIR, f"{file_token}{target_ext}")
+    found = _find_downloaded_media_file(base_probe, min_bytes=5_000)
+    if not found:
+        raise RuntimeError("Download finished without producing a readable media file.")
+
+    file_id = os.path.basename(found)
+    actual_ext = os.path.splitext(file_id)[1] or target_ext
+    title = (info.get("title") or "clipz_video").strip()
+    safe_title = re.sub(r"[^a-zA-Z0-9_\-\s]", "", title).strip()
+    safe_title = re.sub(r"\s+", "_", safe_title)[:70] or "clipz_video"
+    filename = f"{safe_title}{actual_ext}"
+    platform = detect_media_platform(url, info.get("extractor_key") or info.get("extractor") or "")
+
+    if modal_volume:
+        try:
+            modal_volume.commit()
+        except Exception as ve:
+            logger.warning(f"Modal volume commit note after media download: {ve}")
+
+    return {
+        "file_id": file_id,
+        "filename": filename,
+        "size_bytes": os.path.getsize(found),
+        "title": title,
+        "platform": platform,
+        "quality": quality,
+        "ext": actual_ext.lstrip("."),
+    }
+
+
+@app.post("/api/downloader/inspect")
+async def downloader_inspect_api(body: DownloaderInspectRequest):
+    """Inspect a public video link (TikTok, YouTube, Instagram, Facebook, X, Pinterest, Twitch, Kick) and return metadata + formats."""
+    url = validate_public_media_url(body.url)
+    try:
+        return await run_in_threadpool(_inspect_media_sync, url)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning(f"Downloader inspect failed for {url}: {exc}")
+        msg = str(exc)
+        if "Sign in to confirm" in msg or "bot" in msg.lower():
+            raise HTTPException(422, "This platform temporarily limited automated access on this video. Try another link or upload the file directly.") from exc
+        if "Private" in msg or "login" in msg.lower():
+            raise HTTPException(422, "This video is private or requires login and cannot be downloaded.") from exc
+        raise HTTPException(422, f"Could not inspect this video link. Make sure it is a public video URL. ({msg[:180]})") from exc
+
+
+@app.post("/api/downloader/fetch")
+async def downloader_fetch_api(body: DownloaderFetchRequest, request: Request):
+    """Download a public video/audio in the requested quality and return a direct attachment URL."""
+    url = validate_public_media_url(body.url)
+    quality = body.quality if body.quality in ("best_mp4", "720p_mp4", "480p_mp4", "audio_mp3") else "best_mp4"
+    base = str(request.base_url).rstrip("/")
+    try:
+        meta = await run_in_threadpool(_fetch_media_sync, url, quality)
+        from urllib.parse import quote
+        meta["download_url"] = f"{base}/api/downloader/file/{quote(meta['file_id'])}?name={quote(meta['filename'])}"
+        return meta
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning(f"Downloader fetch failed for {url}: {exc}")
+        msg = str(exc)
+        if "Sign in to confirm" in msg or "bot" in msg.lower():
+            raise HTTPException(422, "This platform blocked the download request from the server. Try another link.") from exc
+        raise HTTPException(422, f"Could not download this video: {msg[:200]}") from exc
+
+
+@app.get("/api/downloader/file/{file_id}")
+async def serve_downloaded_media(file_id: str, name: Optional[str] = None):
+    """Serve a downloaded video/audio file with Content-Disposition: attachment."""
+    if os.path.basename(file_id) != file_id or ".." in file_id:
+        raise HTTPException(400, "Invalid file identifier.")
+    if modal_volume:
+        try:
+            modal_volume.reload()
+        except Exception as ve:
+            logger.warning(f"Modal volume reload note before serving download: {ve}")
+    path = os.path.join(DOWNLOADS_DIR, file_id)
+    if not os.path.exists(path):
+        raise HTTPException(404, "Downloaded file has expired or was not found.")
+    dl_name = name or file_id
+    safe_dl_name = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', dl_name)
+    return FileResponse(
+        path,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_dl_name}"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        },
+    )
+
 
 @app.get("/api/capabilities")
 async def capabilities():

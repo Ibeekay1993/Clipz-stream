@@ -3,6 +3,7 @@
 window.CLIPZ_CONFIG = {
   supabaseUrl: "https://YOUR-STAGING-PROJECT.supabase.co",
   supabaseAnonKey: "YOUR-STAGING-ANON-KEY",
-  clipStudioUrl: "../web/index.html",
-  backendUrl: "https://YOUR-STAGING-CLIPZ-BACKEND.example.com"
+  clipStudioUrl: "/studio.html",
+  downloaderUrl: "/downloader.html",
+  backendUrl: "https://ibeekay1993--clipz-stream-fastapi-app.modal.run"
 };

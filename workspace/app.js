@@ -1,52 +1,826 @@
 (() => {
-  const cfg = window.CLIPZ_CONFIG || {};
-  const authEl = document.getElementById('auth'), appEl = document.getElementById('app');
-  const authForm = document.getElementById('auth-form'), authMessage = document.getElementById('auth-message');
-  const viewEl = document.getElementById('view'), toastEl = document.getElementById('toast');
-  let client,session=null,signUpMode=false,guestMode=true,captures=[],drafts=[],activeView='overview',editingDraftId=null,pendingCaptureHandled=false;
-const GUEST_KEY='clipz_guest_workspace_v1',GUEST_TTL=86400000;
-const readGuest=()=>{try{const x=JSON.parse(localStorage.getItem(GUEST_KEY)||'null');if(!x||Date.now()-x.createdAt>GUEST_TTL){localStorage.removeItem(GUEST_KEY);return [];}return x.items||[];}catch{return [];}};
-const writeGuest=items=>localStorage.setItem(GUEST_KEY,JSON.stringify({createdAt:Date.now(),items}));
-const backendBase=()=>String(cfg.backendUrl||'').replace(/\/$/,'');
-const authHeaders=()=>({'Content-Type':'application/json',...(session?.access_token?{Authorization:'Bearer '+session.access_token}:{})});
-const updateItem=async(id,p)=>{if(guestMode){writeGuest(readGuest().map(x=>x.id===id?{...x,...p}:x));await refresh();return;}const {error}=await db().update(p).eq('id',id);if(error)throw error;await refresh();};
-const deleteItem=async id=>{if(guestMode){writeGuest(readGuest().filter(x=>x.id!==id));await refresh();return;}const {error}=await db().delete().eq('id',id);if(error)throw error;await refresh();};
-  const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const toast = msg => { toastEl.textContent=msg; toastEl.classList.add('show'); setTimeout(()=>toastEl.classList.remove('show'),2600); };
-  const platformFromUrl = url => { try { const h=new URL(url).hostname.replace(/^www\./,''); if(h.includes('tiktok'))return 'TikTok';if(h.includes('x.com')||h.includes('twitter'))return 'X';if(h.includes('youtube'))return 'YouTube';if(h.includes('instagram'))return 'Instagram';return 'Web'; } catch{return 'Web';} };
-  const db = () => client.from('creator_items');
-  async function refresh(){let data;if(guestMode)data=readGuest();else{const {data:rows,error}=await db().select('*').order('created_at',{ascending:false});if(error)throw error;data=rows||[];}captures=data.filter(x=>x.kind==='capture');drafts=data.filter(x=>x.kind==='draft');render();}
-  async function saveItem(item){if(guestMode){writeGuest([{...item,id:crypto.randomUUID(),created_at:new Date().toISOString()},...readGuest()]);await refresh();return;}const {error}=await db().insert({...item,user_id:session.user.id});if(error)throw error;await refresh();}
-  function itemCard(x){return '<article class="item"><div class="section-head" style="margin:0 0 8px"><span class="tag">'+esc(x.platform||x.kind)+'</span><span class="tag">'+esc(x.status||'saved')+'</span></div><h3>'+esc(x.title||'Untitled')+'</h3><p class="muted-copy">'+esc(x.body||x.source_url||'')+'</p><div class="actions"><button class="secondary" data-copy="'+esc(x.id)+'">Copy text</button><button class="secondary" data-edit="'+esc(x.id)+'">Open editor</button>'+(x.kind==='draft'&&x.status==='ready'?'<button class="secondary" data-publish="'+esc(x.id)+'">Mark published</button>':'')+'<button class="danger" data-delete="'+esc(x.id)+'">Delete</button></div></article>'; }
-  function render(){
-    const titles={overview:'Overview',inbox:'Content inbox',drafts:'Draft studio',planner:'Publishing planner',media:'Media studio'};
-    document.getElementById('page-title').textContent=titles[activeView];document.querySelectorAll('.nav[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===activeView));
-    if(activeView==='overview'){viewEl.innerHTML='<div class="grid"><div class="stat"><span class="muted-copy">Saved sources</span><strong>'+captures.length+'</strong></div><div class="stat"><span class="muted-copy">Drafts</span><strong>'+drafts.length+'</strong></div><div class="stat"><span class="muted-copy">Ready to publish manually</span><strong>'+drafts.filter(d=>d.status==='ready').length+'</strong></div></div><div class="section-head"><h2>Quick capture</h2></div>'+captureForm()+'<div class="section-head"><h2>Recent activity</h2><span class="muted-copy">Your private workspace</span></div><div class="list">'+(captures.slice(0,3).map(itemCard).join('')||'<div class="empty">Your saved links and notes will appear here.</div>')+'</div>'; }
-    if(activeView==='inbox'){viewEl.innerHTML='<div class="section-head"><h2>Save a source</h2><span class="muted-copy">Only capture content you choose to share</span></div>'+captureForm()+'<div class="section-head"><h2>Saved sources</h2></div><div class="list">'+(captures.map(itemCard).join('')||'<div class="empty">No saved sources yet. Paste a link or capture selected text.</div>')+'</div>'; }
-    if(activeView==='drafts'){viewEl.innerHTML='<div class="panel"><h2>AI content assistant</h2><p class="muted-copy">Generate a first draft from material you provide. Review and edit everything before saving or publishing.</p><form id="ai-form" class="form-grid"><label>Content task<select name="task"><option value="post">Standalone post</option><option value="caption">Caption</option><option value="reply">Reply</option><option value="quote">Quote post</option><option value="thread">X thread</option><option value="summary">Summary</option><option value="repurpose">Repurpose</option></select></label><label>Platform<select name="platform"><option>X</option><option>TikTok</option><option>Instagram</option><option>Facebook</option><option>LinkedIn</option><option>General</option></select></label><label>Tone<input name="tone" value="natural and conversational"></label><label class="wide">Source material<textarea name="source_text" required maxlength="12000" placeholder="Paste the post, transcript, notes or idea you want to work from..."></textarea></label><label class="wide">Additional instructions<textarea name="instructions" maxlength="2000" placeholder="Optional: audience, angle, length or points to preserve"></textarea></label><div class="wide actions"><button class="primary" id="ai-generate">Generate draft</button><span id="ai-status" class="muted-copy" role="status"></span></div></form></div><div class="panel"><h2>Create or edit manually</h2><p class="muted-copy">You control the final wording and publish manually.</p><form id="draft-form" class="form-grid"><label>Draft type<select name="draft_type"><option>Standalone post</option><option>Caption</option><option>Reply</option><option>Quote post</option><option>Thread</option><option>Commentary</option></select></label><label>Platform<select name="platform"><option>X</option><option>TikTok</option><option>Instagram</option><option>Facebook</option><option>LinkedIn</option><option>General</option></select></label><label class="wide">Title<input name="title" placeholder="A working title"></label><label class="wide">Content<textarea name="body" required placeholder="Write your draft..."></textarea></label><label>Planning date<input type="datetime-local" name="scheduled_for"></label><label>Status<select name="status"><option value="draft">Draft</option><option value="ready">Ready to publish</option></select></label><div class="wide"><button class="primary">Save draft</button></div></form></div><div class="section-head"><h2>Your drafts</h2></div><div class="list">'+(drafts.map(itemCard).join('')||'<div class="empty">Your drafts will appear here.</div>')+'</div>'; }
-    if(activeView==='planner'){const planned=drafts.filter(d=>d.scheduled_for).sort((a,b)=>a.scheduled_for.localeCompare(b.scheduled_for));viewEl.innerHTML='<div class="panel"><h2>Manual publishing planner</h2><p class="muted-copy">Dates are personal reminders only. Clipz Desk will not publish automatically.</p></div><div class="section-head"><h2>Planned drafts</h2></div><div class="list">'+(planned.map(itemCard).join('')||'<div class="empty">No planned drafts. Add a planning date in Draft Studio.</div>')+'</div>'; }
-    if(activeView==='media'){viewEl.innerHTML='<div class="panel"><h2>Process a video with Clipz</h2><p class="muted-copy">Submit a video URL to the existing Clipz processing engine. Only use media you own or are permitted to process.</p><form id="media-form" class="form-grid"><label class="wide">Video URL<input name="url" type="url" required placeholder="https://..."></label><label>Number of clips<input name="num_clips" type="number" min="1" max="10" value="3"></label><label>Clip duration<select name="clip_duration"><option value="auto">Automatic</option><option value="30">Around 30 seconds</option><option value="60">Around 60 seconds</option><option value="90">Around 90 seconds</option></select></label><div class="wide actions"><button class="primary">Start processing</button><span id="media-status" class="muted-copy" role="status"></span></div></form><div id="media-result"></div></div><div class="panel"><h2>Full Clipz Studio</h2><p class="muted-copy">Open the existing editor for uploads, detailed clip editing and rendered assets.</p><a class="primary" style="text-decoration:none" href="'+esc(cfg.clipStudioUrl||'../web/index.html')+'">Open Clipz Studio ↗</a></div>'; }
-    bindViewActions();
-  }
-  function captureForm(){return '<form id="capture-form" class="panel form-grid"><label class="wide">Source URL<input name="source_url" type="url" placeholder="https://..." required></label><label>Platform<select name="platform"><option>Auto-detect</option><option>X</option><option>TikTok</option><option>YouTube</option><option>Instagram</option><option>Facebook</option><option>Web</option></select></label><label>Title<input name="title" placeholder="Optional title"></label><label class="wide">Selected text / notes<textarea name="body" placeholder="Paste the text you selected or add your own context..."></textarea></label><div class="wide"><button class="primary">Save to inbox</button></div></form>'; }
-  function bindViewActions(){
-    document.getElementById('ai-form')?.addEventListener('submit',async e=>{e.preventDefault();const fd=new FormData(e.currentTarget),status=document.getElementById('ai-status'),button=document.getElementById('ai-generate');if(!cfg.backendUrl){toast('Add backendUrl to workspace/config.js first.');return;}button.disabled=true;status.textContent='Generating…';try{const response=await fetch(backendBase()+'/api/creator/generate',{method:'POST',headers:authHeaders(),body:JSON.stringify({task:fd.get('task'),platform:fd.get('platform'),tone:fd.get('tone'),source_text:fd.get('source_text'),instructions:fd.get('instructions')})});const data=await response.json();if(!response.ok)throw new Error(data.detail||'Generation failed.');const draftForm=document.getElementById('draft-form');draftForm.elements.body.value=data.text;draftForm.elements.platform.value=fd.get('platform');draftForm.elements.draft_type.value=({post:'Standalone post',caption:'Caption',reply:'Reply',quote:'Quote post',thread:'Thread',summary:'Commentary',repurpose:'Standalone post'})[fd.get('task')]||'Standalone post';draftForm.elements.title.value=fd.get('task')+' — '+new Date().toLocaleDateString();status.textContent='Draft generated. Review and save it below.';draftForm.scrollIntoView({behavior:'smooth',block:'center'});}catch(err){status.textContent=err.message;toast(err.message);}finally{button.disabled=false;}});
-    document.getElementById('media-form')?.addEventListener('submit',async e=>{e.preventDefault();const fd=new FormData(e.currentTarget),status=document.getElementById('media-status'),result=document.getElementById('media-result');if(!cfg.backendUrl){toast('Add backendUrl to workspace/config.js first.');return;}const button=e.currentTarget.querySelector('button');button.disabled=true;status.textContent='Queueing video…';result.textContent='';try{const response=await fetch(backendBase()+'/api/jobs/create',{method:'POST',headers:authHeaders(),body:JSON.stringify({url:fd.get('url'),num_clips:Number(fd.get('num_clips')),clip_duration:fd.get('clip_duration')})});const data=await response.json();if(!response.ok)throw new Error(data.detail||'Could not start processing.');status.textContent='Processing job '+data.job_id;const poll=async()=>{const check=await fetch(backendBase()+'/api/jobs/status/'+encodeURIComponent(data.job_id),{headers:authHeaders()});const job=await check.json();if(!check.ok)throw new Error(job.detail||'Could not read processing status.');status.textContent=(job.progress||0)+'% — '+(job.current_step||job.status);if(job.status==='completed'&&job.result){result.innerHTML='<h3>Processing complete</h3>'+(job.result.clips||[]).map(c=>'<article class="item"><strong>'+esc(c.title||'Clip')+'</strong><p>'+esc(c.viralReason||'')+'</p>'+(c.clipUrl?'<video controls playsinline style="width:100%;max-height:360px" src="'+esc(c.clipUrl)+'"></video><p><a href="'+esc(c.clipUrl)+'" target="_blank" rel="noopener">Open rendered clip</a></p>':'')+'</article>').join('');return;}if(job.status==='failed')throw new Error(job.error||'Video processing failed.');window.setTimeout(()=>poll().catch(err=>{status.textContent=err.message;}),3000);};await poll();}catch(err){status.textContent=err.message;toast(err.message);}finally{button.disabled=false;}});
+    const DEFAULT_BACKEND_URL = "https://ibeekay1993--clipz-stream-fastapi-app.modal.run";
+    const cfg = window.CLIPZ_CONFIG || {};
+    const viewEl = document.getElementById("view");
+    const toastEl = document.getElementById("toast");
 
-    document.getElementById('capture-form')?.addEventListener('submit',async e=>{e.preventDefault();const f=new FormData(e.currentTarget),url=String(f.get('source_url')).trim();try{const parsed=new URL(url);if(!['https:','http:'].includes(parsed.protocol))throw new Error('Only HTTP and HTTPS links are supported.');const selected=f.get('platform');await saveItem({kind:'capture',source_url:url,platform:selected==='Auto-detect'?platformFromUrl(url):selected,title:f.get('title')||parsed.hostname,body:f.get('body'),status:'saved'});toast('Saved to your content inbox.');}catch(err){toast(err.message||'Could not save this source.');}});
-    document.getElementById('draft-form')?.addEventListener('submit',async e=>{e.preventDefault();const f=new FormData(e.currentTarget);const payload={draft_type:f.get('draft_type'),platform:f.get('platform'),title:f.get('title')||f.get('draft_type'),body:f.get('body'),scheduled_for:f.get('scheduled_for')||null,status:f.get('status')};try{let result;if(editingDraftId){if(guestMode)await updateItem(editingDraftId,payload);else{result=await db().update(payload).eq('id',editingDraftId);if(result.error)throw result.error;}editingDraftId=null;}else{await saveItem({kind:'draft',...payload});}await refresh();toast('Draft saved.');}catch(err){toast(err.message||'Could not save draft.');}});
-    viewEl.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click',async()=>{const x=[...captures,...drafts].find(v=>v.id===b.dataset.copy);if(x)try{await navigator.clipboard.writeText(x.body||x.source_url||'');toast('Copied.');}catch{toast('Clipboard access was blocked by the browser.');}}));
-    viewEl.querySelectorAll('[data-publish]').forEach(b=>b.addEventListener('click',async()=>{if(!confirm('Record this draft as published manually? Clipz will not publish it for you.'))return;try{await updateItem(b.dataset.publish,{status:'published',published_at:new Date().toISOString()});toast('Publishing history updated.');}catch(err){toast(err.message);}}));
-    viewEl.querySelectorAll('[data-delete]').forEach(b=>b.addEventListener('click',async()=>{if(!confirm('Delete this item from your workspace?'))return;try{await deleteItem(b.dataset.delete);toast('Item deleted.');}catch(err){toast(err.message);}}));
-    viewEl.querySelectorAll('[data-edit]').forEach(b=>b.addEventListener('click',()=>{const x=[...captures,...drafts].find(v=>v.id===b.dataset.edit);if(!x)return;if(x.kind==='draft'){activeView='drafts';render();const form=document.getElementById('draft-form');editingDraftId=x.id;form.elements.title.value=x.title||'';form.elements.body.value=x.body||'';form.elements.platform.value=x.platform||'General';form.elements.draft_type.value=x.draft_type||'Standalone post';form.elements.status.value=x.status||'draft';if(x.scheduled_for)form.elements.scheduled_for.value=new Date(x.scheduled_for).toISOString().slice(0,16);form.scrollIntoView({behavior:'smooth',block:'center'});toast('Editing draft. Save changes when finished.');}else{activeView='inbox';render();toast('Source details are shown in the inbox.');}}));
-  }
-  authForm.addEventListener('submit',async e=>{e.preventDefault();if(!client){authMessage.textContent='Account sync is not configured yet. Continue as guest.';return;}const email=document.getElementById('email').value.trim(),password=document.getElementById('password').value,btn=document.getElementById('auth-submit');btn.disabled=true;try{const result=signUpMode?await client.auth.signUp({email,password}):await client.auth.signInWithPassword({email,password});if(result.error)throw result.error;if(signUpMode&&!result.data.session){authMessage.textContent='Check your email to confirm your account.';return;}session=result.data.session;guestMode=false;authEl.hidden=true;appEl.hidden=false;document.getElementById('user-email').textContent=session.user.email;await refresh();}catch(err){authMessage.textContent=err.message||'Authentication failed.';}finally{btn.disabled=false;}});
-document.getElementById('continue-guest').addEventListener('click',()=>{openGuestWorkspace();});
-document.getElementById('toggle-auth').addEventListener('click',()=>{signUpMode=!signUpMode;document.getElementById('auth-submit').textContent=signUpMode?'Create account':'Sign in';document.getElementById('toggle-auth').textContent=signUpMode?'I already have an account':'Create your account';});
-document.getElementById('sign-out').addEventListener('click',async()=>{if(client)await client.auth.signOut();session=null;guestMode=true;document.getElementById('user-email').textContent='Guest · clears in 24 hours';await refresh();});
-document.getElementById('navigation').addEventListener('click',e=>{const b=e.target.closest('[data-view]');if(b){activeView=b.dataset.view;render();}});
-function openGuestWorkspace(){guestMode=true;session=null;authEl.hidden=true;appEl.hidden=false;document.getElementById('user-email').textContent='Guest · clears in 24 hours';refresh();if(!document.getElementById('guest-account-link')){const b=document.createElement('button');b.id='guest-account-link';b.className='secondary';b.textContent='Sign in to sync';b.addEventListener('click',()=>{authEl.hidden=false;appEl.hidden=true;});document.querySelector('.topbar').appendChild(b);}}
-if(cfg.supabaseUrl&&cfg.supabaseAnonKey&&window.supabase){client=window.supabase.createClient(cfg.supabaseUrl,cfg.supabaseAnonKey);client.auth.getSession().then(async({data})=>{if(data.session){session=data.session;guestMode=false;authEl.hidden=true;appEl.hidden=false;document.getElementById('user-email').textContent=session.user.email;await refresh();}else openGuestWorkspace();});client.auth.onAuthStateChange((_event,next)=>{if(next){session=next;guestMode=false;}});}else openGuestWorkspace();
-const params=new URLSearchParams(location.search),sharedText=params.get('captureText')||params.get('text')||'',sharedTitle=params.get('captureTitle')||params.get('title')||'',sharedUrl=params.get('captureUrl')||params.get('url')||sharedText.split(' ').find(x=>x.startsWith('http://')||x.startsWith('https://'))||'';
-if(sharedText||sharedTitle||sharedUrl)setTimeout(()=>{activeView='inbox';render();const form=document.getElementById('capture-form');if(form){form.elements.source_url.value=sharedUrl;form.elements.title.value=sharedTitle;form.elements.body.value=sharedText;form.elements.platform.value=sharedUrl?platformFromUrl(sharedUrl):'Web';}history.replaceState({},'',location.pathname);},400);
+    const GUEST_KEY = "clipz_guest_workspace_v1";
+    const GUEST_TTL = 86400000;
+
+    let session = null;
+    let guestMode = true;
+    let captures = [];
+    let drafts = [];
+    let activeView = "overview";
+    let editingDraftId = null;
+    let inboxQuery = "";
+    let inboxPlatformFilter = "All";
+    let draftQuery = "";
+    let draftStatusFilter = "All";
+
+    const storageKeyForUser = () => (session?.user_id ? `clipz_workspace_user_${session.user_id}` : GUEST_KEY);
+
+    const readLocalItems = () => {
+        try {
+            const key = storageKeyForUser();
+            const stored = JSON.parse(localStorage.getItem(key) || "null");
+            if (!stored) return [];
+            if (!session?.user_id && Date.now() - stored.createdAt > GUEST_TTL) {
+                localStorage.removeItem(key);
+                return [];
+            }
+            return Array.isArray(stored.items) ? stored.items : [];
+        } catch {
+            return [];
+        }
+    };
+
+    const writeLocalItems = (items) => {
+        const key = storageKeyForUser();
+        localStorage.setItem(key, JSON.stringify({ createdAt: Date.now(), items }));
+    };
+
+    const backendBase = () => String(cfg.backendUrl || DEFAULT_BACKEND_URL).replace(/\/$/, "");
+    const studioUrl = () => cfg.clipStudioUrl || "/studio.html";
+    const downloaderUrl = () => cfg.downloaderUrl || "/downloader.html";
+
+    const authHeaders = () => ({
+        "Content-Type": "application/json",
+        ...(window.ClipzAuth ? window.ClipzAuth.getAuthHeaders() : (session?.access_token ? { Authorization: "Bearer " + session.access_token } : {})),
+    });
+
+    const esc = (value) =>
+        String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+    const toast = (msg) => {
+        if (!toastEl) return;
+        toastEl.textContent = msg;
+        toastEl.classList.add("show");
+        clearTimeout(toast._timer);
+        toast._timer = setTimeout(() => toastEl.classList.remove("show"), 2800);
+    };
+
+    const platformFromUrl = (url) => {
+        try {
+            const h = new URL(url).hostname.replace(/^www\./, "").toLowerCase();
+            if (h.includes("tiktok")) return "TikTok";
+            if (h.includes("x.com") || h.includes("twitter")) return "X";
+            if (h.includes("youtube") || h.includes("youtu.be")) return "YouTube";
+            if (h.includes("instagram")) return "Instagram";
+            if (h.includes("facebook") || h.includes("fb.watch")) return "Facebook";
+            if (h.includes("pinterest") || h.includes("pin.it")) return "Pinterest";
+            if (h.includes("twitch")) return "Twitch";
+            if (h.includes("kick.com")) return "Kick";
+            return "Web";
+        } catch {
+            return "Web";
+        }
+    };
+
+    function syncSidebarCounts() {
+        const inboxCount = document.getElementById("nav-count-inbox");
+        const draftCount = document.getElementById("nav-count-drafts");
+        if (inboxCount) inboxCount.textContent = String(captures.length);
+        if (draftCount) draftCount.textContent = String(drafts.length);
+    }
+
+    function updateAccountUi() {
+        const modeLabel = document.getElementById("workspace-mode-label");
+        const signOutBtn = document.getElementById("sign-out");
+        if (!guestMode && session?.email) {
+            if (modeLabel) modeLabel.textContent = `Signed in · ${session.email}`;
+            if (signOutBtn) signOutBtn.hidden = false;
+        } else {
+            if (modeLabel) modeLabel.textContent = "Guest mode (24h local)";
+            if (signOutBtn) signOutBtn.hidden = true;
+        }
+    }
+
+    async function refresh() {
+        const data = readLocalItems();
+        captures = data.filter((x) => x.kind === "capture");
+        drafts = data.filter((x) => x.kind === "draft");
+        syncSidebarCounts();
+        render();
+    }
+
+    async function saveItem(item) {
+        writeLocalItems([{ ...item, id: crypto.randomUUID(), created_at: new Date().toISOString() }, ...readLocalItems()]);
+        await refresh();
+    }
+
+    async function updateItem(id, patch) {
+        writeLocalItems(readLocalItems().map((x) => (x.id === id ? { ...x, ...patch } : x)));
+        await refresh();
+    }
+
+    async function deleteItem(id) {
+        writeLocalItems(readLocalItems().filter((x) => x.id !== id));
+        await refresh();
+    }
+
+    function itemCard(x) {
+        const statusClass = x.status === "ready" ? "ready" : x.status === "published" ? "published" : "";
+        const hasUrl = Boolean(x.source_url && /^https?:\/\//i.test(x.source_url));
+        const encodedUrl = hasUrl ? encodeURIComponent(x.source_url) : "";
+        const scheduleBadge = x.scheduled_for
+            ? `<span class="tag"><i class="fa-regular fa-clock"></i> ${esc(new Date(x.scheduled_for).toLocaleString())}</span>`
+            : "";
+
+        return `
+            <article class="item">
+                <div class="item-top">
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                        <span class="tag">${esc(x.platform || x.kind)}</span>
+                        <span class="tag ${statusClass}">${esc(x.status || "saved")}</span>
+                        ${scheduleBadge}
+                    </div>
+                </div>
+                <h3>${esc(x.title || "Untitled")}</h3>
+                ${x.body ? `<p class="muted-copy">${esc(x.body)}</p>` : ""}
+                ${hasUrl ? `<a class="item-url" href="${esc(x.source_url)}" target="_blank" rel="noopener noreferrer">${esc(x.source_url)}</a>` : ""}
+                <div class="actions">
+                    <button type="button" class="secondary compact-btn" data-copy="${esc(x.id)}">
+                        <i class="fa-regular fa-copy"></i> Copy
+                    </button>
+                    ${hasUrl ? `
+                        <a class="sky-btn compact-btn" href="${downloaderUrl()}?url=${encodedUrl}">
+                            <i class="fa-solid fa-cloud-arrow-down"></i> Download
+                        </a>
+                        <a class="primary compact-btn" href="${studioUrl()}?url=${encodedUrl}">
+                            <i class="fa-solid fa-scissors"></i> Clip
+                        </a>
+                    ` : ""}
+                    ${x.kind === "draft" ? `
+                        <button type="button" class="secondary compact-btn" data-edit="${esc(x.id)}">
+                            <i class="fa-solid fa-pen"></i> Edit
+                        </button>
+                    ` : ""}
+                    ${x.kind === "draft" && x.status === "ready" ? `
+                        <button type="button" class="primary compact-btn" data-publish="${esc(x.id)}">
+                            <i class="fa-solid fa-check"></i> Mark Published
+                        </button>
+                    ` : ""}
+                    <button type="button" class="danger compact-btn" data-delete="${esc(x.id)}">
+                        <i class="fa-regular fa-trash-can"></i> Delete
+                    </button>
+                </div>
+            </article>
+        `;
+    }
+
+    function captureForm() {
+        return `
+            <form id="capture-form" class="panel form-grid">
+                <div class="wide">
+                    <h2>Quick Capture</h2>
+                    <p class="muted-copy">Save a video link, post, or note to your inbox — then download, clip, or draft from it anytime.</p>
+                </div>
+                <label class="wide">
+                    Source URL
+                    <input name="source_url" type="url" placeholder="https://www.tiktok.com/... or https://youtube.com/..." required>
+                </label>
+                <label>
+                    Platform
+                    <select name="platform">
+                        <option>Auto-detect</option>
+                        <option>TikTok</option>
+                        <option>YouTube</option>
+                        <option>Instagram</option>
+                        <option>X</option>
+                        <option>Facebook</option>
+                        <option>Pinterest</option>
+                        <option>Twitch</option>
+                        <option>Web</option>
+                    </select>
+                </label>
+                <label>
+                    Title
+                    <input name="title" placeholder="Optional title">
+                </label>
+                <label class="wide">
+                    Notes / Selected Text
+                    <textarea name="body" placeholder="Paste key quotes, timestamps, or ideas for this link..."></textarea>
+                </label>
+                <div class="wide actions" style="margin-top:4px;">
+                    <button type="submit" class="primary"><i class="fa-solid fa-bookmark"></i> Save to Inbox</button>
+                </div>
+            </form>
+        `;
+    }
+
+    function render() {
+        const titles = {
+            overview: "Overview",
+            inbox: "Content Inbox",
+            drafts: "Draft Studio",
+            planner: "Publishing Planner",
+            media: "Media Studio",
+        };
+        const titleEl = document.getElementById("page-title");
+        if (titleEl) titleEl.textContent = titles[activeView] || "Overview";
+
+        document.querySelectorAll(".nav[data-view]").forEach((b) => {
+            b.classList.toggle("active", b.dataset.view === activeView);
+        });
+
+        if (activeView === "overview") {
+            const readyCount = drafts.filter((d) => d.status === "ready").length;
+            viewEl.innerHTML = `
+                <div class="grid">
+                    <div class="stat">
+                        <span class="muted-copy">Saved Links &amp; Sources</span>
+                        <strong>${captures.length}</strong>
+                    </div>
+                    <div class="stat">
+                        <span class="muted-copy">Drafts Created</span>
+                        <strong>${drafts.length}</strong>
+                    </div>
+                    <div class="stat">
+                        <span class="muted-copy">Ready to Publish</span>
+                        <strong>${readyCount}</strong>
+                    </div>
+                </div>
+                <div class="section-head">
+                    <h2>Quick Tools</h2>
+                    <span class="muted-copy">Jump straight to downloading or clipping</span>
+                </div>
+                <div class="two-col-grid">
+                    <div class="tool-promo-card">
+                        <div>
+                            <p class="eyebrow">AI CLIPPER</p>
+                            <h2 style="margin:6px 0;">Clipz Studio</h2>
+                            <p class="muted-copy">Turn long videos into captioned 9:16 vertical shorts with active speaker framing.</p>
+                        </div>
+                        <div>
+                            <a class="primary" href="${studioUrl()}"><i class="fa-solid fa-scissors"></i> Open Clipz Studio &rarr;</a>
+                        </div>
+                    </div>
+                    <div class="tool-promo-card sky">
+                        <div>
+                            <p class="eyebrow" style="color:var(--sky);">NO WATERMARK</p>
+                            <h2 style="margin:6px 0;">Video Downloader</h2>
+                            <p class="muted-copy">Save HD MP4 or MP3 from TikTok, YouTube, Instagram, Facebook, X, or Pinterest.</p>
+                        </div>
+                        <div>
+                            <a class="sky-btn" href="${downloaderUrl()}"><i class="fa-solid fa-cloud-arrow-down"></i> Open Downloader &rarr;</a>
+                        </div>
+                    </div>
+                </div>
+                <div class="section-head"><h2>Capture a Link or Idea</h2></div>
+                ${captureForm()}
+                <div class="section-head">
+                    <h2>Recent Captures</h2>
+                    <span class="muted-copy">One-click Download or Clip on any saved link</span>
+                </div>
+                <div class="list">
+                    ${captures.slice(0, 4).map(itemCard).join("") || '<div class="empty">No saved links yet. Capture a video link or note above to get started.</div>'}
+                </div>
+            `;
+        }
+
+        if (activeView === "inbox") {
+            const filtered = captures.filter((item) => {
+                const matchesPlatform = inboxPlatformFilter === "All" || (item.platform || "Web") === inboxPlatformFilter;
+                const q = inboxQuery.trim().toLowerCase();
+                const matchesQuery =
+                    !q ||
+                    (item.title || "").toLowerCase().includes(q) ||
+                    (item.body || "").toLowerCase().includes(q) ||
+                    (item.source_url || "").toLowerCase().includes(q);
+                return matchesPlatform && matchesQuery;
+            });
+
+            viewEl.innerHTML = `
+                ${captureForm()}
+                <div class="section-head">
+                    <h2>Saved Sources (${filtered.length})</h2>
+                </div>
+                <div class="filter-bar">
+                    <input type="search" id="inbox-search" value="${esc(inboxQuery)}" placeholder="Search saved links or notes...">
+                    <select id="inbox-platform-filter">
+                        ${["All", "TikTok", "YouTube", "Instagram", "X", "Facebook", "Pinterest", "Twitch", "Web"]
+                            .map((p) => `<option value="${p}" ${inboxPlatformFilter === p ? "selected" : ""}>${p === "All" ? "All Platforms" : p}</option>`)
+                            .join("")}
+                    </select>
+                </div>
+                <div class="list">
+                    ${filtered.map(itemCard).join("") || '<div class="empty">No matching sources found in your inbox.</div>'}
+                </div>
+            `;
+        }
+
+        if (activeView === "drafts") {
+            const filteredDrafts = drafts.filter((item) => {
+                const matchesStatus = draftStatusFilter === "All" || (item.status || "draft") === draftStatusFilter;
+                const q = draftQuery.trim().toLowerCase();
+                const matchesQuery =
+                    !q ||
+                    (item.title || "").toLowerCase().includes(q) ||
+                    (item.body || "").toLowerCase().includes(q);
+                return matchesStatus && matchesQuery;
+            });
+
+            viewEl.innerHTML = `
+                <div class="panel">
+                    <h2><i class="fa-solid fa-wand-magic-sparkles" style="color:var(--accent);"></i> AI Content Assistant</h2>
+                    <p class="muted-copy">Turn transcripts, video notes, or ideas into platform-ready posts and captions. ${guestMode ? "Sign in to unlock server-side AI generation." : ""}</p>
+                    <form id="ai-form" class="form-grid">
+                        <label>
+                            Content Task
+                            <select name="task">
+                                <option value="post">Standalone post</option>
+                                <option value="caption">Video caption</option>
+                                <option value="reply">Reply</option>
+                                <option value="quote">Quote post</option>
+                                <option value="thread">X thread</option>
+                                <option value="summary">Summary</option>
+                                <option value="repurpose">Repurpose</option>
+                            </select>
+                        </label>
+                        <label>
+                            Platform
+                            <select name="platform">
+                                <option>TikTok</option>
+                                <option>YouTube</option>
+                                <option>Instagram</option>
+                                <option>X</option>
+                                <option>Facebook</option>
+                                <option>LinkedIn</option>
+                                <option>General</option>
+                            </select>
+                        </label>
+                        <label class="wide">
+                            Tone
+                            <input name="tone" value="natural and conversational">
+                        </label>
+                        <label class="wide">
+                            Source Material
+                            <textarea name="source_text" required maxlength="12000" placeholder="Paste your video transcript, notes, or idea..."></textarea>
+                        </label>
+                        <label class="wide">
+                            Extra Instructions (optional)
+                            <textarea name="instructions" maxlength="2000" style="min-height:70px;" placeholder="Target audience, CTA, length, or points to highlight..."></textarea>
+                        </label>
+                        <div class="wide actions" style="margin-top:4px;">
+                            <button type="submit" class="primary" id="ai-generate"><i class="fa-solid fa-sparkles"></i> Generate Draft</button>
+                            <span id="ai-status" class="muted-copy" role="status"></span>
+                        </div>
+                    </form>
+                </div>
+
+                <div class="panel">
+                    <h2>Create or Edit Draft</h2>
+                    <p class="muted-copy">Edit your copy freely and mark it ready when you want to schedule a reminder.</p>
+                    <form id="draft-form" class="form-grid">
+                        <label>
+                            Draft Type
+                            <select name="draft_type">
+                                <option>Standalone post</option>
+                                <option>Caption</option>
+                                <option>Reply</option>
+                                <option>Quote post</option>
+                                <option>Thread</option>
+                                <option>Commentary</option>
+                            </select>
+                        </label>
+                        <label>
+                            Platform
+                            <select name="platform">
+                                <option>TikTok</option>
+                                <option>YouTube</option>
+                                <option>Instagram</option>
+                                <option>X</option>
+                                <option>Facebook</option>
+                                <option>LinkedIn</option>
+                                <option>General</option>
+                            </select>
+                        </label>
+                        <label class="wide">
+                            Title
+                            <input name="title" placeholder="A working title">
+                        </label>
+                        <label class="wide">
+                            Content
+                            <textarea name="body" required placeholder="Write your post or caption..."></textarea>
+                        </label>
+                        <label>
+                            Planning Reminder
+                            <input type="datetime-local" name="scheduled_for">
+                        </label>
+                        <label>
+                            Status
+                            <select name="status">
+                                <option value="draft">Draft</option>
+                                <option value="ready">Ready to publish</option>
+                            </select>
+                        </label>
+                        <div class="wide actions" style="margin-top:4px;">
+                            <button type="submit" class="primary"><i class="fa-solid fa-floppy-disk"></i> Save Draft</button>
+                        </div>
+                    </form>
+                </div>
+
+                <div class="section-head">
+                    <h2>Your Drafts (${filteredDrafts.length})</h2>
+                </div>
+                <div class="filter-bar">
+                    <input type="search" id="draft-search" value="${esc(draftQuery)}" placeholder="Search drafts...">
+                    <select id="draft-status-filter">
+                        <option value="All" ${draftStatusFilter === "All" ? "selected" : ""}>All Statuses</option>
+                        <option value="draft" ${draftStatusFilter === "draft" ? "selected" : ""}>Draft</option>
+                        <option value="ready" ${draftStatusFilter === "ready" ? "selected" : ""}>Ready to publish</option>
+                        <option value="published" ${draftStatusFilter === "published" ? "selected" : ""}>Published</option>
+                    </select>
+                </div>
+                <div class="list">
+                    ${filteredDrafts.map(itemCard).join("") || '<div class="empty">No drafts yet. Create one above or generate with AI.</div>'}
+                </div>
+            `;
+        }
+
+        if (activeView === "planner") {
+            const planned = drafts
+                .filter((d) => d.scheduled_for)
+                .sort((a, b) => String(a.scheduled_for).localeCompare(String(b.scheduled_for)));
+            viewEl.innerHTML = `
+                <div class="panel">
+                    <h2>Manual Publishing Planner</h2>
+                    <p class="muted-copy">Track your upcoming posting dates. Copy your finished caption/post and mark it published once live.</p>
+                </div>
+                <div class="section-head"><h2>Scheduled Reminders (${planned.length})</h2></div>
+                <div class="list">
+                    ${planned.map(itemCard).join("") || '<div class="empty">No scheduled drafts yet. Add a Planning Reminder date in Draft Studio.</div>'}
+                </div>
+            `;
+        }
+
+        if (activeView === "media") {
+            viewEl.innerHTML = `
+                <div class="two-col-grid" style="margin-bottom:16px;">
+                    <div class="tool-promo-card">
+                        <div>
+                            <p class="eyebrow">FULL VIDEO CLIPPER</p>
+                            <h2 style="margin:6px 0;">Clipz Studio</h2>
+                            <p class="muted-copy">Upload MP4 files or paste links, customize caption styles, and download 1080p vertical clips.</p>
+                        </div>
+                        <div>
+                            <a class="primary" href="${studioUrl()}"><i class="fa-solid fa-scissors"></i> Open Clipz Studio &rarr;</a>
+                        </div>
+                    </div>
+                    <div class="tool-promo-card sky">
+                        <div>
+                            <p class="eyebrow" style="color:var(--sky);">MULTI-PLATFORM SAVER</p>
+                            <h2 style="margin:6px 0;">Video Downloader</h2>
+                            <p class="muted-copy">Download HD videos without watermark or extract MP3 audio from TikTok, YouTube, Instagram &amp; more.</p>
+                        </div>
+                        <div>
+                            <a class="sky-btn" href="${downloaderUrl()}"><i class="fa-solid fa-cloud-arrow-down"></i> Open Video Downloader &rarr;</a>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="panel">
+                    <h2>Quick Clip from Link</h2>
+                    <p class="muted-copy">Submit a public video URL directly to the Clipz backend without leaving your workspace.</p>
+                    <form id="media-form" class="form-grid">
+                        <label class="wide">
+                            Video URL
+                            <input name="url" type="url" required placeholder="https://www.youtube.com/watch?v=... or TikTok/Twitch/Kick link">
+                        </label>
+                        <label>
+                            Number of Clips
+                            <input name="num_clips" type="number" min="1" max="10" value="3">
+                        </label>
+                        <label>
+                            Clip Duration
+                            <select name="clip_duration">
+                                <option value="auto">Automatic (30–60s)</option>
+                                <option value="15-30">Short (15–30s)</option>
+                                <option value="30-60">Medium (30–60s)</option>
+                                <option value="60-90">Long (60–90s)</option>
+                            </select>
+                        </label>
+                        <div class="wide actions" style="margin-top:4px;">
+                            <button type="submit" class="primary"><i class="fa-solid fa-bolt"></i> Start Clipping</button>
+                            <span id="media-status" class="muted-copy" role="status"></span>
+                        </div>
+                    </form>
+                    <div id="media-result" style="margin-top:16px;"></div>
+                </div>
+            `;
+        }
+
+        bindViewActions();
+    }
+
+    function bindViewActions() {
+        document.getElementById("inbox-search")?.addEventListener("input", (e) => {
+            inboxQuery = e.target.value;
+            render();
+            const el = document.getElementById("inbox-search");
+            if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+        });
+        document.getElementById("inbox-platform-filter")?.addEventListener("change", (e) => {
+            inboxPlatformFilter = e.target.value;
+            render();
+        });
+        document.getElementById("draft-search")?.addEventListener("input", (e) => {
+            draftQuery = e.target.value;
+            render();
+            const el = document.getElementById("draft-search");
+            if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+        });
+        document.getElementById("draft-status-filter")?.addEventListener("change", (e) => {
+            draftStatusFilter = e.target.value;
+            render();
+        });
+
+        document.getElementById("ai-form")?.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const fd = new FormData(e.currentTarget);
+            const status = document.getElementById("ai-status");
+            const button = document.getElementById("ai-generate");
+            button.disabled = true;
+            status.textContent = "Generating draft…";
+            try {
+                const response = await fetch(backendBase() + "/api/creator/generate", {
+                    method: "POST",
+                    headers: authHeaders(),
+                    body: JSON.stringify({
+                        task: fd.get("task"),
+                        platform: fd.get("platform"),
+                        tone: fd.get("tone"),
+                        source_text: fd.get("source_text"),
+                        instructions: fd.get("instructions"),
+                    }),
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(data.detail || "Generation failed.");
+                const draftForm = document.getElementById("draft-form");
+                draftForm.elements.body.value = data.text;
+                draftForm.elements.platform.value = fd.get("platform");
+                draftForm.elements.draft_type.value =
+                    ({
+                        post: "Standalone post",
+                        caption: "Caption",
+                        reply: "Reply",
+                        quote: "Quote post",
+                        thread: "Thread",
+                        summary: "Commentary",
+                        repurpose: "Standalone post",
+                    }[fd.get("task")] || "Standalone post");
+                draftForm.elements.title.value = `${fd.get("task")} — ${new Date().toLocaleDateString()}`;
+                status.textContent = "Draft generated. Review and save it below.";
+                draftForm.scrollIntoView({ behavior: "smooth", block: "center" });
+            } catch (err) {
+                status.textContent = err.message;
+                toast(err.message);
+            } finally {
+                button.disabled = false;
+            }
+        });
+
+        document.getElementById("media-form")?.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const fd = new FormData(e.currentTarget);
+            const status = document.getElementById("media-status");
+            const result = document.getElementById("media-result");
+            const button = e.currentTarget.querySelector("button");
+            button.disabled = true;
+            status.textContent = "Queueing video…";
+            result.innerHTML = "";
+            try {
+                const response = await fetch(backendBase() + "/api/jobs/create", {
+                    method: "POST",
+                    headers: authHeaders(),
+                    body: JSON.stringify({
+                        url: fd.get("url"),
+                        num_clips: Number(fd.get("num_clips")) || 3,
+                        clip_duration: fd.get("clip_duration") || "auto",
+                    }),
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(data.detail || "Could not start processing.");
+                status.textContent = "Processing job " + data.job_id;
+
+                const poll = async (jobId) => {
+                    const check = await fetch(backendBase() + "/api/jobs/status/" + encodeURIComponent(jobId), {
+                        headers: authHeaders(),
+                    });
+                    const job = await check.json().catch(() => ({}));
+                    if (!check.ok) throw new Error(job.detail || "Could not read processing status.");
+                    status.textContent = `${job.progress || 0}% — ${job.current_step || job.status}`;
+
+                    if (job.status === "completed" && job.result) {
+                        if (job.result.status === "needs_review" && job.result.clips?.length) {
+                            status.textContent = "Rendering selected clips…";
+                            const renderResp = await fetch(backendBase() + "/api/jobs/render", {
+                                method: "POST",
+                                headers: authHeaders(),
+                                body: JSON.stringify({ url: job.result.url, clips: job.result.clips, burn_captions: true }),
+                            });
+                            const renderData = await renderResp.json().catch(() => ({}));
+                            if (!renderResp.ok || !renderData.job_id) throw new Error(renderData.detail || "Render start failed.");
+                            window.setTimeout(() => poll(renderData.job_id).catch((err) => { status.textContent = err.message; }), 2500);
+                            return;
+                        }
+                        result.innerHTML =
+                            '<div class="list">' +
+                            (job.result.clips || [])
+                                .map((c) => {
+                                    const raw = c.clipUrl || c.clip_url || "";
+                                    const full = raw.startsWith("/") ? backendBase() + raw : raw;
+                                    return `
+                                        <article class="item">
+                                            <h3>${esc(c.title || "Clip")}</h3>
+                                            <p class="muted-copy">${esc(c.viralReason || "")}</p>
+                                            ${full ? `<video controls playsinline style="width:100%;max-height:360px;border-radius:10px;margin-top:10px;background:#000;" src="${esc(full)}"></video>
+                                            <div class="actions"><a class="primary compact-btn" href="${esc(full)}" target="_blank" rel="noopener"><i class="fa-solid fa-download"></i> Open / Save Clip</a></div>` : ""}
+                                        </article>
+                                    `;
+                                })
+                                .join("") +
+                            "</div>";
+                        return;
+                    }
+                    if (job.status === "failed") throw new Error(job.error || "Video processing failed.");
+                    window.setTimeout(() => poll(jobId).catch((err) => { status.textContent = err.message; }), 3000);
+                };
+                await poll(data.job_id);
+            } catch (err) {
+                status.textContent = err.message;
+                toast(err.message);
+            } finally {
+                button.disabled = false;
+            }
+        });
+
+        document.getElementById("capture-form")?.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const f = new FormData(e.currentTarget);
+            const url = String(f.get("source_url") || "").trim();
+            try {
+                const parsed = new URL(url);
+                if (!["https:", "http:"].includes(parsed.protocol)) {
+                    throw new Error("Only HTTP and HTTPS links are supported.");
+                }
+                const selected = f.get("platform");
+                await saveItem({
+                    kind: "capture",
+                    source_url: url,
+                    platform: selected === "Auto-detect" ? platformFromUrl(url) : selected,
+                    title: f.get("title") || parsed.hostname,
+                    body: f.get("body") || "",
+                    status: "saved",
+                });
+                toast("Saved to your Content Inbox.");
+            } catch (err) {
+                toast(err.message || "Could not save this source.");
+            }
+        });
+
+        document.getElementById("draft-form")?.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const f = new FormData(e.currentTarget);
+            const payload = {
+                draft_type: f.get("draft_type"),
+                platform: f.get("platform"),
+                title: f.get("title") || f.get("draft_type"),
+                body: f.get("body"),
+                scheduled_for: f.get("scheduled_for") || null,
+                status: f.get("status"),
+            };
+            try {
+                if (editingDraftId) {
+                    await updateItem(editingDraftId, payload);
+                    editingDraftId = null;
+                } else {
+                    await saveItem({ kind: "draft", ...payload });
+                }
+                toast("Draft saved.");
+            } catch (err) {
+                toast(err.message || "Could not save draft.");
+            }
+        });
+
+        viewEl.querySelectorAll("[data-copy]").forEach((b) =>
+            b.addEventListener("click", async () => {
+                const x = [...captures, ...drafts].find((v) => v.id === b.dataset.copy);
+                if (x) {
+                    try {
+                        await navigator.clipboard.writeText(x.body || x.source_url || "");
+                        toast("Copied to clipboard.");
+                    } catch {
+                        toast("Clipboard access was blocked by the browser.");
+                    }
+                }
+            })
+        );
+
+        viewEl.querySelectorAll("[data-publish]").forEach((b) =>
+            b.addEventListener("click", async () => {
+                if (!confirm("Record this draft as published manually?")) return;
+                try {
+                    await updateItem(b.dataset.publish, { status: "published", published_at: new Date().toISOString() });
+                    toast("Marked as published.");
+                } catch (err) {
+                    toast(err.message);
+                }
+            })
+        );
+
+        viewEl.querySelectorAll("[data-delete]").forEach((b) =>
+            b.addEventListener("click", async () => {
+                if (!confirm("Delete this item from your workspace?")) return;
+                try {
+                    await deleteItem(b.dataset.delete);
+                    toast("Item deleted.");
+                } catch (err) {
+                    toast(err.message);
+                }
+            })
+        );
+
+        viewEl.querySelectorAll("[data-edit]").forEach((b) =>
+            b.addEventListener("click", () => {
+                const x = drafts.find((v) => v.id === b.dataset.edit);
+                if (!x) return;
+                activeView = "drafts";
+                render();
+                const form = document.getElementById("draft-form");
+                editingDraftId = x.id;
+                form.elements.title.value = x.title || "";
+                form.elements.body.value = x.body || "";
+                form.elements.platform.value = x.platform || "General";
+                form.elements.draft_type.value = x.draft_type || "Standalone post";
+                form.elements.status.value = x.status || "draft";
+                if (x.scheduled_for) {
+                    form.elements.scheduled_for.value = new Date(x.scheduled_for).toISOString().slice(0, 16);
+                }
+                form.scrollIntoView({ behavior: "smooth", block: "center" });
+                toast("Editing draft. Save when finished.");
+            })
+        );
+    }
+
+    function syncFromClipzAuth(nextSession) {
+        session = nextSession && nextSession.access_token ? nextSession : null;
+        guestMode = !session;
+        updateAccountUi();
+        refresh();
+    }
+
+    document.getElementById("sign-out")?.addEventListener("click", () => {
+        if (window.ClipzAuth) {
+            window.ClipzAuth.signOut();
+        } else {
+            localStorage.removeItem("clipz_session");
+            syncFromClipzAuth(null);
+        }
+    });
+
+    document.getElementById("navigation")?.addEventListener("click", (e) => {
+        const b = e.target.closest("[data-view]");
+        if (b) {
+            activeView = b.dataset.view;
+            render();
+        }
+    });
+
+    if (window.ClipzAuth) {
+        window.ClipzAuth.onChange(syncFromClipzAuth);
+        syncFromClipzAuth(window.ClipzAuth.getSession());
+    } else {
+        try {
+            syncFromClipzAuth(JSON.parse(localStorage.getItem("clipz_session") || "null"));
+        } catch {
+            syncFromClipzAuth(null);
+        }
+    }
+
+    // Handle incoming shared URL / text from Android PWA share or query params
+    const params = new URLSearchParams(location.search);
+    const sharedText = params.get("captureText") || params.get("text") || "";
+    const sharedTitle = params.get("captureTitle") || params.get("title") || "";
+    const sharedUrl =
+        params.get("captureUrl") ||
+        params.get("url") ||
+        sharedText.split(" ").find((x) => x.startsWith("http://") || x.startsWith("https://")) ||
+        "";
+
+    if (sharedText || sharedTitle || sharedUrl) {
+        setTimeout(() => {
+            activeView = "inbox";
+            render();
+            const form = document.getElementById("capture-form");
+            if (form) {
+                form.elements.source_url.value = sharedUrl;
+                form.elements.title.value = sharedTitle;
+                form.elements.body.value = sharedText;
+                form.elements.platform.value = sharedUrl ? platformFromUrl(sharedUrl) : "Web";
+            }
+            history.replaceState({}, "", location.pathname);
+        }, 300);
+    }
 })();

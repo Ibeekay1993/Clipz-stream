@@ -13,7 +13,18 @@ let retryLastAction = null;
 document.addEventListener('DOMContentLoaded', () => {
     initializeAuth();
     loadBackendCapabilities();
-    switchTab('file');
+    const params = new URLSearchParams(window.location.search);
+    const incomingUrl = (params.get('url') || '').trim();
+    if (incomingUrl) {
+        switchTab('youtube');
+        const ytInput = document.getElementById('yt-url-input');
+        if (ytInput) {
+            ytInput.value = incomingUrl;
+            try { onUrlInputChange(incomingUrl); } catch (_e) {}
+        }
+    } else {
+        switchTab('file');
+    }
     startCountdown();
 
     const btnNext = document.getElementById('btn-goto-step2');
@@ -240,22 +251,31 @@ function goToWizardStep(stepNum) {
             const urlInput = document.getElementById('yt-url-input');
             const url = urlInput ? urlInput.value.trim() : '';
             if (!url) {
-                showError("Please paste a YouTube URL first, or switch to Upload Video File.");
+                showError("Please paste a video link first, or switch to Upload Video File.");
+                return;
+            }
+            const parsedUrl = parseSupportedVideoUrl(url);
+            if (!parsedUrl) {
+                showError("Please enter a valid http:// or https:// video link, or upload the video file directly.");
                 return;
             }
             const ytId = extractYoutubeId(url);
-            if (!ytId) {
-                showError("Invalid YouTube URL. Please check the link or upload the video file directly.");
-                return;
-            }
             const previewVideo = document.getElementById('video-preview-file');
             const previewImage = document.getElementById('video-preview-thumb');
             if (previewVideo) { previewVideo.pause(); previewVideo.removeAttribute('src'); previewVideo.style.display = 'none'; }
-            if (previewImage) { previewImage.src = 'https://img.youtube.com/vi/' + ytId + '/hqdefault.jpg'; previewImage.style.display = 'block'; }
-            document.getElementById('video-preview-title').innerText = "YouTube Video Stream";
-            document.getElementById('video-preview-author').innerText = "Waiting for cloud import";
-            if (card) card.style.display = 'flex';
-            try { onUrlInputChange(url); } catch (e) {}
+            if (ytId) {
+                if (previewImage) { previewImage.src = 'https://img.youtube.com/vi/' + ytId + '/hqdefault.jpg'; previewImage.style.display = 'block'; }
+                document.getElementById('video-preview-title').innerText = "YouTube Video Stream";
+                document.getElementById('video-preview-author').innerText = "Waiting for cloud import";
+                if (card) card.style.display = 'flex';
+                try { onUrlInputChange(url); } catch (e) {}
+            } else {
+                const platform = detectPlatformName(parsedUrl.hostname);
+                if (previewImage) { previewImage.removeAttribute('src'); previewImage.style.display = 'none'; }
+                document.getElementById('video-preview-title').innerText = `${platform} Video`;
+                document.getElementById('video-preview-author').innerText = parsedUrl.hostname;
+                if (card) card.style.display = 'flex';
+            }
         }
     }
 
@@ -341,6 +361,32 @@ function switchMobileTab(tabName) {
         const res = document.getElementById('results-section');
         if (res) res.scrollIntoView({ behavior: 'smooth' });
     }
+}
+
+function parseSupportedVideoUrl(rawUrl) {
+    if (!rawUrl) return null;
+    try {
+        const parsed = new URL(rawUrl.trim());
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+        if (!parsed.hostname || !parsed.hostname.includes('.')) return null;
+        return parsed;
+    } catch (_err) {
+        return null;
+    }
+}
+
+function detectPlatformName(hostname) {
+    const h = String(hostname || '').toLowerCase();
+    if (h.includes('youtube.com') || h.includes('youtu.be')) return 'YouTube';
+    if (h.includes('tiktok.com')) return 'TikTok';
+    if (h.includes('instagram.com')) return 'Instagram';
+    if (h.includes('facebook.com') || h.includes('fb.watch')) return 'Facebook';
+    if (h.includes('twitter.com') || h.includes('x.com')) return 'X (Twitter)';
+    if (h.includes('twitch.tv')) return 'Twitch';
+    if (h.includes('kick.com')) return 'Kick';
+    if (h.includes('pinterest.com') || h.includes('pin.it')) return 'Pinterest';
+    if (h.includes('vimeo.com')) return 'Vimeo';
+    return 'Web';
 }
 
 function extractYoutubeId(url) {

@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <link rel="icon" type="image/jpeg" href="favicon.jpg">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=5.0">
+    <meta name="theme-color" content="#0a0e17">
+    <title>Clipz Downloader — Save Videos Without Watermark</title>
+    <meta name="description" content="Download videos and audio from TikTok, YouTube, Instagram, Facebook, X, Pinterest, Twitch, and Kick in HD without watermarks — or send straight to Clipz Studio.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        .dl-shell {
+            max-width: 780px;
+            width: 100%;
+            margin: 0 auto;
+            padding: 36px 20px 72px;
+        }
+        .dl-hero {
+            text-align: center;
+            margin-bottom: 28px;
+        }
+        .dl-eyebrow {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 0.72rem;
+            font-weight: 800;
+            letter-spacing: 0.14em;
+            text-transform: uppercase;
+            color: var(--accent, #10b981);
+            margin-bottom: 10px;
+        }
+        .dl-title {
+            font-size: clamp(1.9rem, 4.5vw, 2.7rem);
+            font-weight: 800;
+            letter-spacing: -0.03em;
+            line-height: 1.15;
+            margin: 0 0 10px;
+        }
+        .dl-subtitle {
+            color: var(--text-secondary, #9ba9ba);
+            font-size: 0.98rem;
+            max-width: 560px;
+            margin: 0 auto;
+        }
+        .dl-input-card {
+            background: var(--bg-surface, #111927);
+            border: 1px solid var(--border-default, #293649);
+            border-radius: 18px;
+            padding: 20px;
+            box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
+        }
+        .dl-url-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            background: var(--bg-base, #090d16);
+            border: 1px solid var(--border-default, #293649);
+            border-radius: 14px;
+            padding: 6px 8px 6px 14px;
+            transition: border-color 0.2s ease, box-shadow 0.2s ease;
+        }
+        .dl-url-row:focus-within {
+            border-color: var(--accent, #10b981);
+            box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.16);
+        }
+        .dl-url-row input {
+            flex: 1;
+            min-width: 0;
+            border: none;
+            outline: none;
+            background: transparent;
+            color: var(--text-primary, #f4f7fb);
+            font-size: 0.96rem;
+            padding: 10px 4px;
+        }
+        .dl-paste-btn {
+            background: rgba(255, 255, 255, 0.06);
+            color: var(--text-secondary, #cbd5e1);
+            border: 1px solid var(--border-subtle, #233044);
+            border-radius: 10px;
+            padding: 8px 12px;
+            font-size: 0.82rem;
+            font-weight: 600;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            white-space: nowrap;
+        }
+        .dl-paste-btn:hover {
+            background: rgba(255, 255, 255, 0.12);
+            color: #fff;
+        }
+        .dl-platforms {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 14px;
+            align-items: center;
+        }
+        .dl-detected-pill {
+            display: none;
+            align-items: center;
+            gap: 6px;
+            margin-top: 12px;
+            padding: 6px 12px;
+            border-radius: 999px;
+            background: rgba(16, 185, 129, 0.12);
+            border: 1px solid rgba(16, 185, 129, 0.35);
+            color: #6ee7b7;
+            font-size: 0.8rem;
+            font-weight: 600;
+            width: fit-content;
+        }
+        .dl-status-box {
+            display: none;
+            margin-top: 18px;
+            padding: 16px 18px;
+            border-radius: 14px;
+            background: var(--bg-surface, #111927);
+            border: 1px solid var(--border-default, #293649);
+            align-items: center;
+            gap: 12px;
+            font-size: 0.92rem;
+        }
+        .dl-status-box.error {
+            border-color: rgba(239, 68, 68, 0.45);
+            background: rgba(239, 68, 68, 0.08);
+            color: #fca5a5;
+        }
+        .dl-preview-card {
+            display: none;
+            margin-top: 22px;
+            background: var(--bg-surface, #111927);
+            border: 1px solid rgba(16, 185, 129, 0.35);
+            border-radius: 18px;
+            overflow: hidden;
+            box-shadow: 0 18px 44px rgba(0, 0, 0, 0.32);
+        }
+        .dl-preview-top {
+            display: flex;
+            gap: 18px;
+            padding: 20px;
+            border-bottom: 1px solid var(--border-subtle, #233044);
+            align-items: center;
+        }
+        .dl-thumb-wrap {
+            position: relative;
+            width: 170px;
+            min-width: 170px;
+            aspect-ratio: 16 / 10;
+            border-radius: 12px;
+            overflow: hidden;
+            background: #090d16;
+            border: 1px solid var(--border-subtle, #233044);
+        }
+        .dl-thumb-wrap img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }
+        .dl-duration-tag {
+            position: absolute;
+            right: 8px;
+            bottom: 8px;
+            background: rgba(9, 13, 22, 0.85);
+            color: #fff;
+            font-size: 0.74rem;
+            font-weight: 700;
+            padding: 2px 7px;
+            border-radius: 6px;
+        }
+        .dl-meta {
+            flex: 1;
+            min-width: 0;
+        }
+        .dl-badges {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-bottom: 8px;
+        }
+        .dl-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            font-size: 0.72rem;
+            font-weight: 700;
+            padding: 4px 10px;
+            border-radius: 999px;
+            background: rgba(16, 185, 129, 0.14);
+            color: #34d399;
+        }
+        .dl-badge.secondary {
+            background: rgba(59, 130, 246, 0.14);
+            color: #93c5fd;
+        }
+        .dl-video-title {
+            font-size: 1.08rem;
+            font-weight: 700;
+            line-height: 1.35;
+            margin: 0 0 6px;
+            word-break: break-word;
+        }
+        .dl-video-author {
+            font-size: 0.84rem;
+            color: var(--text-secondary, #9ba9ba);
+        }
+        .dl-options-wrap {
+            padding: 18px 20px 20px;
+        }
+        .dl-options-heading {
+            font-size: 0.8rem;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: var(--text-secondary, #9ba9ba);
+            margin-bottom: 12px;
+        }
+        .dl-options-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 10px;
+        }
+        .dl-option-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 13px 14px;
+            border-radius: 13px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid var(--border-subtle, #233044);
+        }
+        .dl-option-info {
+            min-width: 0;
+        }
+        .dl-option-label {
+            font-weight: 700;
+            font-size: 0.9rem;
+            color: var(--text-primary, #f4f7fb);
+        }
+        .dl-option-sub {
+            font-size: 0.76rem;
+            color: var(--text-secondary, #9ba9ba);
+            margin-top: 2px;
+        }
+        .dl-clip-handoff {
+            margin-top: 16px;
+            padding: 14px 16px;
+            border-radius: 13px;
+            background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(16, 185, 129, 0.04));
+            border: 1px solid rgba(16, 185, 129, 0.35);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+        .dl-history-section {
+            margin-top: 28px;
+        }
+        .dl-history-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 10px;
+        }
+        .dl-history-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .dl-history-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 12px 14px;
+            border-radius: 12px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid var(--border-subtle, #233044);
+        }
+        .dl-history-meta {
+            min-width: 0;
+            flex: 1;
+        }
+        .dl-history-title {
+            font-size: 0.88rem;
+            font-weight: 600;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .dl-history-sub {
+            font-size: 0.75rem;
+            color: var(--text-secondary, #9ba9ba);
+        }
+        .dl-how-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 12px;
+            margin-top: 26px;
+        }
+        .dl-how-card {
+            padding: 16px;
+            border-radius: 14px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid var(--border-subtle, #233044);
+        }
+        .dl-how-step {
+            width: 26px;
+            height: 26px;
+            border-radius: 8px;
+            background: rgba(16, 185, 129, 0.16);
+            color: #34d399;
+            font-size: 0.8rem;
+            font-weight: 800;
+            display: grid;
+            place-items: center;
+            margin-bottom: 10px;
+        }
+        .dl-how-card h3 {
+            margin: 0 0 5px;
+            font-size: 0.92rem;
+        }
+        .dl-how-card p {
+            margin: 0;
+            font-size: 0.8rem;
+            color: var(--text-secondary, #9ba9ba);
+            line-height: 1.45;
+        }
+        @media (max-width: 680px) {
+            .dl-url-row { flex-wrap: wrap; padding: 10px; }
+            .dl-url-row input { width: 100%; }
+            .dl-preview-top { flex-direction: column; align-items: flex-start; }
+            .dl-thumb-wrap { width: 100%; }
+            .dl-options-grid, .dl-how-grid { grid-template-columns: 1fr; }
+        }
+    </style>
+</head>
+<body>
+    <!-- Navigation -->
+    <header class="navbar">
+        <div class="nav-container">
+            <a href="/" class="logo" aria-label="Clipz home">
+                <div class="logo-icon"><i class="fa-solid fa-bolt-lightning"></i></div>
+                <span class="logo-text">Clipz<span class="highlight">Studio</span></span>
+            </a>
+            <nav class="nav-links">
+                <a href="/" class="nav-item">Home</a>
+                <a href="/studio.html" class="nav-item">Clip a Video</a>
+                <a href="/downloader.html" class="nav-item" style="color: var(--accent, #10b981);">Download Video</a>
+                <a href="/workspace/" class="nav-item">Creator Workspace</a>
+                <span data-clipz-auth-slot></span>
+            </nav>
+        </div>
+    </header>
+
+    <main class="dl-shell">
+        <section class="dl-hero">
+            <div class="dl-eyebrow"><i class="fa-solid fa-cloud-arrow-down"></i> Multi-Platform Media Saver</div>
+            <h1 class="dl-title">Download videos in HD, watermark-free</h1>
+            <p class="dl-subtitle">Paste any public video link from TikTok, YouTube, Instagram, Facebook, X, Pinterest, Twitch, or Kick — save as MP4 or MP3, or send straight to Clipz Studio.</p>
+        </section>
+
+        <section class="dl-input-card">
+            <form id="dl-form" onsubmit="handleInspectSubmit(event)">
+                <div class="dl-url-row">
+                    <i class="fa-solid fa-link" style="color: var(--text-secondary, #9ba9ba);"></i>
+                    <input type="url" id="dl-url-input" placeholder="Paste video link (TikTok, YouTube, Instagram, X, Facebook...)" autocomplete="off" oninput="onDlUrlChange()" required>
+                    <button type="button" class="dl-paste-btn" onclick="pasteFromClipboard()" title="Paste from clipboard">
+                        <i class="fa-regular fa-clipboard"></i> Paste
+                    </button>
+                    <button type="submit" class="btn btn-primary" id="dl-inspect-btn" style="padding: 10px 18px; white-space: nowrap;">
+                        <i class="fa-solid fa-magnifying-glass"></i> Fetch Video
+                    </button>
+                </div>
+            </form>
+
+            <div class="dl-detected-pill" id="dl-detected-pill">
+                <i class="fa-solid fa-circle-check"></i>
+                <span id="dl-detected-text">Platform detected</span>
+            </div>
+
+            <div class="dl-platforms">
+                <span style="font-size: 0.75rem; color: var(--text-secondary, #9ba9ba);">Supports:</span>
+                <span class="platform-chip"><i class="fa-brands fa-tiktok" style="color: #f4f7fb;"></i> TikTok (No Watermark)</span>
+                <span class="platform-chip"><i class="fa-brands fa-youtube" style="color: #ef4444;"></i> YouTube</span>
+                <span class="platform-chip"><i class="fa-brands fa-instagram" style="color: #ec4899;"></i> Instagram</span>
+                <span class="platform-chip"><i class="fa-brands fa-facebook" style="color: #3b82f6;"></i> Facebook</span>
+                <span class="platform-chip"><i class="fa-brands fa-x-twitter" style="color: #e2e8f0;"></i> X</span>
+                <span class="platform-chip"><i class="fa-brands fa-pinterest" style="color: #e11d48;"></i> Pinterest</span>
+                <span class="platform-chip"><i class="fa-brands fa-twitch" style="color: #a855f7;"></i> Twitch</span>
+            </div>
+        </section>
+
+        <!-- Loading / Error Banner -->
+        <div class="dl-status-box" id="dl-status-box">
+            <i id="dl-status-icon" class="fa-solid fa-spinner fa-spin" style="color: var(--accent, #10b981);"></i>
+            <span id="dl-status-text">Inspecting video link...</span>
+        </div>
+
+        <!-- Inspected Video Preview & Download Options -->
+        <section class="dl-preview-card" id="dl-preview-card">
+            <div class="dl-preview-top">
+                <div class="dl-thumb-wrap">
+                    <img id="dl-thumb" src="" alt="Video thumbnail">
+                    <span class="dl-duration-tag" id="dl-duration">0:00</span>
+                </div>
+                <div class="dl-meta">
+                    <div class="dl-badges">
+                        <span class="dl-badge" id="dl-platform-badge"><i class="fa-solid fa-video"></i> Platform</span>
+                        <span class="dl-badge secondary" id="dl-nowatermark-badge" style="display: none;"><i class="fa-solid fa-sparkles"></i> No Watermark</span>
+                    </div>
+                    <h2 class="dl-video-title" id="dl-video-title">Video Title</h2>
+                    <div class="dl-video-author" id="dl-video-author">Creator</div>
+                </div>
+            </div>
+
+            <div class="dl-options-wrap">
+                <div class="dl-options-heading">Choose format &amp; quality</div>
+                <div class="dl-options-grid" id="dl-options-grid"></div>
+
+                <div class="dl-clip-handoff">
+                    <div>
+                        <strong style="display: block; font-size: 0.92rem;">Want viral short clips from this video?</strong>
+                        <span style="font-size: 0.8rem; color: var(--text-secondary, #9ba9ba);">Send this link directly into Clipz Studio for AI highlights &amp; captions.</span>
+                    </div>
+                    <button type="button" class="btn btn-primary" onclick="sendCurrentToStudio()" style="white-space: nowrap;">
+                        <i class="fa-solid fa-scissors"></i> Clip in Studio &rarr;
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- Recent Downloads -->
+        <section class="dl-history-section" id="dl-history-section" style="display: none;">
+            <div class="dl-history-header">
+                <span class="dl-options-heading" style="margin: 0;">Recent Links</span>
+                <button type="button" class="dl-paste-btn" onclick="clearDownloadHistory()" style="padding: 5px 10px; font-size: 0.75rem;">Clear</button>
+            </div>
+            <div class="dl-history-list" id="dl-history-list"></div>
+        </section>
+
+        <!-- How it works -->
+        <section class="dl-how-grid" aria-label="How downloading works">
+            <div class="dl-how-card">
+                <div class="dl-how-step">1</div>
+                <h3>Copy &amp; Paste Link</h3>
+                <p>Copy a public video link from TikTok, YouTube, Instagram, Facebook, X, or Pinterest and paste it above.</p>
+            </div>
+            <div class="dl-how-card">
+                <div class="dl-how-step">2</div>
+                <h3>Pick Quality or MP3</h3>
+                <p>Choose HD MP4 (up to 1080p, watermark-free where supported), smaller 720p/480p, or Audio Only MP3.</p>
+            </div>
+            <div class="dl-how-card">
+                <div class="dl-how-step">3</div>
+                <h3>Save or Clip Instantly</h3>
+                <p>Download straight to your device or send the video straight into Clipz Studio to create vertical shorts.</p>
+            </div>
+        </section>
+    </main>
+
+    <script src="/auth-shared.js"></script>
+    <script src="downloader.js"></script>
+</body>
+</html>
