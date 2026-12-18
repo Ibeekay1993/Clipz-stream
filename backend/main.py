@@ -95,8 +95,42 @@ def enforce_rate_limit(request: Optional[Request], bucket: str, max_requests: in
         _RATE_LIMIT_BUCKETS[key] = hits
 
 
+# Cloudflare R2 Configuration (optional — 10GB free, $0 egress when configured in Modal clipz-secrets)
+R2_ENDPOINT_URL = (os.getenv("R2_ENDPOINT_URL") or "").strip()
+R2_ACCESS_KEY_ID = (os.getenv("R2_ACCESS_KEY_ID") or "").strip()
+R2_SECRET_ACCESS_KEY = (os.getenv("R2_SECRET_ACCESS_KEY") or "").strip()
+R2_BUCKET_NAME = (os.getenv("R2_BUCKET_NAME") or "clipz-clips").strip()
+R2_PUBLIC_BASE_URL = (os.getenv("R2_PUBLIC_BASE_URL") or "").strip().rstrip("/")
+
+
+def upload_clip_to_r2(local_path: str, folder: str = "guest") -> Optional[str]:
+    """Upload a rendered MP4 clip to Cloudflare R2 when R2 credentials are configured."""
+    if not (R2_ENDPOINT_URL and R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY and R2_BUCKET_NAME and R2_PUBLIC_BASE_URL):
+        return None
+    try:
+        import boto3
+        s3 = boto3.client(
+            "s3",
+            endpoint_url=R2_ENDPOINT_URL,
+            aws_access_key_id=R2_ACCESS_KEY_ID,
+            aws_secret_access_key=R2_SECRET_ACCESS_KEY,
+            region_name="auto",
+        )
+        object_key = f"{folder.strip('/')}/{os.path.basename(local_path)}"
+        s3.upload_file(
+            local_path,
+            R2_BUCKET_NAME,
+            object_key,
+            ExtraArgs={"ContentType": "video/mp4"},
+        )
+        return f"{R2_PUBLIC_BASE_URL}/{object_key}"
+    except Exception as e:
+        logger.warning(f"Cloudflare R2 clip upload error: {e}")
+        return None
+
+
 def validate_allowed_storage_download_url(raw_url: str) -> str:
-    """Restrict /api/download external proxy strictly to the configured Supabase Storage host (SSRF defense)."""
+    """Restrict /api/download external proxy strictly to configured Supabase or Cloudflare R2 hosts (SSRF defense)."""
     import ipaddress
     import socket
 
@@ -104,8 +138,13 @@ def validate_allowed_storage_download_url(raw_url: str) -> str:
     if parsed.scheme != "https":
         raise HTTPException(400, "Only HTTPS storage URLs are allowed for proxy downloads.")
     host = (parsed.hostname or "").strip().lower().rstrip(".")
-    allowed_host = (urlsplit(SUPABASE_URL or "").hostname or "").strip().lower().rstrip(".")
-    if not allowed_host or host != allowed_host:
+    allowed_hosts = {
+        h for h in [
+            (urlsplit(SUPABASE_URL or "").hostname or "").strip().lower().rstrip("."),
+            (urlsplit(R2_PUBLIC_BASE_URL or "").hostname or "").strip().lower().rstrip("."),
+        ] if h
+    }
+    if not allowed_hosts or host not in allowed_hosts:
         raise HTTPException(400, "External download proxy only permits configured Clipz storage URLs.")
     try:
         infos = socket.getaddrinfo(host, None)
@@ -1544,8 +1583,12 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
         try: os.remove(ass_path)
         except: pass
 
-    # Anonymous work stays on Modal's expiring volume. Signed-in work is copied to Supabase Storage.
+    # Prefer Cloudflare R2 (10GB free, $0 egress) when configured; otherwise Supabase for signed-in users or Modal volume.
     fname = os.path.basename(out)
+    r2_url = upload_clip_to_r2(out, folder=user_id if user_id else "guest")
+    if r2_url:
+        return r2_url
+
     if user_id and access_token:
         public_url = upload_user_clip_to_supabase(out, user_id, access_token)
         if public_url:
