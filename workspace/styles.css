@@ -1,16 +1,18 @@
 :root {
     color-scheme: dark;
-    --bg-deep: #0f0f10;
-    --bg: #141415;
-    --surface: #19191b;
-    --raised: #232325;
-    --hairline: rgba(237, 237, 237, 0.08);
-    --hairline-strong: rgba(237, 237, 237, 0.14);
-    --text: #ededed;
-    --text-secondary: #a1a1a6;
-    --muted: #85858b;
-    --accent: #34b87a;
-    --accent-soft: rgba(52, 184, 122, 0.14);
+    --bg-deep: #0b0e12;
+    --bg: #10141a;
+    --surface: #161c24;
+    --raised: #1e2631;
+    --hairline: rgba(235, 242, 250, 0.08);
+    --hairline-strong: rgba(235, 242, 250, 0.15);
+    --text: #f0f4f8;
+    --text-secondary: #9fb0c3;
+    --muted: #76889c;
+    --accent: #10b981;
+    --accent-bright: #34d399;
+    --accent-ink: #041d15;
+    --accent-soft: rgba(16, 185, 129, 0.14);
     --danger: #e5484d;
     --danger-soft: rgba(229, 72, 77, 0.12);
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -139,11 +141,13 @@ input:focus, textarea:focus, select:focus {
 }
 
 .primary {
-    background: var(--text);
-    color: var(--bg);
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 600;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
-.primary:hover { background: #ffffff; }
+.primary:hover { background: var(--accent-bright); }
 .primary:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .secondary, .sky-btn {

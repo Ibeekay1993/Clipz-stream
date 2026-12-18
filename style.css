@@ -3,19 +3,19 @@
    ============================================ */
 
 :root {
-    --bg-base: #141415;
-    --bg-surface: #19191b;
-    --bg-elevated: #232325;
-    --bg-inset: #0f0f10;
-    --border-subtle: rgba(237, 237, 237, 0.08);
-    --border-default: rgba(237, 237, 237, 0.12);
-    --border-strong: rgba(237, 237, 237, 0.18);
-    --text-primary: #ededed;
-    --text-secondary: #a1a1a6;
-    --text-muted: #85858b;
-    --accent: #34b87a;
-    --accent-hover: #2da66d;
-    --accent-muted: rgba(52, 184, 122, 0.14);
+    --bg-base: #10141a;
+    --bg-surface: #161c24;
+    --bg-elevated: #1e2631;
+    --bg-inset: #0b0e12;
+    --border-subtle: rgba(235, 242, 250, 0.08);
+    --border-default: rgba(235, 242, 250, 0.12);
+    --border-strong: rgba(235, 242, 250, 0.18);
+    --text-primary: #f0f4f8;
+    --text-secondary: #9fb0c3;
+    --text-muted: #76889c;
+    --accent: #10b981;
+    --accent-hover: #34d399;
+    --accent-muted: rgba(16, 185, 129, 0.14);
     --error: #e5484d;
     --error-bg: rgba(229, 72, 77, 0.1);
     --warning: #d99b26;
@@ -140,7 +140,7 @@ body {
     top: 0;
     z-index: 100;
     height: 60px;
-    background: rgba(20, 20, 21, 0.9);
+    background: rgba(16, 20, 26, 0.9);
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
     border-bottom: 1px solid var(--border-subtle);
