@@ -591,36 +591,37 @@ button:focus-visible {
 
 @media (max-width: 960px) {
     .hero-split {
-        grid-template-columns: 1fr;
-        gap: 32px;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 24px;
     }
     .tools-grid {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
 }
 
 @media (max-width: 680px) {
-    .site-header {
-        height: auto;
-        padding: 12px 0;
-    }
-    .header-inner {
-        flex-wrap: wrap;
-        gap: 12px;
-        padding: 0 16px;
-    }
-    .site-nav {
-        order: 3;
-        width: 100%;
-        overflow-x: auto;
-    }
     .page {
-        padding: 40px 16px 56px;
+        padding: 0 0 24px;
+    }
+    .hero-stage {
+        max-width: 100%;
+        overflow: hidden;
+    }
+    .stage-bar {
+        flex-wrap: wrap;
+        gap: 6px;
     }
     .stage-body {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
     .monitor-aspect {
-        min-height: 140px;
+        min-height: 132px;
+    }
+    .hero-actions {
+        width: 100%;
+    }
+    .hero-actions a {
+        flex: 1;
+        min-width: 140px;
     }
 }

@@ -32,12 +32,15 @@
 }
 
 html {
-    min-width: 320px;
+    min-width: 0;
+    width: 100%;
     overflow-x: clip;
 }
 
 body.clipz-shell-body {
     margin: 0;
+    width: 100%;
+    max-width: 100%;
     min-height: 100vh;
     background: var(--bg);
     color: var(--text);
@@ -45,6 +48,7 @@ body.clipz-shell-body {
     -webkit-font-smoothing: antialiased;
     display: grid;
     grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+    overflow-x: clip;
 }
 
 /* Persistent Left Sidebar */
@@ -162,9 +166,12 @@ body.clipz-shell-body {
 /* Main Column + Top Utility Bar */
 .clipz-main-column {
     min-width: 0;
+    width: 100%;
+    max-width: 100%;
     display: flex;
     flex-direction: column;
     min-height: 100vh;
+    overflow-x: clip;
 }
 
 .clipz-topbar {
@@ -172,14 +179,16 @@ body.clipz-shell-body {
     top: 0;
     z-index: 40;
     height: var(--topbar-h);
+    width: 100%;
     padding: 0 28px;
-    background: rgba(16, 20, 26, 0.9);
+    background: rgba(16, 20, 26, 0.92);
     backdrop-filter: blur(12px);
     border-bottom: 1px solid var(--hairline);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    gap: 12px;
+    min-width: 0;
 }
 
 .clipz-topbar-left {
@@ -227,8 +236,14 @@ body.clipz-shell-body {
     flex: 1;
     width: 100%;
     max-width: 1200px;
+    min-width: 0;
     margin: 0 auto;
-    padding: 28px 28px 64px;
+    padding: 24px 28px 56px;
+}
+
+.clipz-content > * {
+    min-width: 0;
+    max-width: 100%;
 }
 
 .clipz-mobile-backdrop {
@@ -242,7 +257,10 @@ body.clipz-shell-body {
 /* Mobile Responsive Drawer */
 @media (max-width: 900px) {
     body.clipz-shell-body {
-        grid-template-columns: 1fr;
+        display: block;
+        width: 100%;
+        max-width: 100vw;
+        overflow-x: clip;
     }
 
     .clipz-menu-toggle {
@@ -256,12 +274,16 @@ body.clipz-shell-body {
         bottom: 0;
         width: 264px;
         transform: translateX(-100%);
-        transition: transform 200ms var(--ease);
+        visibility: hidden;
+        pointer-events: none;
+        transition: transform 200ms var(--ease), visibility 200ms var(--ease);
         box-shadow: 12px 0 36px rgba(0, 0, 0, 0.45);
     }
 
     body.clipz-drawer-open .clipz-sidebar {
         transform: translateX(0);
+        visibility: visible;
+        pointer-events: auto;
     }
 
     body.clipz-drawer-open .clipz-mobile-backdrop {
@@ -269,10 +291,21 @@ body.clipz-shell-body {
     }
 
     .clipz-topbar {
-        padding: 0 16px;
+        padding: 0 14px;
     }
 
     .clipz-content {
-        padding: 20px 16px 56px;
+        padding: 16px 14px 48px !important;
+        max-width: 100%;
+    }
+}
+
+@media (max-width: 480px) {
+    .clipz-breadcrumb > span:first-child,
+    .clipz-breadcrumb-sep {
+        display: none;
+    }
+    .cua-nav-pill {
+        display: none !important;
     }
 }
