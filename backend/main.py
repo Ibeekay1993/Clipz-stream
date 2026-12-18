@@ -365,6 +365,15 @@ def _cookiefile_path():
 
     content_env = (os.getenv("YTDLP_COOKIES_CONTENT") or "").strip()
     if content_env and content_env.lower() != "dummy" and len(content_env) > 20:
+        # Support Base64-encoded cookies.txt (preserves newlines when pasted into single-line secret inputs)
+        if "\n" not in content_env and not content_env.startswith("#"):
+            try:
+                import base64
+                decoded = base64.b64decode(content_env).decode("utf-8", errors="ignore")
+                if "\t" in decoded and ("\n" in decoded or "youtube.com" in decoded):
+                    content_env = decoded
+            except Exception:
+                pass
         tmp_dir = tempfile.gettempdir() if hasattr(tempfile, "gettempdir") else "/tmp"
         tmp_path = os.path.join(tmp_dir, "yt_cookies.txt")
         try:
