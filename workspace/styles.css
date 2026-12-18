@@ -9,10 +9,10 @@
     --text: #f0f4f8;
     --text-secondary: #9fb0c3;
     --muted: #76889c;
-    --accent: #10b981;
-    --accent-bright: #34d399;
-    --accent-ink: #041d15;
-    --accent-soft: rgba(16, 185, 129, 0.14);
+    --accent: #82e619;
+    --accent-bright: #9bf23b;
+    --accent-ink: #091403;
+    --accent-soft: rgba(130, 230, 25, 0.14);
     --danger: #e5484d;
     --danger-soft: rgba(229, 72, 77, 0.12);
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -47,24 +47,13 @@ a { color: var(--text); }
     padding: 4px 12px 24px;
 }
 
-.brand-mark {
-    width: 10px;
-    height: 18px;
-    border-radius: 2px;
-    background: var(--accent);
-    display: inline-block;
-    position: relative;
-}
-
-.brand-mark::after {
-    content: "";
-    position: absolute;
-    left: 4px;
-    top: -3px;
-    width: 2px;
-    height: 24px;
-    background: var(--text);
-    border-radius: 1px;
+.brand-logo {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    object-fit: cover;
+    display: block;
+    flex-shrink: 0;
 }
 
 /* Labels & Meta */

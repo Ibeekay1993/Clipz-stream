@@ -9,11 +9,11 @@
     --text: #f0f4f8;
     --text-secondary: #9fb0c3;
     --text-muted: #76889c;
-    --accent: #10b981;
-    --accent-bright: #34d399;
-    --accent-ink: #041d15;
-    --accent-soft: rgba(16, 185, 129, 0.14);
-    --accent-border: rgba(16, 185, 129, 0.42);
+    --accent: #82e619;
+    --accent-bright: #9bf23b;
+    --accent-ink: #091403;
+    --accent-soft: rgba(130, 230, 25, 0.14);
+    --accent-border: rgba(130, 230, 25, 0.42);
     --warm: #f59e0b;
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -71,24 +71,13 @@ body {
     line-height: 1;
 }
 
-.brand-mark {
-    width: 10px;
-    height: 18px;
-    border-radius: 2px;
-    background: var(--accent);
-    display: inline-block;
-    position: relative;
-}
-
-.brand-mark::after {
-    content: "";
-    position: absolute;
-    left: 4px;
-    top: -3px;
-    width: 2px;
-    height: 24px;
-    background: var(--text);
-    border-radius: 1px;
+.brand-logo {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    object-fit: cover;
+    display: block;
+    flex-shrink: 0;
 }
 
 .site-nav {
@@ -457,7 +446,7 @@ body {
 }
 
 .wf-bar.hot {
-    background: rgba(16, 185, 129, 0.72);
+    background: rgba(130, 230, 25, 0.78);
 }
 
 .track-seg {

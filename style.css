@@ -13,9 +13,9 @@
     --text-primary: #f0f4f8;
     --text-secondary: #9fb0c3;
     --text-muted: #76889c;
-    --accent: #10b981;
-    --accent-hover: #34d399;
-    --accent-muted: rgba(16, 185, 129, 0.14);
+    --accent: #82e619;
+    --accent-hover: #9bf23b;
+    --accent-muted: rgba(130, 230, 25, 0.14);
     --error: #e5484d;
     --error-bg: rgba(229, 72, 77, 0.1);
     --warning: #d99b26;
@@ -168,24 +168,13 @@ body {
     line-height: 1;
 }
 
-.brand-mark {
-    width: 10px;
-    height: 18px;
-    border-radius: 2px;
-    background: var(--accent);
-    display: inline-block;
-    position: relative;
-}
-
-.brand-mark::after {
-    content: "";
-    position: absolute;
-    left: 4px;
-    top: -3px;
-    width: 2px;
-    height: 24px;
-    background: var(--text-primary);
-    border-radius: 1px;
+.brand-logo {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    object-fit: cover;
+    display: block;
+    flex-shrink: 0;
 }
 
 .site-nav {
