@@ -596,8 +596,8 @@ function backToUpload() {
 function normalizeErrorMessage(msg) {
     const text = String(msg || "");
     const lower = text.toLowerCase();
-    if (text.includes("Sign in to confirm") || lower.includes("bot check")) {
-        return "This video source could not be accessed. Try another video link or upload the video file directly.";
+    if (text.includes("Sign in to confirm") || lower.includes("bot check") || lower.includes("ytdlp_cookies") || lower.includes("youtube blocked this server")) {
+        return "YouTube restricted direct cloud import on this link. Upload the video file directly for reliable clipping, or try another link.";
     }
     if (
         lower.includes("no clips could be rendered") ||

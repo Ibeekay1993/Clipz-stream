@@ -1,69 +1,176 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0a0e17"><meta name="description" content="Clipz brings AI video clipping, watermark-free video downloading, and creator tools together in one workspace.">
-<title>Clipz — Video Clipper, Downloader & Creator Tools</title>
-<link rel="icon" type="image/jpeg" href="/favicon.jpg">
-<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/home.css">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#141415">
+    <meta name="description" content="Cut long videos into vertical captioned clips, save public videos in HD or MP3, and organize drafts in one workspace.">
+    <title>Clipz — Video clipping, downloads, and drafts</title>
+    <link rel="icon" type="image/jpeg" href="/favicon.jpg">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/home.css">
 </head>
 <body>
-<header class="top">
-    <a class="brand" href="/"><span class="mark">ϟ</span><span>Clipz<span class="green">Studio</span></span></a>
-    <nav aria-label="Primary navigation">
-        <a href="/studio.html">Clip a Video</a>
-        <a href="/downloader.html">Download Video</a>
-        <a href="/workspace/">Creator Workspace</a>
-        <span data-clipz-auth-slot></span>
-    </nav>
-</header>
-<main>
-    <section class="hero">
-        <p class="eyebrow">ONE HOME FOR YOUR CREATOR WORKFLOW</p>
-        <h1>What would you like to do?</h1>
-        <p class="intro">Clip long videos into viral shorts, download HD videos without watermarks, or organize drafts in your Creator Workspace — all connected through Clipz.</p>
-    </section>
+    <header class="site-header">
+        <div class="header-inner">
+            <a class="brand" href="/" aria-label="Clipz home">
+                <span class="brand-mark" aria-hidden="true"></span>
+                <span class="brand-name">Clipz</span>
+            </a>
+            <nav class="site-nav" aria-label="Primary navigation">
+                <a href="/studio.html">Clip a video</a>
+                <a href="/downloader.html">Download video</a>
+                <a href="/workspace/">Workspace</a>
+            </nav>
+            <div class="header-auth" data-clipz-auth-slot></div>
+        </div>
+    </header>
 
-    <section class="tools" aria-label="Clipz tools">
-        <a class="tool-card featured" href="/studio.html">
-            <div class="tool-icon">▶</div>
-            <div class="tool-copy">
-                <span class="tag">AI VIDEO CLIPPER</span>
-                <h2>Clip a Video</h2>
-                <p>Import a YouTube, TikTok, Instagram, Twitch, or Kick link — or upload an MP4 — to auto-generate vertical clips with captions.</p>
-                <span class="action">Open Clipz Studio <span aria-hidden="true">→</span></span>
+    <main class="page">
+        <!-- Asymmetric Split Hero: calm copy left, real Clipz cutting-room preview right -->
+        <section class="hero-split">
+            <div class="hero-copy">
+                <p class="hero-kicker"><span class="tally-dot" aria-hidden="true"></span>Video cutting &amp; media tools</p>
+                <h1>Cut long videos into vertical clips, or save them clean</h1>
+                <p class="hero-sub">Import a link or upload an MP4 to generate captioned 9:16 clips, download public videos in HD or MP3, and keep your drafts in one place</p>
+                <div class="hero-actions">
+                    <a class="btn-primary" href="/studio.html">Open Clipz Studio</a>
+                    <a class="btn-secondary" href="/downloader.html">Download a video</a>
+                </div>
             </div>
-        </a>
 
-        <a class="tool-card downloader" href="/downloader.html">
-            <div class="tool-icon download">↓</div>
-            <div class="tool-copy">
-                <span class="tag">MEDIA SAVER • NO WATERMARK</span>
-                <h2>Download a Video</h2>
-                <p>Paste a link from TikTok, YouTube, Instagram, Facebook, X, or Pinterest to save HD MP4 or MP3 — or send straight to Clipz Studio.</p>
-                <span class="action">Open Video Downloader <span aria-hidden="true">→</span></span>
+            <!-- The Moment: a tactile NLE timeline + 9:16 vertical crop monitor -->
+            <div class="hero-stage" aria-label="Clipz Studio editing preview">
+                <div class="stage-bar">
+                    <div class="stage-file">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 4v16"/><path d="M2 8h8"/><path d="M2 12h8"/><path d="M2 16h8"/></svg>
+                        <span>podcast_ep42_1080p.mp4</span>
+                    </div>
+                    <div class="stage-meta">
+                        <span>9:16</span>
+                        <span>30 fps</span>
+                        <span class="mono-live">00:14.08</span>
+                    </div>
+                </div>
+
+                <div class="stage-body">
+                    <!-- 9:16 Frame Monitor -->
+                    <div class="monitor-frame">
+                        <div class="monitor-aspect">
+                            <div class="monitor-crop-guides" aria-hidden="true">
+                                <span class="crop-tag">Active speaker</span>
+                            </div>
+                            <div class="monitor-caption">
+                                <span class="cap-dim">Most people</span> <span class="cap-active">quit right</span> <span class="cap-dim">before it clicks</span>
+                            </div>
+                        </div>
+                        <div class="monitor-footer">
+                            <span>Clip 01</span>
+                            <span>00:14 — 00:46</span>
+                        </div>
+                    </div>
+
+                    <!-- Cut List & Timeline -->
+                    <div class="stage-cuts">
+                        <div class="cuts-head">
+                            <span>Selected cuts</span>
+                            <span>3 clips</span>
+                        </div>
+                        <div class="cut-row active">
+                            <span class="cut-index">01</span>
+                            <div class="cut-info">
+                                <span class="cut-title">Why pacing beats length</span>
+                                <span class="cut-time">00:14 — 00:46 · 32s</span>
+                            </div>
+                            <span class="cut-score">9.2</span>
+                        </div>
+                        <div class="cut-row">
+                            <span class="cut-index">02</span>
+                            <div class="cut-info">
+                                <span class="cut-title">The framing mistake</span>
+                                <span class="cut-time">04:12 — 04:49 · 37s</span>
+                            </div>
+                            <span class="cut-score">8.7</span>
+                        </div>
+                        <div class="cut-row">
+                            <span class="cut-index">03</span>
+                            <div class="cut-info">
+                                <span class="cut-title">Audio before camera</span>
+                                <span class="cut-time">11:05 — 11:38 · 33s</span>
+                            </div>
+                            <span class="cut-score">8.4</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Timeline Track with Playhead Signature -->
+                <div class="timeline-strip" aria-hidden="true">
+                    <div class="timeline-ruler">
+                        <span>00:00</span>
+                        <span>04:00</span>
+                        <span>08:00</span>
+                        <span>12:00</span>
+                    </div>
+                    <div class="timeline-track">
+                        <div class="track-seg active" style="left: 4%; width: 20%;"></div>
+                        <div class="track-seg" style="left: 34%; width: 22%;"></div>
+                        <div class="track-seg" style="left: 72%; width: 18%;"></div>
+                        <div class="playhead" style="left: 13%;"></div>
+                    </div>
+                </div>
             </div>
-        </a>
+        </section>
 
-        <a class="tool-card" href="/workspace/">
-            <div class="tool-icon creator">✎</div>
-            <div class="tool-copy">
-                <span class="tag">CONTENT WORKSPACE</span>
-                <h2>Creator Workspace</h2>
-                <p>Capture links and ideas, create drafts, organize content and plan your manual publishing.</p>
-                <span class="action">Open Creator Workspace <span aria-hidden="true">→</span></span>
-                <small>Works right away as Guest, or sign in once to sync everywhere.</small>
+        <!-- Three Tools — Asymmetric hierarchy: primary studio wide, two companions beside/below -->
+        <section class="tools-section" aria-label="Tools">
+            <div class="section-header">
+                <h2>Choose a tool</h2>
+                <span class="section-meta">Guest mode works everywhere · sign in once to sync</span>
             </div>
-        </a>
-    </section>
 
-    <section class="note">
-        <strong>How Clipz works together</strong>
-        <p>Use <b>Download a Video</b> to save public videos in HD or MP3 without watermarks, then click <b>Clip in Studio</b> to turn any link into captioned vertical shorts. Use <b>Creator Workspace</b> for your content inbox, drafts, and publishing reminders.</p>
-    </section>
-</main>
-<footer>© 2026 Clipz. All rights reserved.</footer>
-<script src="/auth-shared.js"></script>
-</body></html>
+            <div class="tools-grid">
+                <a class="tool-card primary-tool" href="/studio.html">
+                    <div class="tool-head">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+                        <span class="tool-code">01 · Studio</span>
+                    </div>
+                    <h3>Clip a video</h3>
+                    <p>Upload an MP4 or paste a link from YouTube, TikTok, Instagram, Twitch, or Kick. Clipz transcribes the audio, tracks the speaker, and renders 9:16 clips with burned-in captions.</p>
+                    <span class="tool-link">Open Clipz Studio <span aria-hidden="true">&rarr;</span></span>
+                </a>
+
+                <a class="tool-card" href="/downloader.html">
+                    <div class="tool-head">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                        <span class="tool-code">02 · Saver</span>
+                    </div>
+                    <h3>Download a video</h3>
+                    <p>Paste a public link from TikTok, YouTube, Instagram, Facebook, X, or Pinterest to save HD MP4 or audio MP3, then send it straight to Studio if you want clips.</p>
+                    <span class="tool-link">Open Video Downloader <span aria-hidden="true">&rarr;</span></span>
+                </a>
+
+                <a class="tool-card" href="/workspace/">
+                    <div class="tool-head">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+                        <span class="tool-code">03 · Desk</span>
+                    </div>
+                    <h3>Creator Workspace</h3>
+                    <p>Collect links in your inbox, turn notes into platform drafts, and keep manual publishing reminders in one place.</p>
+                    <span class="tool-link">Open Workspace <span aria-hidden="true">&rarr;</span></span>
+                </a>
+            </div>
+        </section>
+    </main>
+
+    <footer class="site-footer">
+        <div class="footer-inner">
+            <span>Clipz</span>
+            <span>All tools work in guest mode or with one Clipz account</span>
+        </div>
+    </footer>
+
+    <script src="/auth-shared.js"></script>
+</body>
+</html>

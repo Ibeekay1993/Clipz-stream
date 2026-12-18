@@ -248,22 +248,22 @@
                 <div class="two-col-grid">
                     <div class="tool-promo-card">
                         <div>
-                            <p class="eyebrow">AI CLIPPER</p>
-                            <h2 style="margin:6px 0;">Clipz Studio</h2>
-                            <p class="muted-copy">Turn long videos into captioned 9:16 vertical shorts with active speaker framing.</p>
+                            <p class="eyebrow">Clipper</p>
+                            <h2 style="margin:4px 0 6px;">Clipz Studio</h2>
+                            <p class="muted-copy">Turn long videos into captioned 9:16 vertical clips with speaker framing</p>
                         </div>
                         <div>
-                            <a class="primary" href="${studioUrl()}"><i class="fa-solid fa-scissors"></i> Open Clipz Studio &rarr;</a>
+                            <a class="primary" href="${studioUrl()}">Open Clipz Studio &rarr;</a>
                         </div>
                     </div>
-                    <div class="tool-promo-card sky">
+                    <div class="tool-promo-card">
                         <div>
-                            <p class="eyebrow" style="color:var(--sky);">NO WATERMARK</p>
-                            <h2 style="margin:6px 0;">Video Downloader</h2>
-                            <p class="muted-copy">Save HD MP4 or MP3 from TikTok, YouTube, Instagram, Facebook, X, or Pinterest.</p>
+                            <p class="eyebrow">Media saver</p>
+                            <h2 style="margin:4px 0 6px;">Video Downloader</h2>
+                            <p class="muted-copy">Save HD MP4 or MP3 from TikTok, YouTube, Instagram, Facebook, X, or Pinterest</p>
                         </div>
                         <div>
-                            <a class="sky-btn" href="${downloaderUrl()}"><i class="fa-solid fa-cloud-arrow-down"></i> Open Downloader &rarr;</a>
+                            <a class="secondary" href="${downloaderUrl()}">Open Downloader &rarr;</a>
                         </div>
                     </div>
                 </div>
@@ -323,8 +323,8 @@
 
             viewEl.innerHTML = `
                 <div class="panel">
-                    <h2><i class="fa-solid fa-wand-magic-sparkles" style="color:var(--accent);"></i> AI Content Assistant</h2>
-                    <p class="muted-copy">Turn transcripts, video notes, or ideas into platform-ready posts and captions. ${guestMode ? "Sign in to unlock server-side AI generation." : ""}</p>
+                    <h2>Draft assistant</h2>
+                    <p class="muted-copy">Turn transcripts, notes, or ideas into platform-ready posts and captions${guestMode ? " · Sign in to generate" : ""}</p>
                     <form id="ai-form" class="form-grid">
                         <label>
                             Content Task
@@ -363,7 +363,7 @@
                             <textarea name="instructions" maxlength="2000" style="min-height:70px;" placeholder="Target audience, CTA, length, or points to highlight..."></textarea>
                         </label>
                         <div class="wide actions" style="margin-top:4px;">
-                            <button type="submit" class="primary" id="ai-generate"><i class="fa-solid fa-sparkles"></i> Generate Draft</button>
+                            <button type="submit" class="primary" id="ai-generate">Generate draft</button>
                             <span id="ai-status" class="muted-copy" role="status"></span>
                         </div>
                     </form>
@@ -460,22 +460,22 @@
                 <div class="two-col-grid" style="margin-bottom:16px;">
                     <div class="tool-promo-card">
                         <div>
-                            <p class="eyebrow">FULL VIDEO CLIPPER</p>
-                            <h2 style="margin:6px 0;">Clipz Studio</h2>
-                            <p class="muted-copy">Upload MP4 files or paste links, customize caption styles, and download 1080p vertical clips.</p>
+                            <p class="eyebrow">Clipper</p>
+                            <h2 style="margin:4px 0 6px;">Clipz Studio</h2>
+                            <p class="muted-copy">Upload MP4 files or paste links, pick caption styles, and render 1080p vertical clips</p>
                         </div>
                         <div>
-                            <a class="primary" href="${studioUrl()}"><i class="fa-solid fa-scissors"></i> Open Clipz Studio &rarr;</a>
+                            <a class="primary" href="${studioUrl()}">Open Clipz Studio &rarr;</a>
                         </div>
                     </div>
-                    <div class="tool-promo-card sky">
+                    <div class="tool-promo-card">
                         <div>
-                            <p class="eyebrow" style="color:var(--sky);">MULTI-PLATFORM SAVER</p>
-                            <h2 style="margin:6px 0;">Video Downloader</h2>
-                            <p class="muted-copy">Download HD videos without watermark or extract MP3 audio from TikTok, YouTube, Instagram &amp; more.</p>
+                            <p class="eyebrow">Media saver</p>
+                            <h2 style="margin:4px 0 6px;">Video Downloader</h2>
+                            <p class="muted-copy">Download HD MP4 or extract MP3 audio from TikTok, YouTube, Instagram, and more</p>
                         </div>
                         <div>
-                            <a class="sky-btn" href="${downloaderUrl()}"><i class="fa-solid fa-cloud-arrow-down"></i> Open Video Downloader &rarr;</a>
+                            <a class="secondary" href="${downloaderUrl()}">Open Video Downloader &rarr;</a>
                         </div>
                     </div>
                 </div>

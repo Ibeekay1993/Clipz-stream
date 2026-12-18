@@ -67,32 +67,32 @@
         if (document.getElementById("clipz-unified-auth-modal")) return;
         const style = document.createElement("style");
         style.textContent = `
-            #clipz-unified-auth-modal{position:fixed;inset:0;z-index:9999;background:rgba(5,9,18,.78);backdrop-filter:blur(8px);display:none;align-items:center;justify-content:center;padding:20px;font-family:Inter,system-ui,sans-serif}
+            #clipz-unified-auth-modal{position:fixed;inset:0;z-index:9999;background:rgba(15,15,16,.76);backdrop-filter:blur(8px);display:none;align-items:center;justify-content:center;padding:24px;font-family:"Geist",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
             #clipz-unified-auth-modal.open{display:flex}
-            .cua-card{width:min(420px,100%);background:linear-gradient(160deg,#142033,#101723);border:1px solid #293649;border-radius:18px;padding:26px;color:#f4f7fb;box-shadow:0 24px 60px rgba(0,0,0,.5);position:relative}
-            .cua-close{position:absolute;top:14px;right:14px;background:rgba(255,255,255,.06);border:1px solid #293649;color:#9ba9ba;width:32px;height:32px;border-radius:9px;cursor:pointer;font-size:16px}
-            .cua-close:hover{color:#fff;background:rgba(255,255,255,.12)}
-            .cua-eyebrow{font-size:10px;letter-spacing:.15em;font-weight:800;color:#10b981;text-transform:uppercase;margin:0 0 6px}
-            .cua-card h2{margin:0 0 6px;font-size:21px;letter-spacing:-.02em}
-            .cua-sub{margin:0 0 16px;font-size:13px;color:#9ba9ba;line-height:1.5}
-            .cua-field{display:grid;gap:6px;margin-bottom:12px;font-size:12.5px;color:#cbd5e1;font-weight:600}
-            .cua-field input{width:100%;padding:11px 12px;border-radius:10px;border:1px solid #293649;background:#090d16;color:#f4f7fb;font:inherit;outline:none}
-            .cua-field input:focus{border-color:#10b981;box-shadow:0 0 0 3px rgba(16,185,129,.16)}
-            .cua-btn{width:100%;padding:11px 14px;border-radius:10px;border:0;font:inherit;font-weight:700;font-size:13.5px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px}
-            .cua-btn-primary{background:#10b981;color:#052016}
-            .cua-btn-primary:hover{background:#34d399}
-            .cua-btn-google{margin-top:9px;background:#182336;color:#f4f7fb;border:1px solid #293649}
-            .cua-btn-google:hover{background:#202f47}
-            .cua-msg{margin:12px 0 0;font-size:12.5px;min-height:18px;color:#9ba9ba}
-            .cua-msg.err{color:#f87171}
-            .cua-guest-note{margin-top:12px;text-align:center;font-size:12px;color:#94a3b8}
-            .cua-guest-note button{background:none;border:0;color:#10b981;font-weight:700;cursor:pointer;font:inherit}
+            .cua-card{width:min(400px,100%);background:#19191b;border:1px solid rgba(237,237,237,.12);border-radius:16px;padding:24px;color:#ededed;position:relative}
+            .cua-close{position:absolute;top:16px;right:16px;background:transparent;border:1px solid rgba(237,237,237,.08);color:#85858b;width:32px;height:32px;border-radius:8px;cursor:pointer;font-size:16px;display:grid;place-items:center}
+            .cua-close:hover{color:#ededed;background:#232325}
+            .cua-eyebrow{font-size:12px;font-weight:400;color:#85858b;margin:0 0 8px}
+            .cua-card h2{margin:0 0 8px;font-size:20px;font-weight:500;letter-spacing:-.01em}
+            .cua-sub{margin:0 0 20px;font-size:13px;color:#a1a1a6;line-height:1.5}
+            .cua-field{display:grid;gap:6px;margin-bottom:12px;font-size:13px;color:#a1a1a6;font-weight:400}
+            .cua-field input{width:100%;height:40px;padding:0 12px;border-radius:8px;border:1px solid rgba(237,237,237,.1);background:#141415;color:#ededed;font:inherit;outline:none}
+            .cua-field input:focus{border-color:#34b87a}
+            .cua-btn{width:100%;height:40px;padding:0 16px;border-radius:8px;border:0;font:inherit;font-weight:500;font-size:14px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;transition:background-color 150ms cubic-bezier(.22,1,.36,1),border-color 150ms cubic-bezier(.22,1,.36,1)}
+            .cua-btn-primary{background:#ededed;color:#141415}
+            .cua-btn-primary:hover{background:#ffffff}
+            .cua-btn-google{margin-top:8px;background:#232325;color:#ededed;border:1px solid rgba(237,237,237,.08)}
+            .cua-btn-google:hover{border-color:rgba(237,237,237,.16);background:#2a2a2d}
+            .cua-msg{margin:12px 0 0;font-size:12px;min-height:16px;color:#a1a1a6}
+            .cua-msg.err{color:#e5484d}
+            .cua-guest-note{margin-top:16px;padding-top:12px;border-top:1px solid rgba(237,237,237,.08);text-align:center;font-size:12px;color:#85858b}
+            .cua-guest-note button{background:none;border:0;color:#ededed;font-weight:500;cursor:pointer;font:inherit;text-decoration:underline;text-underline-offset:3px}
             .cua-nav-auth{display:inline-flex;align-items:center;gap:8px}
-            .cua-nav-pill{font-size:12px;font-weight:600;color:#cbd5e1;background:rgba(255,255,255,.05);border:1px solid #293649;padding:6px 11px;border-radius:999px;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-            .cua-nav-btn{padding:7px 13px;border-radius:9px;border:1px solid rgba(16,185,129,.4);background:rgba(16,185,129,.14);color:#6ee7b7;font:inherit;font-size:12.5px;font-weight:700;cursor:pointer;white-space:nowrap}
-            .cua-nav-btn:hover{background:#10b981;color:#052016}
-            .cua-nav-btn.out{background:rgba(255,255,255,.06);border-color:#293649;color:#cbd5e1}
-            .cua-nav-btn.out:hover{background:rgba(255,255,255,.14);color:#fff}
+            .cua-nav-pill{font-size:12px;font-weight:400;font-family:"Geist Mono",ui-monospace,monospace;color:#85858b;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+            .cua-nav-btn{height:32px;padding:0 12px;border-radius:8px;border:1px solid rgba(237,237,237,.1);background:#232325;color:#ededed;font:inherit;font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color 150ms cubic-bezier(.22,1,.36,1),border-color 150ms cubic-bezier(.22,1,.36,1)}
+            .cua-nav-btn:hover{border-color:rgba(237,237,237,.18);background:#2c2c2f}
+            .cua-nav-btn.out{background:transparent;border-color:transparent;color:#a1a1a6}
+            .cua-nav-btn.out:hover{color:#ededed;background:#232325}
         `;
         document.head.appendChild(style);
 
@@ -101,9 +101,9 @@
         modal.innerHTML = `
             <div class="cua-card" role="dialog" aria-modal="true" aria-labelledby="cua-title">
                 <button type="button" class="cua-close" id="cua-close-btn" aria-label="Close">&times;</button>
-                <p class="cua-eyebrow">ONE CLIPZ ACCOUNT</p>
-                <h2 id="cua-title">Sign in or create account</h2>
-                <p class="cua-sub">One login works across Clipz Home, Clipz Studio, Video Downloader, and Creator Workspace. Or keep using Clipz as a guest.</p>
+                <p class="cua-eyebrow">Clipz account</p>
+                <h2 id="cua-title">Sign in or create an account</h2>
+                <p class="cua-sub">One account works across Clipz Studio, Video Downloader, and Workspace. Or keep using Clipz as a guest.</p>
                 <form id="cua-form">
                     <label class="cua-field">Email<input type="email" id="cua-email" autocomplete="email" placeholder="you@example.com" required></label>
                     <label class="cua-field">Password<input type="password" id="cua-password" autocomplete="current-password" placeholder="At least 8 characters" minlength="8" required></label>

@@ -8,7 +8,7 @@
     <meta name="description" content="Turn long videos into short clips. Upload a video, choose settings, and generate ready-to-post vertical clips with captions.">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="style.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
@@ -44,8 +44,8 @@
         <!-- Step 1: Import -->
         <div class="wizard-panel active" id="wizard-step-1">
             <div class="hero-header">
-                <h1 class="hero-title">Clip your video</h1>
-                <p class="hero-subtitle">Turn a long video into ready-to-post short clips.</p>
+                <h1 class="hero-title" style="font-weight: 500; letter-spacing: -0.025em;">Clip a video</h1>
+                <p class="hero-subtitle">Turn a long video into vertical captioned clips</p>
             </div>
 
             <div class="wizard-stepper">
@@ -83,14 +83,14 @@
                             Next <i class="fa-solid fa-arrow-right"></i>
                         </button>
                     </div>
-                    <div class="platform-support-row" style="display: flex; gap: 8px; margin-top: 10px; align-items: center; flex-wrap: wrap;">
-                        <span class="text-caption" style="font-size: 0.75rem; color: var(--text-muted);">Supports:</span>
-                        <span class="platform-chip"><i class="fa-brands fa-youtube" style="color: #ef4444;"></i> YouTube</span>
-                        <span class="platform-chip"><i class="fa-brands fa-tiktok" style="color: #f4f7fb;"></i> TikTok</span>
-                        <span class="platform-chip"><i class="fa-brands fa-instagram" style="color: #ec4899;"></i> Instagram</span>
-                        <span class="platform-chip"><i class="fa-brands fa-twitch" style="color: #a855f7;"></i> Twitch</span>
-                        <span class="platform-chip"><i class="fa-solid fa-gamepad" style="color: #22c55e;"></i> Kick</span>
-                        <span class="platform-chip"><i class="fa-solid fa-video" style="color: #3b82f6;"></i> Web Links</span>
+                    <div class="platform-support-row" style="display: flex; gap: 8px; margin-top: 12px; align-items: center; flex-wrap: wrap;">
+                        <span class="text-caption" style="font-size: 12px; color: var(--text-muted);">Supports</span>
+                        <span class="platform-chip">YouTube</span>
+                        <span class="platform-chip">TikTok</span>
+                        <span class="platform-chip">Instagram</span>
+                        <span class="platform-chip">Twitch</span>
+                        <span class="platform-chip">Kick</span>
+                        <span class="platform-chip">Web links</span>
                     </div>
                     <div class="youtube-capability-note" id="youtube-capability-note" style="display: none; margin-top: 12px;">
                         <span>YouTube import is limited on this server. Upload an MP4 for reliable clipping.</span>
