@@ -974,6 +974,7 @@ function renderResults(resultData) {
         const card = document.createElement('div');
         card.className = 'clip-card';
         const hookScoreVal = (Number(clip.viralScore || 0) / 10).toFixed(1);
+        const clipTranscriptText = (clip.captions || []).map(c => c.word).join(' ').trim();
         card.innerHTML = `
             <div class="clip-thumb" onclick="openVideoModal(${index})" style="position: relative; background: #0b0e12;">
                 <video src="${safeClipUrl}#t=0.5" playsinline preload="auto" muted loop style="width: 100%; height: 100%; object-fit: cover; display: block;"></video>
@@ -988,11 +989,16 @@ function renderResults(resultData) {
             <div class="clip-body">
                 <div class="clip-title">#${index + 1} ${escapeHtml(clipTitle)}</div>
                 <div class="clip-reason">${escapeHtml(clip.viralReason || 'High-engagement segment')}</div>
-                <div style="display: flex; gap: var(--space-2); font-size: 0.8125rem; color: var(--text-muted); align-items: center;">
+                <div style="display: flex; gap: var(--space-2); font-size: 0.8125rem; color: var(--text-muted); align-items: center; justify-content: space-between; flex-wrap: wrap;">
                     <span style="display: inline-flex; align-items: center; gap: 4px;">
                         <i class="fa-solid fa-closed-captioning" style="font-size: 0.75rem; color: ${burnCaptionsEnabled ? 'var(--accent)' : 'inherit'};"></i>
                         ${burnCaptionsEnabled ? 'Captions (' + (selectedCaptionStyle || 'neon') + ')' : 'No captions'}
                     </span>
+                    <div style="display: inline-flex; gap: 6px;">
+                        ${clipTranscriptText ? `<button type="button" class="btn btn-secondary" title="Copy spoken transcript" onclick="copyClipTranscript(${index}, this)" style="padding: 4px 8px; font-size: 0.72rem;">Copy text</button>` : ''}
+                        ${clipTranscriptText ? `<button type="button" class="btn btn-secondary" title="Download SRT subtitles" onclick="downloadClipSrt(${index})" style="padding: 4px 8px; font-size: 0.72rem;">SRT</button>` : ''}
+                        <button type="button" class="btn btn-secondary" title="Write a caption/post in Workspace" onclick="sendClipToWorkspace(${index})" style="padding: 4px 8px; font-size: 0.72rem;">Draft</button>
+                    </div>
                 </div>
                 <div class="clip-actions">
                     <button type="button" class="btn btn-secondary" title="Copy Link" onclick="copyClipUrl('${safeClipUrl}', this)" style="padding: 8px 12px; font-size: 0.8125rem;">
@@ -1030,6 +1036,75 @@ function copyClipUrl(url, btnEl) {
             setTimeout(() => { btnEl.innerHTML = orig; }, 1500);
         }
     }).catch(() => {});
+}
+
+function copyClipTranscript(clipIndex, btnEl) {
+    const clip = (window.currentClips || [])[clipIndex];
+    if (!clip || !clip.captions) return;
+    const text = clip.captions.map(c => c.word).join(' ').trim();
+    if (!text) return;
+    navigator.clipboard.writeText(text).then(() => {
+        if (btnEl) {
+            const orig = btnEl.textContent;
+            btnEl.textContent = 'Copied';
+            setTimeout(() => { btnEl.textContent = orig; }, 1500);
+        }
+    }).catch(() => {});
+}
+
+function formatSrtTimestamp(ms) {
+    const total = Math.max(0, Math.round(Number(ms) || 0));
+    const hrs = Math.floor(total / 3600000);
+    const mins = Math.floor((total % 3600000) / 60000);
+    const secs = Math.floor((total % 60000) / 1000);
+    const remMs = total % 1000;
+    const pad = (n, len = 2) => String(n).padStart(len, '0');
+    return `${pad(hrs)}:${pad(mins)}:${pad(secs)},${pad(remMs, 3)}`;
+}
+
+function downloadClipSrt(clipIndex) {
+    const clip = (window.currentClips || [])[clipIndex];
+    if (!clip || !Array.isArray(clip.captions) || !clip.captions.length) return;
+    const groups = [];
+    let current = [];
+    for (const w of clip.captions) {
+        current.push(w);
+        if (current.length >= 5 || /[.!?]$/.test(String(w.word || ''))) {
+            groups.push(current);
+            current = [];
+        }
+    }
+    if (current.length) groups.push(current);
+    const srt = groups.map((g, idx) => {
+        const startMs = g[0].startMs != null ? g[0].startMs : Math.round((g[0].start || 0) * 1000);
+        const endMs = g[g.length - 1].endMs != null ? g[g.length - 1].endMs : Math.round((g[g.length - 1].end || 0) * 1000);
+        const line = g.map(item => item.word).join(' ');
+        return `${idx + 1}\n${formatSrtTimestamp(startMs)} --> ${formatSrtTimestamp(Math.max(startMs + 200, endMs))}\n${line}\n`;
+    }).join('\n');
+    const blob = new Blob([srt], { type: 'text/plain;charset=utf-8' });
+    const blobUrl = URL.createObjectURL(blob);
+    const safeTitle = (clip.title || `clip_${clipIndex + 1}`).replace(/[^a-zA-Z0-9_\-]/gi, '_').toLowerCase();
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = `${safeTitle}.srt`;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(blobUrl); }, 1000);
+}
+
+function sendClipToWorkspace(clipIndex) {
+    const clip = (window.currentClips || [])[clipIndex];
+    if (!clip) return;
+    const rawUrl = clip.clipUrl || clip.clip_url || '';
+    const fullUrl = rawUrl.startsWith('/') ? `${MODAL_BASE_URL}${rawUrl}` : rawUrl;
+    const transcript = (clip.captions || []).map(c => c.word).join(' ').trim();
+    const params = new URLSearchParams({
+        view: 'drafts',
+        captureTitle: clip.title || `Clip ${clipIndex + 1}`,
+        captureText: transcript || clip.viralReason || '',
+        captureUrl: fullUrl
+    });
+    window.location.href = `/workspace/?${params.toString()}`;
 }
 
 async function downloadAllClips() {

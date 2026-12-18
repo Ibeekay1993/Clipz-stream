@@ -53,25 +53,6 @@ app = modal.App("clipz-stream")
     image=image,
     secrets=[modal.Secret.from_name("clipz-secrets")],
     timeout=600,
-    gpu="T4",
-    volumes={"/root/storage": volume}
-)
-def run_background_job(job_id: str, url: str, num_clips: int, base_url: str):
-    import sys
-    sys.path.insert(0, "/root/backend")
-    import main as main_mod
-    main_mod.modal_volume = volume
-    
-    try:
-        main_mod.execute_url_job_bg(job_id, url, num_clips, base_url)
-    except Exception as e:
-        main_mod.logger.error(f"Background Modal job {job_id} failed: {e}")
-        main_mod.push_job_update(job_id, progress=0, current_step="Failed", status="failed", error=str(e))
-
-@app.function(
-    image=image,
-    secrets=[modal.Secret.from_name("clipz-secrets")],
-    timeout=600,
     cpu=8.0,
     volumes={"/root/storage": volume}
 )
@@ -82,5 +63,4 @@ def fastapi_app():
     sys.path.insert(0, "/root/backend")
     import main as main_mod
     main_mod.modal_volume = volume
-    main_mod.modal_background_job_fn = run_background_job
     return main_mod.app

@@ -392,7 +392,10 @@
                         <div style="font-size: 14px; font-weight: 500; margin-bottom: 2px;">Need vertical clips from this video</div>
                         <div style="font-size: 13px; color: var(--text-secondary);">Open this link in Clipz Studio for speaker tracking and captions</div>
                     </div>
-                    <button type="button" class="btn btn-primary" onclick="sendCurrentToStudio()">Clip in Studio &rarr;</button>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button type="button" class="btn btn-secondary" onclick="saveCurrentToInbox()">Save to inbox</button>
+                        <button type="button" class="btn btn-primary" onclick="sendCurrentToStudio()">Clip in Studio &rarr;</button>
+                    </div>
                 </div>
             </div>
         </section>

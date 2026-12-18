@@ -403,7 +403,10 @@
                             <input name="title" placeholder="A working title">
                         </label>
                         <label class="wide">
-                            Content
+                            <span style="display:flex;justify-content:space-between;align-items:center;">
+                                <span>Content</span>
+                                <span id="draft-char-counter" class="small" style="font-family:'Geist Mono',monospace;font-variant-numeric:tabular-nums;">0 / 2200</span>
+                            </span>
                             <textarea name="body" required placeholder="Write your post or caption..."></textarea>
                         </label>
                         <label>
@@ -682,6 +685,21 @@
             }
         });
 
+        const updateDraftCounter = () => {
+            const form = document.getElementById("draft-form");
+            const counter = document.getElementById("draft-char-counter");
+            if (!form || !counter) return;
+            const limits = { X: 280, TikTok: 2200, Instagram: 2200, LinkedIn: 3000, YouTube: 5000, Facebook: 5000, General: 5000 };
+            const plat = form.elements.platform?.value || "TikTok";
+            const limit = limits[plat] || 2200;
+            const len = (form.elements.body?.value || "").length;
+            counter.textContent = `${len} / ${limit}`;
+            counter.style.color = len > limit ? "var(--danger)" : "var(--muted)";
+        };
+        document.getElementById("draft-form")?.elements?.body?.addEventListener("input", updateDraftCounter);
+        document.getElementById("draft-form")?.elements?.platform?.addEventListener("change", updateDraftCounter);
+        updateDraftCounter();
+
         document.getElementById("draft-form")?.addEventListener("submit", async (e) => {
             e.preventDefault();
             const f = new FormData(e.currentTarget);
@@ -816,16 +834,27 @@
 
     if (sharedText || sharedTitle || sharedUrl) {
         setTimeout(() => {
-            activeView = "inbox";
+            const targetView = VALID_VIEWS.includes(initialViewParam) ? initialViewParam : "inbox";
+            activeView = targetView;
             render();
-            const form = document.getElementById("capture-form");
-            if (form) {
-                form.elements.source_url.value = sharedUrl;
-                form.elements.title.value = sharedTitle;
-                form.elements.body.value = sharedText;
-                form.elements.platform.value = sharedUrl ? platformFromUrl(sharedUrl) : "Web";
+            if (targetView === "drafts") {
+                const aiForm = document.getElementById("ai-form");
+                const draftForm = document.getElementById("draft-form");
+                if (aiForm && sharedText) aiForm.elements.source_text.value = sharedText;
+                if (draftForm) {
+                    if (sharedTitle) draftForm.elements.title.value = sharedTitle;
+                    if (sharedText) draftForm.elements.body.value = sharedText;
+                }
+            } else {
+                const form = document.getElementById("capture-form");
+                if (form) {
+                    form.elements.source_url.value = sharedUrl;
+                    form.elements.title.value = sharedTitle;
+                    form.elements.body.value = sharedText;
+                    form.elements.platform.value = sharedUrl ? platformFromUrl(sharedUrl) : "Web";
+                }
             }
-            history.replaceState({}, "", location.pathname);
-        }, 300);
+            history.replaceState({}, "", location.pathname + (targetView !== "overview" ? `?view=${targetView}` : ""));
+        }, 250);
     }
 })();

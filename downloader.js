@@ -282,6 +282,19 @@ function sendCurrentToStudio() {
     window.location.href = `/studio.html?url=${encodeURIComponent(targetUrl)}`;
 }
 
+function saveCurrentToInbox() {
+    if (!currentInspectedMedia) return;
+    const targetUrl = currentInspectedMedia.webpage_url || currentInspectedMedia.url;
+    if (!targetUrl) return;
+    const params = new URLSearchParams({
+        view: "inbox",
+        captureUrl: targetUrl,
+        captureTitle: currentInspectedMedia.title || "Saved video",
+        captureText: currentInspectedMedia.uploader ? `By ${currentInspectedMedia.uploader}` : ""
+    });
+    window.location.href = `/workspace/?${params.toString()}`;
+}
+
 function loadHistory() {
     try {
         const parsed = JSON.parse(localStorage.getItem(DL_HISTORY_KEY) || "[]");
