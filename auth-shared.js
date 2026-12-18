@@ -96,25 +96,41 @@
         `;
         document.head.appendChild(style);
 
+        let isSignUpMode = false;
         const modal = document.createElement("div");
         modal.id = "clipz-unified-auth-modal";
         modal.innerHTML = `
             <div class="cua-card" role="dialog" aria-modal="true" aria-labelledby="cua-title">
                 <button type="button" class="cua-close" id="cua-close-btn" aria-label="Close">&times;</button>
                 <p class="cua-eyebrow">Clipz account</p>
-                <h2 id="cua-title">Sign in or create an account</h2>
+                <h2 id="cua-title">Sign in to Clipz</h2>
                 <p class="cua-sub">One account works across Clipz Studio, Video Downloader, and Workspace. Or keep using Clipz as a guest.</p>
                 <form id="cua-form">
                     <label class="cua-field">Email<input type="email" id="cua-email" autocomplete="email" placeholder="you@example.com" required></label>
                     <label class="cua-field">Password<input type="password" id="cua-password" autocomplete="current-password" placeholder="At least 8 characters" minlength="8" required></label>
-                    <button type="submit" class="cua-btn cua-btn-primary" id="cua-submit">Continue with Email</button>
+                    <button type="submit" class="cua-btn cua-btn-primary" id="cua-submit">Sign in</button>
                 </form>
                 <button type="button" class="cua-btn cua-btn-google" id="cua-google">Continue with Google</button>
                 <p class="cua-msg" id="cua-msg" role="status"></p>
-                <div class="cua-guest-note">Just browsing? <button type="button" id="cua-guest-close">Continue as guest</button></div>
+                <div class="cua-guest-note">
+                    <button type="button" id="cua-toggle-mode">Create a new account</button>
+                    &nbsp;·&nbsp;
+                    <button type="button" id="cua-guest-close">Continue as guest</button>
+                </div>
             </div>
         `;
         document.body.appendChild(modal);
+
+        const updateModeUi = () => {
+            document.getElementById("cua-title").textContent = isSignUpMode ? "Create your Clipz account" : "Sign in to Clipz";
+            document.getElementById("cua-submit").textContent = isSignUpMode ? "Create account" : "Sign in";
+            document.getElementById("cua-toggle-mode").textContent = isSignUpMode ? "Already have an account? Sign in" : "Create a new account";
+            document.getElementById("cua-password").autocomplete = isSignUpMode ? "new-password" : "current-password";
+        };
+        document.getElementById("cua-toggle-mode").addEventListener("click", () => {
+            isSignUpMode = !isSignUpMode;
+            updateModeUi();
+        });
 
         modal.addEventListener("click", (e) => {
             if (e.target === modal) closeModal();
@@ -132,21 +148,15 @@
             const btn = document.getElementById("cua-submit");
             const msg = document.getElementById("cua-msg");
             msg.className = "cua-msg";
-            msg.textContent = "Checking your account...";
+            msg.textContent = isSignUpMode ? "Creating account..." : "Signing in...";
             btn.disabled = true;
             try {
-                let res = await fetch(`${MODAL_BASE_URL}/api/auth/login`, {
+                const endpoint = isSignUpMode ? "/api/auth/signup" : "/api/auth/login";
+                const res = await fetch(`${MODAL_BASE_URL}${endpoint}`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ email, password }),
                 });
-                if (!res.ok) {
-                    res = await fetch(`${MODAL_BASE_URL}/api/auth/signup`, {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ email, password }),
-                    });
-                }
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok) throw new Error(data.detail || data.message || "Authentication failed.");
                 if (data.access_token) {
@@ -158,7 +168,7 @@
                 }
             } catch (err) {
                 msg.className = "cua-msg err";
-                msg.textContent = err.message || "Could not sign in.";
+                msg.textContent = err.message || "Could not authenticate.";
             } finally {
                 btn.disabled = false;
             }

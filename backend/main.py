@@ -27,8 +27,111 @@ from supabase import create_client, Client
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("backend_core")
 
-app = FastAPI(title="Clipz-Stream Backend (Groq + Supabase Architecture)")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"], expose_headers=["Content-Disposition", "*"])
+app = FastAPI(title="Clipz-Stream Backend")
+
+_DEFAULT_ALLOWED_ORIGINS = [
+    "https://clipzstream.netlify.app",
+    "http://localhost:3000",
+    "http://localhost:4173",
+    "http://localhost:5173",
+    "http://localhost:8000",
+    "http://127.0.0.1:4173",
+    "http://127.0.0.1:8000",
+]
+_extra_origins = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+ALLOWED_ORIGINS = list(dict.fromkeys(_DEFAULT_ALLOWED_ORIGINS + _extra_origins))
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept"],
+    expose_headers=["Content-Disposition"],
+)
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
+
+
+# In-memory sliding-window rate limiter per (bucket, client_ip)
+_RATE_LIMIT_BUCKETS: Dict[str, List[float]] = {}
+_RATE_LIMIT_LOCK = threading.Lock()
+ALLOWED_UPLOAD_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov", ".m4v"}
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "500")) * 1024 * 1024
+
+
+def _client_ip(request: Optional[Request]) -> str:
+    if not request:
+        return "unknown"
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def enforce_rate_limit(request: Optional[Request], bucket: str, max_requests: int, window_seconds: int = 60) -> None:
+    ip = _client_ip(request)
+    key = f"{bucket}:{ip}"
+    now = time.time()
+    cutoff = now - window_seconds
+    with _RATE_LIMIT_LOCK:
+        hits = [ts for ts in _RATE_LIMIT_BUCKETS.get(key, []) if ts > cutoff]
+        if len(hits) >= max_requests:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many requests. Please wait a moment and try again.",
+                headers={"Retry-After": str(window_seconds)},
+            )
+        hits.append(now)
+        _RATE_LIMIT_BUCKETS[key] = hits
+
+
+def validate_allowed_storage_download_url(raw_url: str) -> str:
+    """Restrict /api/download external proxy strictly to the configured Supabase Storage host (SSRF defense)."""
+    import ipaddress
+    import socket
+
+    parsed = urlsplit((raw_url or "").strip())
+    if parsed.scheme != "https":
+        raise HTTPException(400, "Only HTTPS storage URLs are allowed for proxy downloads.")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    allowed_host = (urlsplit(SUPABASE_URL or "").hostname or "").strip().lower().rstrip(".")
+    if not allowed_host or host != allowed_host:
+        raise HTTPException(400, "External download proxy only permits configured Clipz storage URLs.")
+    try:
+        infos = socket.getaddrinfo(host, None)
+        for info in infos:
+            ip_obj = ipaddress.ip_address(info[4][0])
+            if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
+                raise HTTPException(400, "Storage host resolved to a non-public address.")
+    except HTTPException:
+        raise
+    except OSError as exc:
+        raise HTTPException(502, "Could not resolve storage host.") from exc
+    return raw_url.strip()
+
+
+def validate_render_source_target(raw_source: str) -> str:
+    """Validate render source is either a safe public media URL or a file strictly inside RAW_UPLOADS_DIR."""
+    cleaned = (raw_source or "").strip()
+    if not cleaned:
+        raise HTTPException(400, "Render source cannot be empty.")
+    if cleaned.startswith(("http://", "https://")):
+        return validate_public_media_url(cleaned)
+    abs_uploads = os.path.abspath(RAW_UPLOADS_DIR)
+    abs_target = os.path.abspath(cleaned)
+    if not abs_target.startswith(abs_uploads + os.sep) or not os.path.isfile(abs_target):
+        raise HTTPException(400, "Invalid render source path.")
+    return abs_target
 
 try:
     from backend.creator_api import router as creator_router
@@ -193,7 +296,8 @@ def read_auth_user(access_token: str) -> dict:
     return res.json()
 
 @app.post("/api/auth/signup")
-async def auth_signup(body: AuthRequest):
+async def auth_signup(body: AuthRequest, request: Request):
+    enforce_rate_limit(request, "auth_signup", max_requests=10, window_seconds=60)
     email = body.email.strip().lower()
     if not email or len(body.password) < 8:
         raise HTTPException(400, "Email and an 8+ character password are required.")
@@ -208,7 +312,8 @@ async def auth_signup(body: AuthRequest):
     return compact_auth_response(res.json())
 
 @app.post("/api/auth/login")
-async def auth_login(body: AuthRequest):
+async def auth_login(body: AuthRequest, request: Request):
+    enforce_rate_limit(request, "auth_login", max_requests=15, window_seconds=60)
     email = body.email.strip().lower()
     if not email or not body.password:
         raise HTTPException(400, "Email and password are required.")
@@ -2133,16 +2238,18 @@ def execute_job_bg(job_id: str, vpath: str, url_or_name: str, n: int, base: str,
 
 @app.post("/api/process")
 async def process_video_api(body: ProcessRequest, request: Request):
-    if not body.url.strip(): raise HTTPException(400, "URL cannot be empty")
-    if is_youtube_url(body.url): body.url = normalize_youtube_url(body.url)
+    enforce_rate_limit(request, "process", max_requests=12, window_seconds=60)
+    safe_url = validate_public_media_url(body.url)
     base = str(request.base_url).rstrip("/")
     user_id, access_token = verify_request_user(request, body.user_id)
     try:
-        vpath = await run_in_threadpool(download_video_ingest, body.url.strip(), RAW_UPLOADS_DIR)
-        return await run_pipeline(vpath, body.url.strip(), max(1, min(body.num_clips, 30)), base, burn_captions=body.burn_captions, user_id=user_id, access_token=access_token, clip_duration=body.clip_duration)
+        vpath = await run_in_threadpool(download_video_ingest, safe_url, RAW_UPLOADS_DIR)
+        return await run_pipeline(vpath, safe_url, max(1, min(body.num_clips, 30)), base, burn_captions=body.burn_captions, user_id=user_id, access_token=access_token, clip_duration=body.clip_duration)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Process failed: {e}")
-        raise HTTPException(500, str(e))
+        raise HTTPException(500, "Video processing failed. Please retry or upload the video file directly.")
 
 run_background_job_modal = None
 run_background_upload_job_modal = None
@@ -2150,7 +2257,9 @@ run_background_render_job_modal = None
 
 @app.post("/api/jobs/render")
 async def create_render_job_api(body: RenderRequest, background_tasks: BackgroundTasks, request: Request = None):
+    enforce_rate_limit(request, "jobs_render", max_requests=12, window_seconds=60)
     if not body.clips: raise HTTPException(400, "Clips cannot be empty")
+    safe_source = validate_render_source_target(body.url)
     base = str(request.base_url).rstrip("/") if request else "https://ibeekay1993--clipz-stream-fastapi-app.modal.run"
     user_id, access_token = verify_request_user(request, body.user_id)
     job_id = uuid.uuid4().hex[:12]
@@ -2164,15 +2273,15 @@ async def create_render_job_api(body: RenderRequest, background_tasks: Backgroun
         access_token=access_token
     )
 
-    background_tasks.add_task(execute_render_job_bg, job_id, body.url, body.clips, base, user_id, access_token, body.burn_captions, body.caption_style or "neon")
+    background_tasks.add_task(execute_render_job_bg, job_id, safe_source, body.clips, base, user_id, access_token, body.burn_captions, body.caption_style or "neon")
     logger.info(f"Queued render background task for job {job_id}")
 
     return {"job_id": job_id, "status": "processing"}
 
 @app.post("/api/jobs/create")
 async def create_job_api(body: ProcessRequest, background_tasks: BackgroundTasks, request: Request = None):
-    if not body.url.strip(): raise HTTPException(400, "URL cannot be empty")
-    if is_youtube_url(body.url): body.url = normalize_youtube_url(body.url)
+    enforce_rate_limit(request, "jobs_create", max_requests=12, window_seconds=60)
+    safe_url = validate_public_media_url(body.url)
     base = str(request.base_url).rstrip("/") if request else "https://ibeekay1993--clipz-stream-fastapi-app.modal.run"
     user_id, access_token = verify_request_user(request, body.user_id)
     job_id = uuid.uuid4().hex[:12]
@@ -2188,7 +2297,7 @@ async def create_job_api(body: ProcessRequest, background_tasks: BackgroundTasks
 
     num_c = max(1, min(body.num_clips, 30))
 
-    background_tasks.add_task(execute_url_job_bg, job_id, body.url.strip(), num_c, base, user_id, access_token, body.burn_captions, body.clip_duration, body.caption_style or "neon")
+    background_tasks.add_task(execute_url_job_bg, job_id, safe_url, num_c, base, user_id, access_token, body.burn_captions, body.clip_duration, body.caption_style or "neon")
     logger.info(f"Queued URL background task for job {job_id}")
 
     return {"job_id": job_id, "status": "processing"}
@@ -2219,22 +2328,26 @@ async def get_job_status(job_id: str, request: Request):
 
 @app.post("/api/upload")
 async def upload_video_api(request: Request, background_tasks: BackgroundTasks, file: UploadFile = File(...), num_clips: int = Form(3), clip_duration: str = Form("auto"), user_id: Optional[str] = Form(None), burn_captions: bool = Form(True), caption_style: str = Form("neon")):
+    enforce_rate_limit(request, "upload", max_requests=10, window_seconds=60)
     base = str(request.base_url).rstrip("/")
     verified_user_id, access_token = verify_request_user(request, user_id)
-    ext = os.path.splitext(file.filename)[1] or ".mp4"
+    ext = (os.path.splitext(file.filename or "")[1] or ".mp4").lower()
+    if ext not in ALLOWED_UPLOAD_EXTENSIONS:
+        raise HTTPException(status_code=415, detail="Unsupported file format. Please upload an MP4, MKV, WEBM, or MOV video.")
     job_id = uuid.uuid4().hex[:12]
     vpath = os.path.join(RAW_UPLOADS_DIR, f"uploaded_{job_id}{ext}")
     try:
-        # Stream the multipart upload to disk in bounded chunks instead of
-        # materializing the complete video in application memory.
+        # Stream the multipart upload to disk in bounded chunks with strict size enforcement.
         uploaded_bytes = 0
         with open(vpath, "wb") as buffer:
             while True:
                 chunk = await file.read(8 * 1024 * 1024)
                 if not chunk:
                     break
-                buffer.write(chunk)
                 uploaded_bytes += len(chunk)
+                if uploaded_bytes > MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail=f"File exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload limit.")
+                buffer.write(chunk)
             buffer.flush()
             os.fsync(buffer.fileno())
 
@@ -2310,28 +2423,30 @@ async def download_clip_endpoint(url: str, name: Optional[str] = "clip"):
         dl_name += ".mp4"
     safe_dl_name = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', dl_name)
 
-    # 1. Check if the URL points to a local clip on this server
+    # 1. Check if the URL points to a local clip on this server (strict basename check)
     clean_url = url.split("?")[0]
     filename = os.path.basename(clean_url)
-    local_path = os.path.join(CLIPS_DIR, filename)
-    if os.path.exists(local_path):
-        return FileResponse(
-            local_path,
-            media_type="application/octet-stream",
-            headers={
-                "Content-Disposition": f'attachment; filename="{safe_dl_name}"',
-                "Access-Control-Expose-Headers": "Content-Disposition"
-            }
-        )
+    if filename and ".." not in filename:
+        local_path = os.path.join(CLIPS_DIR, filename)
+        if os.path.isfile(local_path):
+            return FileResponse(
+                local_path,
+                media_type="application/octet-stream",
+                headers={
+                    "Content-Disposition": f'attachment; filename="{safe_dl_name}"',
+                    "Access-Control-Expose-Headers": "Content-Disposition"
+                }
+            )
 
-    # 2. If it is an external URL (e.g. Supabase Storage), stream with attachment header
+    # 2. External proxy: strictly allowlist configured Supabase Storage HTTPS host & disable redirects (SSRF defense)
+    safe_external_url = await run_in_threadpool(validate_allowed_storage_download_url, url)
     session = None
     try:
         import aiohttp
         session = aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=None, connect=20, sock_read=120)
         )
-        upstream = await session.get(url)
+        upstream = await session.get(safe_external_url, allow_redirects=False)
     except Exception as e:
         if session:
             await session.close()
@@ -2590,8 +2705,9 @@ def _fetch_media_sync(url: str, quality: str) -> dict:
 
 
 @app.post("/api/downloader/inspect")
-async def downloader_inspect_api(body: DownloaderInspectRequest):
+async def downloader_inspect_api(body: DownloaderInspectRequest, request: Request):
     """Inspect a public video link (TikTok, YouTube, Instagram, Facebook, X, Pinterest, Twitch, Kick) and return metadata + formats."""
+    enforce_rate_limit(request, "downloader_inspect", max_requests=20, window_seconds=60)
     url = validate_public_media_url(body.url)
     try:
         return await run_in_threadpool(_inspect_media_sync, url)
@@ -2610,6 +2726,7 @@ async def downloader_inspect_api(body: DownloaderInspectRequest):
 @app.post("/api/downloader/fetch")
 async def downloader_fetch_api(body: DownloaderFetchRequest, request: Request):
     """Download a public video/audio in the requested quality and return a direct attachment URL."""
+    enforce_rate_limit(request, "downloader_fetch", max_requests=15, window_seconds=60)
     url = validate_public_media_url(body.url)
     quality = body.quality if body.quality in ("best_mp4", "720p_mp4", "480p_mp4", "audio_mp3") else "best_mp4"
     base = str(request.base_url).rstrip("/")

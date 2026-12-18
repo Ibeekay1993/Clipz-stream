@@ -2,14 +2,19 @@ import unittest
 from fastapi import HTTPException
 
 from backend.main import (
+    ALLOWED_ORIGINS,
+    ALLOWED_UPLOAD_EXTENSIONS,
     Chunk,
     detect_media_platform,
+    enforce_rate_limit,
     extract_youtube_id,
     fill_requested_chunks,
     is_youtube_url,
     normalize_youtube_url,
     semantic_chunks,
+    validate_allowed_storage_download_url,
     validate_public_media_url,
+    validate_render_source_target,
 )
 
 
@@ -96,6 +101,54 @@ class DownloaderSafetyTests(unittest.TestCase):
         self.assertEqual(detect_media_platform("https://x.com/user/status/123"), "X (Twitter)")
         self.assertEqual(detect_media_platform("https://www.pinterest.com/pin/123/"), "Pinterest")
         self.assertEqual(detect_media_platform("https://www.twitch.tv/videos/123"), "Twitch")
+
+
+class EnterpriseSecurityTests(unittest.TestCase):
+    def test_cors_does_not_allow_wildcard_with_credentials(self):
+        self.assertNotIn("*", ALLOWED_ORIGINS)
+        self.assertIn("https://clipzstream.netlify.app", ALLOWED_ORIGINS)
+
+    def test_storage_download_proxy_blocks_arbitrary_hosts_and_http(self):
+        for bad_url in [
+            "https://evil.example.com/payload.mp4",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://localhost:8000/clips/test.mp4",
+        ]:
+            with self.subTest(bad_url=bad_url):
+                with self.assertRaises(HTTPException):
+                    validate_allowed_storage_download_url(bad_url)
+
+    def test_render_source_blocks_path_traversal_and_private_urls(self):
+        for bad_source in [
+            "/etc/passwd",
+            "../../backend/.env",
+            "http://127.0.0.1:8000/internal",
+            "",
+        ]:
+            with self.subTest(bad_source=bad_source):
+                with self.assertRaises(HTTPException):
+                    validate_render_source_target(bad_source)
+
+    def test_upload_extension_allowlist_excludes_executables_and_scripts(self):
+        self.assertIn(".mp4", ALLOWED_UPLOAD_EXTENSIONS)
+        self.assertNotIn(".html", ALLOWED_UPLOAD_EXTENSIONS)
+        self.assertNotIn(".exe", ALLOWED_UPLOAD_EXTENSIONS)
+        self.assertNotIn(".py", ALLOWED_UPLOAD_EXTENSIONS)
+
+    def test_rate_limiter_blocks_after_threshold(self):
+        class FakeClient:
+            host = "203.0.113.55"
+
+        class FakeRequest:
+            headers = {}
+            client = FakeClient()
+
+        req = FakeRequest()
+        enforce_rate_limit(req, "unit_test_bucket", max_requests=2, window_seconds=60)
+        enforce_rate_limit(req, "unit_test_bucket", max_requests=2, window_seconds=60)
+        with self.assertRaises(HTTPException) as ctx:
+            enforce_rate_limit(req, "unit_test_bucket", max_requests=2, window_seconds=60)
+        self.assertEqual(ctx.exception.status_code, 429)
 
 
 if __name__ == "__main__":
