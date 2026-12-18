@@ -106,18 +106,22 @@ body {
 }
 
 /* Main inside unified shell */
+body[data-clipz-page="home"] .clipz-content {
+    padding: 16px 28px 28px;
+}
+
 .page {
     width: 100%;
-    padding: 12px 0 32px;
+    padding: 0 0 16px;
 }
 
 /* Split Hero */
 .hero-split {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
-    gap: 48px;
+    gap: 28px;
     align-items: center;
-    padding-bottom: 64px;
+    padding-bottom: 24px;
     border-bottom: 1px solid var(--hairline);
 }
 
@@ -125,7 +129,7 @@ body {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    margin: 0 0 16px;
+    margin: 0 0 8px;
     font-size: 13px;
     color: var(--text-secondary);
 }
@@ -138,18 +142,18 @@ body {
 }
 
 .hero-copy h1 {
-    margin: 0 0 16px;
-    font-size: clamp(36px, 4.4vw, 52px);
+    margin: 0 0 10px;
+    font-size: clamp(28px, 3.2vw, 40px);
     font-weight: 500;
-    line-height: 1.06;
+    line-height: 1.08;
     letter-spacing: -0.03em;
     color: var(--text);
 }
 
 .hero-sub {
-    margin: 0 0 28px;
-    font-size: 16px;
-    line-height: 1.55;
+    margin: 0 0 16px;
+    font-size: 14.5px;
+    line-height: 1.5;
     color: var(--text-secondary);
     max-width: 460px;
 }
@@ -157,14 +161,14 @@ body {
 .hero-actions {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
     flex-wrap: wrap;
 }
 
 .btn-primary,
 .btn-secondary {
-    height: 44px;
-    padding: 0 20px;
+    height: 40px;
+    padding: 0 16px;
     border-radius: 8px;
     font-size: 14px;
     font-weight: 500;
@@ -207,10 +211,10 @@ body {
 .hero-stage {
     background: var(--surface);
     border: 1px solid var(--hairline);
-    border-radius: 16px;
-    padding: 16px;
+    border-radius: 14px;
+    padding: 12px;
     display: grid;
-    gap: 16px;
+    gap: 10px;
 }
 
 .stage-bar {
@@ -218,7 +222,7 @@ body {
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding-bottom: 12px;
+    padding-bottom: 8px;
     border-bottom: 1px solid var(--hairline);
     font-size: 12px;
     color: var(--text-muted);
@@ -251,8 +255,8 @@ body {
 
 .stage-body {
     display: grid;
-    grid-template-columns: 164px minmax(0, 1fr);
-    gap: 16px;
+    grid-template-columns: 148px minmax(0, 1fr);
+    gap: 12px;
     align-items: stretch;
 }
 
@@ -260,21 +264,21 @@ body {
     background: var(--bg-deep);
     border: 1px solid var(--hairline);
     border-radius: 10px;
-    padding: 8px;
+    padding: 6px;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
 }
 
 .monitor-aspect {
     flex: 1;
-    min-height: 208px;
+    min-height: 144px;
     border-radius: 6px;
     background:
         radial-gradient(circle at 52% 36%, rgba(245, 158, 11, 0.24) 0%, rgba(16, 185, 129, 0.14) 44%, rgba(11, 14, 18, 0.96) 80%),
         linear-gradient(180deg, #1b2430 0%, #10151c 70%, #0b0e12 100%);
     border: 1px solid var(--hairline-strong);
-    padding: 10px;
+    padding: 8px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
@@ -287,9 +291,9 @@ body {
     left: 50%;
     top: 44%;
     transform: translate(-50%, -50%);
-    width: 68px;
-    height: 82px;
-    border-radius: 34px 34px 16px 16px;
+    width: 56px;
+    height: 68px;
+    border-radius: 28px 28px 14px 14px;
     background: radial-gradient(circle at 50% 28%, rgba(251, 191, 36, 0.34), rgba(16, 185, 129, 0.16) 65%, transparent 100%);
     border: 1px solid rgba(251, 191, 36, 0.25);
     pointer-events: none;
@@ -299,14 +303,14 @@ body {
     border: 1px solid var(--accent-border);
     background: rgba(11, 14, 18, 0.65);
     border-radius: 4px;
-    padding: 3px 7px;
+    padding: 2px 6px;
     align-self: flex-start;
     position: relative;
     z-index: 1;
 }
 
 .crop-tag {
-    font-size: 11px;
+    font-size: 10.5px;
     color: var(--accent);
     font-family: "Geist Mono", ui-monospace, monospace;
 }
@@ -315,9 +319,9 @@ body {
     background: rgba(15, 15, 16, 0.88);
     border: 1px solid var(--hairline);
     border-radius: 6px;
-    padding: 8px;
-    font-size: 12px;
-    line-height: 1.35;
+    padding: 6px;
+    font-size: 11px;
+    line-height: 1.3;
     text-align: center;
 }
 
@@ -342,7 +346,7 @@ body {
 .stage-cuts {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
 }
 
 .cuts-head {
@@ -350,16 +354,16 @@ body {
     justify-content: space-between;
     font-size: 12px;
     color: var(--text-muted);
-    padding: 0 4px 4px;
+    padding: 0 4px 2px;
 }
 
 .cut-row {
     display: grid;
-    grid-template-columns: 24px minmax(0, 1fr) auto;
+    grid-template-columns: 22px minmax(0, 1fr) auto;
     align-items: center;
-    gap: 12px;
-    padding: 12px;
-    border-radius: 10px;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 8px;
     background: var(--bg);
     border: 1px solid var(--hairline);
 }
@@ -407,10 +411,10 @@ body {
 
 /* Timeline Strip (Signature Detail) */
 .timeline-strip {
-    padding-top: 12px;
+    padding-top: 8px;
     border-top: 1px solid var(--hairline);
     display: grid;
-    gap: 8px;
+    gap: 6px;
 }
 
 .timeline-ruler {
@@ -424,7 +428,7 @@ body {
 
 .timeline-track {
     position: relative;
-    height: 28px;
+    height: 22px;
     border-radius: 6px;
     background: var(--bg-deep);
     border: 1px solid var(--hairline);
@@ -470,7 +474,7 @@ body {
 
 /* Tools Section */
 .tools-section {
-    padding-top: 48px;
+    padding-top: 20px;
 }
 
 .section-header {
@@ -478,13 +482,13 @@ body {
     align-items: baseline;
     justify-content: space-between;
     gap: 16px;
-    margin-bottom: 20px;
+    margin-bottom: 12px;
     flex-wrap: wrap;
 }
 
 .section-header h2 {
     margin: 0;
-    font-size: 20px;
+    font-size: 18px;
     font-weight: 500;
     letter-spacing: -0.01em;
 }
@@ -497,19 +501,19 @@ body {
 .tools-grid {
     display: grid;
     grid-template-columns: 1.3fr 1fr 1fr;
-    gap: 16px;
+    gap: 14px;
 }
 
 .tool-card {
     background: var(--surface);
     border: 1px solid var(--hairline);
-    border-radius: 14px;
-    padding: 24px;
+    border-radius: 12px;
+    padding: 16px 18px;
     text-decoration: none;
     color: inherit;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 8px;
     transition: background-color 150ms var(--ease), border-color 150ms var(--ease);
 }
 
@@ -539,15 +543,15 @@ body {
 
 .tool-card h3 {
     margin: 0;
-    font-size: 17px;
+    font-size: 16px;
     font-weight: 500;
     color: var(--text);
 }
 
 .tool-card p {
     margin: 0;
-    font-size: 14px;
-    line-height: 1.55;
+    font-size: 13.5px;
+    line-height: 1.48;
     color: var(--text-secondary);
     flex: 1;
 }
@@ -559,7 +563,7 @@ body {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding-top: 4px;
+    padding-top: 2px;
 }
 
 /* Footer */
