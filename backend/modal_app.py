@@ -36,7 +36,8 @@ image = (
     )
     .add_local_dir(
         os.path.dirname(os.path.abspath(__file__)),
-        remote_path="/root/backend"
+        remote_path="/root/backend",
+        ignore=["venv", "__pycache__", "clips", "raw_uploads", "*.mp4", ".env", "tests"]
     )
 )
 
