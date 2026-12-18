@@ -105,13 +105,10 @@ body {
     background: var(--raised);
 }
 
-/* Main */
+/* Main inside unified shell */
 .page {
-    flex: 1;
     width: 100%;
-    max-width: 1200px;
-    margin: 0 auto;
-    padding: 64px 24px 80px;
+    padding: 12px 0 32px;
 }
 
 /* Split Hero */

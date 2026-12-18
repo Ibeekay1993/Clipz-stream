@@ -9,27 +9,13 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/clipz-shell.css">
     <link rel="stylesheet" href="style.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
-<body>
-    <!-- Unified Site Header (identical across Home, Studio, Downloader) -->
-    <header class="site-header">
-        <div class="header-inner">
-            <a class="brand" href="/" aria-label="Clipz home">
-                <img src="/clipz-logo.png" alt="Clipz logo" class="brand-logo" width="32" height="32">
-                <span>Clipz</span>
-            </a>
-            <nav class="site-nav" aria-label="Primary navigation">
-                <a href="/studio.html" class="active">Clip a video</a>
-                <a href="/downloader.html">Download video</a>
-                <a href="/workspace/">Workspace</a>
-            </nav>
-            <div data-clipz-auth-slot></div>
-        </div>
-    </header>
-
-    <main class="hero-section" id="clipper">
+<body data-clipz-page="studio" data-clipz-title="Clip a video">
+    <div id="clipz-page-root">
+    <main class="hero-section" id="clipper" style="padding-top: 8px;">
         <!-- Step 1: Import -->
         <div class="wizard-panel active" id="wizard-step-1">
             <div class="hero-header">
@@ -388,12 +374,9 @@
         </button>
     </nav>
 
-    <footer class="footer">
-        <div class="footer-container">
-            <p>&copy; 2026 Clipz Studio. All rights reserved.</p>
-        </div>
-    </footer>
+    </div>
 
+    <script src="/clipz-shell.js"></script>
     <script src="/auth-shared.js"></script>
     <script src="app.js"></script>
 </body>

@@ -11,100 +11,16 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="/clipz-shell.css">
     <style>
-        :root {
-            color-scheme: dark;
-            --bg-deep: #0b0e12;
-            --bg: #10141a;
-            --surface: #161c24;
-            --raised: #1e2631;
-            --hairline: rgba(235, 242, 250, 0.08);
-            --hairline-strong: rgba(235, 242, 250, 0.15);
-            --text: #f0f4f8;
-            --text-secondary: #9fb0c3;
-            --text-muted: #76889c;
-            --accent: #82e619;
-            --accent-bright: #9bf23b;
-            --accent-ink: #091403;
-            --accent-soft: rgba(130, 230, 25, 0.14);
-            --danger: #e5484d;
-            --ease: cubic-bezier(0.22, 1, 0.36, 1);
-        }
-        * { box-sizing: border-box; }
-        body {
-            margin: 0;
-            min-height: 100vh;
-            background: var(--bg);
-            color: var(--text);
-            font: 400 15px/1.55 "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-            -webkit-font-smoothing: antialiased;
-        }
         button, input { font: inherit; }
         button { cursor: pointer; }
 
-        /* Header */
-        .site-header {
-            position: sticky;
-            top: 0;
-            z-index: 40;
-            height: 60px;
-            background: rgba(16, 20, 26, 0.9);
-            backdrop-filter: blur(12px);
-            border-bottom: 1px solid var(--hairline);
-        }
-        .header-inner {
-            max-width: 1200px;
-            height: 100%;
-            margin: 0 auto;
-            padding: 0 24px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 24px;
-        }
-        .brand {
-            display: inline-flex;
-            align-items: center;
-            gap: 10px;
-            text-decoration: none;
-            color: var(--text);
-            font-size: 16px;
-            font-weight: 600;
-            line-height: 1;
-        }
-        .brand-logo {
-            width: 32px;
-            height: 32px;
-            border-radius: 50%;
-            object-fit: cover;
-            display: block;
-            flex-shrink: 0;
-        }
-        .site-nav {
-            display: flex;
-            align-items: center;
-            gap: 4px;
-        }
-        .site-nav a {
-            color: var(--text-secondary);
-            text-decoration: none;
-            font-size: 14px;
-            height: 36px;
-            padding: 0 12px;
-            border-radius: 8px;
-            display: inline-flex;
-            align-items: center;
-            transition: color 150ms var(--ease), background-color 150ms var(--ease);
-        }
-        .site-nav a:hover { color: var(--text); background: var(--raised); }
-        .site-nav a.active { color: var(--text); background: var(--raised); box-shadow: inset 0 -2px 0 var(--accent); }
-
         /* Shell */
         .dl-shell {
-            max-width: 800px;
+            max-width: 820px;
             width: 100%;
-            margin: 0 auto;
-            padding: 48px 24px 80px;
+            padding: 8px 0 32px;
         }
         .dl-hero {
             margin-bottom: 28px;
@@ -413,23 +329,8 @@
         }
     </style>
 </head>
-<body>
-    <header class="site-header">
-        <div class="header-inner">
-            <a class="brand" href="/" aria-label="Clipz home">
-                <img src="/clipz-logo.png" alt="Clipz logo" class="brand-logo" width="32" height="32">
-                <span>Clipz</span>
-            </a>
-            <nav class="site-nav" aria-label="Primary navigation">
-                <a href="/studio.html">Clip a video</a>
-                <a href="/downloader.html" class="active">Download video</a>
-                <a href="/workspace/">Workspace</a>
-            </nav>
-            <div data-clipz-auth-slot></div>
-        </div>
-    </header>
-
-    <main class="dl-shell">
+<body data-clipz-page="downloader" data-clipz-title="Download video">
+    <main id="clipz-page-root" class="dl-shell">
         <section class="dl-hero">
             <p class="dl-kicker"><span class="tally-dot" aria-hidden="true"></span>Media saver</p>
             <h1 class="dl-title">Download a video</h1>
@@ -523,6 +424,7 @@
         </section>
     </main>
 
+    <script src="/clipz-shell.js"></script>
     <script src="/auth-shared.js"></script>
     <script src="downloader.js"></script>
 </body>

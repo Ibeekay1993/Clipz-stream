@@ -164,11 +164,21 @@ input:focus, textarea:focus, select:focus {
     font-size: 12px;
 }
 
-/* Shell & Sidebar */
-.app-shell {
-    min-height: 100vh;
-    display: grid;
-    grid-template-columns: 248px 1fr;
+.ws-root {
+    width: 100%;
+    padding-top: 4px;
+}
+
+.ws-page-head {
+    margin-bottom: 24px;
+}
+
+.ws-page-head h1 {
+    margin: 0 0 6px;
+    font-size: 28px;
+    font-weight: 500;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
 }
 
 .sidebar {

@@ -11,7 +11,9 @@
     let guestMode = true;
     let captures = [];
     let drafts = [];
-    let activeView = "overview";
+    const VALID_VIEWS = ["overview", "inbox", "drafts", "planner", "media"];
+    const initialViewParam = new URLSearchParams(location.search).get("view");
+    let activeView = VALID_VIEWS.includes(initialViewParam) ? initialViewParam : "overview";
     let editingDraftId = null;
     let inboxQuery = "";
     let inboxPlatformFilter = "All";
@@ -211,18 +213,18 @@
 
     function render() {
         const titles = {
-            overview: "Overview",
-            inbox: "Content Inbox",
-            drafts: "Draft Studio",
-            planner: "Publishing Planner",
-            media: "Media Studio",
+            overview: "Workspace home",
+            inbox: "Content inbox",
+            drafts: "Draft studio",
+            planner: "Publishing planner",
+            media: "Media studio",
         };
         const titleEl = document.getElementById("page-title");
-        if (titleEl) titleEl.textContent = titles[activeView] || "Overview";
+        if (titleEl) titleEl.textContent = titles[activeView] || "Workspace home";
 
-        document.querySelectorAll(".nav[data-view]").forEach((b) => {
-            b.classList.toggle("active", b.dataset.view === activeView);
-        });
+        if (window.ClipzShell) {
+            window.ClipzShell.setActiveNav("ws-" + activeView, titles[activeView] || "Workspace");
+        }
 
         if (activeView === "overview") {
             const readyCount = drafts.filter((d) => d.status === "ready").length;
@@ -780,10 +782,13 @@
         }
     });
 
-    document.getElementById("navigation")?.addEventListener("click", (e) => {
-        const b = e.target.closest("[data-view]");
-        if (b) {
-            activeView = b.dataset.view;
+    window.addEventListener("clipz:workspace-view", (e) => {
+        const next = e.detail?.view;
+        if (VALID_VIEWS.includes(next)) {
+            activeView = next;
+            const url = new URL(location.href);
+            url.searchParams.set("view", next);
+            history.replaceState({}, "", url.pathname + url.search);
             render();
         }
     });

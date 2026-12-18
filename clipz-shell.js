@@ -1,0 +1,157 @@
+// Clipz Unified App Shell — Renders one consistent sidebar + topbar on every page
+(() => {
+    const ICONS = {
+        overview: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>',
+        studio: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>',
+        downloader: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+        inbox: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>',
+        drafts: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>',
+        planner: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>',
+        media: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 4v16"/></svg>',
+        menu: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>',
+    };
+
+    const CREATE_NAV = [
+        { id: "home", label: "Home", href: "/", icon: ICONS.overview },
+        { id: "studio", label: "Clip a video", href: "/studio.html", icon: ICONS.studio },
+        { id: "downloader", label: "Download video", href: "/downloader.html", icon: ICONS.downloader },
+    ];
+
+    const WORKSPACE_NAV = [
+        { id: "ws-overview", view: "overview", label: "Workspace home", href: "/workspace/?view=overview", icon: ICONS.overview },
+        { id: "ws-inbox", view: "inbox", label: "Content inbox", href: "/workspace/?view=inbox", icon: ICONS.inbox },
+        { id: "ws-drafts", view: "drafts", label: "Draft studio", href: "/workspace/?view=drafts", icon: ICONS.drafts },
+        { id: "ws-planner", view: "planner", label: "Publishing planner", href: "/workspace/?view=planner", icon: ICONS.planner },
+        { id: "ws-media", view: "media", label: "Media studio", href: "/workspace/?view=media", icon: ICONS.media },
+    ];
+
+    function setActiveNav(activeKey, pageTitle) {
+        document.querySelectorAll(".clipz-nav-item").forEach((el) => {
+            el.classList.toggle("active", el.dataset.navId === activeKey);
+        });
+        const crumb = document.getElementById("clipz-topbar-current");
+        if (crumb && pageTitle) crumb.textContent = pageTitle;
+    }
+
+    function updateFooterStatus(session) {
+        const el = document.getElementById("clipz-sidebar-status");
+        if (!el) return;
+        el.textContent = session?.email ? session.email : "Guest · 24h local";
+    }
+
+    function mountShell() {
+        const root = document.getElementById("clipz-page-root");
+        if (!root) return;
+
+        const activePage = document.body.dataset.clipzPage || "home";
+        const pageTitle = document.body.dataset.clipzTitle || "Home";
+        const isWorkspace = activePage.startsWith("ws-");
+
+        document.body.classList.add("clipz-shell-body");
+
+        const sidebar = document.createElement("aside");
+        sidebar.className = "clipz-sidebar";
+        sidebar.setAttribute("aria-label", "Clipz navigation");
+        sidebar.innerHTML = `
+            <a class="clipz-sidebar-brand" href="/" aria-label="Clipz home">
+                <img src="/clipz-logo.png" alt="Clipz logo" width="30" height="30">
+                <span>Clipz</span>
+            </a>
+
+            <p class="clipz-nav-group-label">Create</p>
+            <nav class="clipz-nav-list">
+                ${CREATE_NAV.map(
+                    (item) => `
+                        <a class="clipz-nav-item ${activePage === item.id ? "active" : ""}" data-nav-id="${item.id}" href="${item.href}">
+                            ${item.icon}
+                            <span>${item.label}</span>
+                        </a>
+                    `
+                ).join("")}
+            </nav>
+
+            <p class="clipz-nav-group-label">Workspace</p>
+            <nav class="clipz-nav-list">
+                ${WORKSPACE_NAV.map((item) =>
+                    isWorkspace
+                        ? `<button type="button" class="clipz-nav-item ${activePage === item.id ? "active" : ""}" data-nav-id="${item.id}" data-ws-view="${item.view}">
+                               ${item.icon}
+                               <span>${item.label}</span>
+                           </button>`
+                        : `<a class="clipz-nav-item ${activePage === item.id ? "active" : ""}" data-nav-id="${item.id}" href="${item.href}">
+                               ${item.icon}
+                               <span>${item.label}</span>
+                           </a>`
+                ).join("")}
+            </nav>
+
+            <div class="clipz-sidebar-footer">
+                <span class="clipz-sidebar-status" id="clipz-sidebar-status">Guest · 24h local</span>
+            </div>
+        `;
+
+        const backdrop = document.createElement("div");
+        backdrop.className = "clipz-mobile-backdrop";
+        backdrop.addEventListener("click", () => document.body.classList.remove("clipz-drawer-open"));
+
+        const mainCol = document.createElement("div");
+        mainCol.className = "clipz-main-column";
+
+        const topbar = document.createElement("header");
+        topbar.className = "clipz-topbar";
+        topbar.innerHTML = `
+            <div class="clipz-topbar-left">
+                <button type="button" class="clipz-menu-toggle" id="clipz-menu-toggle" aria-label="Open menu">
+                    ${ICONS.menu}
+                </button>
+                <div class="clipz-breadcrumb">
+                    <span>Clipz</span>
+                    <span class="clipz-breadcrumb-sep">/</span>
+                    <span class="clipz-breadcrumb-current" id="clipz-topbar-current">${pageTitle}</span>
+                </div>
+            </div>
+            <div data-clipz-auth-slot></div>
+        `;
+
+        const content = document.createElement("div");
+        content.className = "clipz-content";
+        content.appendChild(root);
+
+        mainCol.appendChild(topbar);
+        mainCol.appendChild(content);
+
+        document.body.prepend(backdrop);
+        document.body.prepend(sidebar);
+        document.body.appendChild(mainCol);
+
+        document.getElementById("clipz-menu-toggle")?.addEventListener("click", () => {
+            document.body.classList.toggle("clipz-drawer-open");
+        });
+
+        sidebar.addEventListener("click", (e) => {
+            const btn = e.target.closest("[data-ws-view]");
+            if (btn) {
+                const view = btn.dataset.wsView;
+                window.dispatchEvent(new CustomEvent("clipz:workspace-view", { detail: { view } }));
+                document.body.classList.remove("clipz-drawer-open");
+            } else if (e.target.closest("a.clipz-nav-item")) {
+                document.body.classList.remove("clipz-drawer-open");
+            }
+        });
+
+        if (window.ClipzAuth) {
+            window.ClipzAuth.onChange(updateFooterStatus);
+            updateFooterStatus(window.ClipzAuth.getSession());
+        }
+    }
+
+    window.ClipzShell = {
+        setActiveNav,
+    };
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", mountShell);
+    } else {
+        mountShell();
+    }
+})();
