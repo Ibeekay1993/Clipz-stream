@@ -31,6 +31,8 @@ app = FastAPI(title="Clipz-Stream Backend")
 
 _DEFAULT_ALLOWED_ORIGINS = [
     "https://clipzstream.netlify.app",
+    "https://clipz.claimspilot.online",
+    "https://studio.claimspilot.online",
     "http://localhost:3000",
     "http://localhost:4173",
     "http://localhost:5173",
@@ -2896,17 +2898,19 @@ def _fetch_media_sync(url: str, quality: str) -> dict:
         }
         target_ext = ".mp3"
     else:
+        # Prefer universally playable H.264 (avc1) + AAC (mp4a) so Windows Media Player, iPhone, Android, and editors all play video + audio cleanly
         if quality == "720p_mp4":
-            fmt = "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best"
+            fmt = "bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720][ext=mp4]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720]/best"
         elif quality == "480p_mp4":
-            fmt = "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best[height<=480]/best"
+            fmt = "bestvideo[height<=480][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=480][ext=mp4]/bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480]/best"
         else:
-            fmt = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best"
+            fmt = "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/bestvideo+bestaudio/best"
         out_file = os.path.join(DOWNLOADS_DIR, f"{file_token}.mp4")
         ydl_opts = {
             **_yt_dlp_base_opts(is_youtube=is_yt),
             "format": fmt,
             "merge_output_format": "mp4",
+            "concurrent_fragment_downloads": 8,
             "outtmpl": out_file,
         }
         target_ext = ".mp4"
