@@ -430,15 +430,15 @@ def _yt_dlp_base_opts(is_youtube: bool = False) -> dict:
         yt_args: Dict[str, Any] = {}
         if cookiefile:
             opts["cookiefile"] = cookiefile
-            # Cookie-compatible YouTube clients (android_vr/ios ignore cookies)
-            yt_args["player_client"] = ["web", "mweb", "tv"]
         else:
             yt_args["player_client"] = ["tv_embedded", "android_vr", "ios", "mweb", "web"]
         po_token = (os.getenv("YTDLP_PO_TOKEN") or "").strip()
         if po_token and po_token.lower() != "dummy":
             yt_args["po_token"] = [po_token]
-        opts["extractor_args"] = {"youtube": yt_args}
-        opts["js_runtimes"] = {"node": {}}
+        if yt_args:
+            opts["extractor_args"] = {"youtube": yt_args}
+        if os.path.exists("/usr/local/bin/deno"):
+            opts["js_runtimes"] = {"deno": {"path": "/usr/local/bin/deno"}}
         opts["remote_components"] = ["ejs:github"]
     proxy = (os.getenv("YTDLP_PROXY") or "").strip()
     if proxy and proxy.lower() != "dummy":
