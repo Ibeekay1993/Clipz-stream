@@ -929,8 +929,13 @@ function renderResults(resultData) {
         card.className = 'clip-card';
         const hookScoreVal = (Number(clip.viralScore || 0) / 10).toFixed(1);
         card.innerHTML = `
-            <div class="clip-thumb" onclick="openVideoModal(${index})">
-                <video src="${safeClipUrl}" playsinline preload="metadata" muted loop></video>
+            <div class="clip-thumb" onclick="openVideoModal(${index})" style="position: relative; background: #0b0e12;">
+                <video src="${safeClipUrl}#t=0.5" playsinline preload="auto" muted loop style="width: 100%; height: 100%; object-fit: cover; display: block;"></video>
+                <div style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;">
+                    <span style="width: 44px; height: 44px; border-radius: 50%; background: rgba(11, 14, 18, 0.72); border: 1px solid rgba(255, 255, 255, 0.18); color: #f0f4f8; display: grid; place-items: center; font-size: 16px;">
+                        <i class="fa-solid fa-play" style="margin-left: 2px;"></i>
+                    </span>
+                </div>
                 <div class="clip-duration">${durationLabel}</div>
                 <div class="clip-score-badge" title="Heuristic hook score, not a prediction of reach"><i class="fa-solid fa-bolt"></i> Hook ${hookScoreVal}</div>
             </div>

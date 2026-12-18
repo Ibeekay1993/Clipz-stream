@@ -175,9 +175,9 @@ def resolve_media_binary(env_name: str, executable: str) -> str:
     return shutil.which(executable) or executable
 
 def render_quality_args() -> List[str]:
-    """Speed-optimized x264 defaults; override with env vars for quality or cost tuning."""
-    preset = os.getenv("CLIP_RENDER_PRESET", "veryfast").strip() or "veryfast"
-    crf = os.getenv("CLIP_RENDER_CRF", "15").strip() or "15"
+    """Fast, crisp HD x264 defaults; override with env vars for quality or cost tuning."""
+    preset = os.getenv("CLIP_RENDER_PRESET", "superfast").strip() or "superfast"
+    crf = os.getenv("CLIP_RENDER_CRF", "20").strip() or "20"
     return [
         "-c:v", "libx264",
         "-preset", preset,
@@ -185,8 +185,8 @@ def render_quality_args() -> List[str]:
         "-profile:v", "high",
         "-level", "4.2",
         "-x264-params", "keyint=60:min-keyint=30:scenecut=40",
-        "-maxrate", os.getenv("CLIP_RENDER_MAXRATE", "18M"),
-        "-bufsize", os.getenv("CLIP_RENDER_BUFSIZE", "36M"),
+        "-maxrate", os.getenv("CLIP_RENDER_MAXRATE", "8M"),
+        "-bufsize", os.getenv("CLIP_RENDER_BUFSIZE", "16M"),
     ]
 
 def quality_frame_filter(crop_x_expr: str = "(in_w-out_w)/2", aspect_ratio: str = "9:16") -> str:
@@ -934,7 +934,7 @@ def validate_rendered_mp4(path: str, expected_min_duration: float = 0.5) -> None
         raise Exception(f"Rendered MP4 duration is invalid ({duration:.2f}s)")
 
 def render_worker_count(requested_clips: int) -> int:
-    configured = os.getenv("CLIP_RENDER_WORKERS", "2")
+    configured = os.getenv("CLIP_RENDER_WORKERS", "3")
     try:
         workers = int(configured)
     except ValueError:
@@ -1295,8 +1295,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 # ============================================================================
 # TIER 3: DELIVERY LAYER (FFmpeg OpenCV Face-Tracking Crop & Supabase)
 # ============================================================================
-def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fps: float = 5.0) -> list:
-    """Track active speaker face center with multi-cascade (frontal + profile + flipped profile) detection at 5 FPS."""
+def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fps: float = 1.5) -> list:
+    """Track active speaker face center with fast downscaled multi-cascade detection (320px width)."""
     try:
         import cv2
         import numpy as np
@@ -1314,7 +1314,12 @@ def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fp
         if not cap.isOpened(): return []
 
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-        width = cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 1920.0
+        orig_w = cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 1920.0
+        orig_h = cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 1080.0
+        target_w = min(320, int(orig_w))
+        scale = target_w / max(1.0, orig_w)
+        target_h = max(1, int(orig_h * scale))
+        width = float(target_w)
 
         start_frame = int(start_sec * fps)
         end_frame = int(end_sec * fps)
@@ -1330,27 +1335,28 @@ def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fp
             ret, frame = cap.read()
             if not ret: break
             t_rel = (current_frame - start_frame) / fps
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            small = cv2.resize(frame, (target_w, target_h), interpolation=cv2.INTER_AREA) if scale < 0.99 else frame
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
             
             # 1. Frontal face detection
             faces = []
             if frontal_cascade:
-                faces = list(frontal_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=4, minSize=(50, 50)))
+                faces = list(frontal_cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=4, minSize=(20, 20)))
             
             # 2. Profile face detection fallback (right and left profile)
             if not faces and profile_cascade:
-                profiles = profile_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=3, minSize=(50, 50))
+                profiles = profile_cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=3, minSize=(20, 20))
                 if len(profiles) > 0:
                     faces = list(profiles)
                 else:
                     gray_flipped = cv2.flip(gray, 1)
-                    left_profiles = profile_cascade.detectMultiScale(gray_flipped, scaleFactor=1.1, minNeighbors=3, minSize=(50, 50))
+                    left_profiles = profile_cascade.detectMultiScale(gray_flipped, scaleFactor=1.15, minNeighbors=3, minSize=(20, 20))
                     if len(left_profiles) > 0:
                         frame_w = gray.shape[1]
                         faces = [(frame_w - (px + pw), py, pw, ph) for (px, py, pw, ph) in left_profiles]
 
             if len(faces) > 0:
-                frame_area = float(frame.shape[0] * frame.shape[1])
+                frame_area = float(small.shape[0] * small.shape[1])
                 best = None
                 face_scores = []
                 for x, y, w, h in faces:
@@ -1700,28 +1706,19 @@ def run_ai_selector_with_timeout(label: str, fn, chunks: List[Chunk], n: int, ti
         executor.shutdown(wait=False, cancel_futures=True)
 
 def orchestrate_multi_ai_pipeline(chunks: List[Chunk], n: int) -> List[dict]:
-    """
-    Industry Best Practice: Dedicated Managed Inference Architecture
-    - Groq Whisper-v3 -> Audio Speech-to-Text
-    - Modal Qwen3.6-35B -> Dedicated Private GPU Inference (Zero Latency)
-    - DeepSeek-R1 -> Deep Reasoning Fallback
-    - Llama-3 -> Quick Virality Analysis Fallback
-    - Gemini 2.0 -> Visual Intelligence Fallback
-    """
-    logger.info("Calling Private Modal Qwen3.6 Inference Endpoint...")
-    clips = run_ai_selector_with_timeout("Modal Qwen3.6", modal_inference_analyze_chunks, chunks, n, 12)
+    """Fast-first AI clip selector: Groq Llama-3 (<1s) first, then Gemini fallback (avoids 20s dead endpoint timeouts)."""
+    clips = []
+    if os.getenv("GROQ_API_KEY"):
+        logger.info("Running Groq Llama-3 clip selector...")
+        clips = run_ai_selector_with_timeout("Groq Llama-3", llama_analyze_chunks, chunks, n, 10)
 
-    if not clips:
+    if not clips and os.getenv("GEMINI_API_KEY"):
+        logger.info("Delegating to Google Gemini Flash...")
+        clips = run_ai_selector_with_timeout("Gemini Flash", gemini_analyze_chunks, chunks, n, 8)
+
+    if not clips and os.getenv("OPENROUTER_API_KEY"):
         logger.info("Delegating to DeepSeek-R1...")
         clips = run_ai_selector_with_timeout("DeepSeek-R1", deepseek_analyze_chunks, chunks, n, 8)
-
-    if not clips:
-        logger.info("Delegating to Groq Llama-3...")
-        clips = run_ai_selector_with_timeout("Groq Llama-3", llama_analyze_chunks, chunks, n, 8)
-
-    if not clips:
-        logger.info("Delegating to Google Gemini 2.0 Flash...")
-        clips = run_ai_selector_with_timeout("Gemini Flash", gemini_analyze_chunks, chunks, n, 8)
 
     return clips or []
 
