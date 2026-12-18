@@ -180,6 +180,12 @@ except ImportError:
     from creator_api import router as creator_router
 app.include_router(creator_router)
 
+try:
+    from backend.social_publish import router as social_publish_router
+except ImportError:
+    from social_publish import router as social_publish_router
+app.include_router(social_publish_router)
+
 # Storage Configuration
 _STORAGE_ROOT = os.getenv("CLIPZ_STORAGE_DIR")
 if not _STORAGE_ROOT and os.path.exists("/root/storage"):

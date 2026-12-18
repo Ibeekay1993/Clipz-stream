@@ -11,7 +11,7 @@
     let guestMode = true;
     let captures = [];
     let drafts = [];
-    const VALID_VIEWS = ["overview", "inbox", "drafts", "planner", "media"];
+    const VALID_VIEWS = ["overview", "inbox", "drafts", "planner", "media", "connections"];
     const initialViewParam = new URLSearchParams(location.search).get("view");
     let activeView = VALID_VIEWS.includes(initialViewParam) ? initialViewParam : "overview";
     let editingDraftId = null;
@@ -218,6 +218,7 @@
             drafts: "Draft studio",
             planner: "Publishing planner",
             media: "Media studio",
+            connections: "Social connections",
         };
         const titleEl = document.getElementById("page-title");
         if (titleEl) titleEl.textContent = titles[activeView] || "Workspace home";
@@ -516,7 +517,141 @@
             `;
         }
 
+        if (activeView === "connections") {
+            viewEl.innerHTML = `
+                <div class="panel" style="margin-bottom:16px;">
+                    <h2>Direct Video Publishing (Dual Engine)</h2>
+                    <p class="muted-copy">
+                        Upload actual MP4 clips straight to X, TikTok, YouTube Shorts, Instagram Reels, or LinkedIn.
+                        Clipz uses <strong>Native OAuth (Free)</strong> first whenever connected, and can automatically scale to a
+                        <strong>Unified Relay API (Ayrshare / Upload-Post)</strong> if you ever outgrow native quotas.
+                    </p>
+                    <div id="connections-status-root" class="muted-copy" style="margin-top:12px;">Loading publishing engines...</div>
+                </div>
+                <div class="panel">
+                    <h2>Recent Direct Video Exports</h2>
+                    <div id="publish-history-root" class="list" style="margin-top:12px;">
+                        <div class="empty">Loading export history...</div>
+                    </div>
+                </div>
+            `;
+            loadConnectionsView();
+        }
+
         bindViewActions();
+    }
+
+    async function loadConnectionsView() {
+        const root = document.getElementById("connections-status-root");
+        const histRoot = document.getElementById("publish-history-root");
+        if (!root || !window.ClipzPublish) return;
+        try {
+            const [statusData, histData] = await Promise.all([
+                window.ClipzPublish.getStatus(),
+                window.ClipzPublish.getHistory(),
+            ]);
+            const connMap = {};
+            (statusData.connections || []).forEach((c) => { connMap[c.platform] = c; });
+            const caps = statusData.capabilities || { native: {}, unified: {}, callback_urls: {} };
+
+            const nativeCards = [
+                { id: "x", name: "X (Twitter)", keys: "X_CLIENT_ID + X_CLIENT_SECRET", desc: "Chunked direct MP4 video upload + tweet." },
+                { id: "tiktok", name: "TikTok", keys: "TIKTOK_CLIENT_KEY + TIKTOK_CLIENT_SECRET", desc: "Direct R2 PULL_FROM_URL video post (or Inbox draft)." },
+                { id: "youtube", name: "YouTube Shorts", keys: "YOUTUBE_CLIENT_ID + YOUTUBE_CLIENT_SECRET", desc: "Resumable vertical #Shorts MP4 upload." },
+            ].map((p) => {
+                const conn = connMap[p.id];
+                const configured = Boolean(caps.native?.[p.id]);
+                const cb = caps.callback_urls?.[p.id] || "";
+                return `
+                    <div class="card" style="display:grid; gap:8px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                            <strong>${esc(p.name)}</strong>
+                            <span class="tag">${conn ? esc(conn.account_handle || "Connected") : (configured ? "Ready (Free)" : "Needs Modal keys")}</span>
+                        </div>
+                        <p class="muted-copy" style="margin:0; font-size:13px;">${esc(p.desc)}</p>
+                        <div style="font-size:12px; color:#76889c; font-family:'Geist Mono',monospace; word-break:break-all;">
+                            ${configured ? `Callback: ${esc(cb)}` : `Modal secrets: ${esc(p.keys)} · Callback: ${esc(cb)}`}
+                        </div>
+                        <div class="actions">
+                            ${conn
+                                ? `<button type="button" class="secondary" data-disconnect-social="${p.id}">Disconnect</button>`
+                                : `<button type="button" class="primary" data-connect-social="${p.id}" ${configured ? "" : "disabled"}>Connect ${esc(p.name)}</button>`
+                            }
+                        </div>
+                    </div>
+                `;
+            }).join("");
+
+            const ayrOn = Boolean(caps.unified?.ayrshare);
+            const upOn = Boolean(caps.unified?.upload_post);
+
+            root.innerHTML = `
+                <div class="section-head" style="margin-top:8px;"><h3>Engine 1 · Native OAuth (Free, $0/mo)</h3></div>
+                <div class="two-col-grid" style="margin-bottom:18px;">${nativeCards}</div>
+                <div class="section-head"><h3>Engine 2 · Unified Relay APIs (Optional Scale-Out)</h3></div>
+                <div class="two-col-grid">
+                    <div class="card" style="display:grid; gap:6px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center;">
+                            <strong>Ayrshare API</strong>
+                            <span class="tag">${ayrOn ? "Active" : "Optional"}</span>
+                        </div>
+                        <p class="muted-copy" style="margin:0; font-size:13px;">One key posts direct MP4 videos to X, TikTok, YouTube Shorts, Instagram Reels, and LinkedIn.</p>
+                        <span style="font-size:12px; color:#76889c; font-family:'Geist Mono',monospace;">Modal secret: AYRSHARE_API_KEY</span>
+                    </div>
+                    <div class="card" style="display:grid; gap:6px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center;">
+                            <strong>Upload-Post API</strong>
+                            <span class="tag">${upOn ? "Active" : "Optional"}</span>
+                        </div>
+                        <p class="muted-copy" style="margin:0; font-size:13px;">Alternative multi-platform video relay with direct R2 URL ingestion.</p>
+                        <span style="font-size:12px; color:#76889c; font-family:'Geist Mono',monospace;">Modal secret: UPLOAD_POST_API_KEY</span>
+                    </div>
+                </div>
+            `;
+
+            root.querySelectorAll("[data-connect-social]").forEach((btn) => {
+                btn.addEventListener("click", async () => {
+                    try {
+                        btn.disabled = true;
+                        await window.ClipzPublish.connect(btn.dataset.connectSocial, "/workspace/?view=connections");
+                    } catch (err) {
+                        toast(err.message);
+                        btn.disabled = false;
+                    }
+                });
+            });
+
+            root.querySelectorAll("[data-disconnect-social]").forEach((btn) => {
+                btn.addEventListener("click", async () => {
+                    try {
+                        await window.ClipzPublish.disconnect(btn.dataset.disconnectSocial);
+                        toast("Account disconnected.");
+                        loadConnectionsView();
+                    } catch (err) {
+                        toast(err.message);
+                    }
+                });
+            });
+
+            const rows = histData.history || [];
+            if (histRoot) {
+                histRoot.innerHTML = rows.length
+                    ? rows.map((h) => `
+                        <div class="card" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+                            <div>
+                                <strong>${esc((h.platform || "").toUpperCase())}</strong>
+                                <span class="tag" style="margin-left:6px;">${esc(h.provider)} · ${esc(h.status)}</span>
+                                <div class="muted-copy" style="font-size:13px; margin-top:4px;">${esc(h.title || h.caption || h.clip_url)}</div>
+                                ${h.error_message ? `<div style="font-size:12px; color:#ff8b8f; margin-top:2px;">${esc(h.error_message)}</div>` : ""}
+                            </div>
+                            ${h.external_post_url ? `<a class="secondary" href="${esc(h.external_post_url)}" target="_blank" rel="noopener noreferrer">View post &rarr;</a>` : ""}
+                        </div>
+                    `).join("")
+                    : '<div class="empty">No direct video exports yet. Render a clip in Clipz Studio and click Export MP4.</div>';
+            }
+        } catch (err) {
+            root.textContent = err.message || "Could not load social publishing status.";
+        }
     }
 
     function bindViewActions() {
@@ -822,8 +957,15 @@
         }
     }
 
-    // Handle incoming shared URL / text from Android PWA share or query params
+    // Handle OAuth return notifications (?connected=x or ?oauth_error=...)
     const params = new URLSearchParams(location.search);
+    const connectedPlat = params.get("connected");
+    const oauthErr = params.get("oauth_error");
+    if (connectedPlat) {
+        setTimeout(() => toast(`Connected ${connectedPlat.toUpperCase()} for direct video publishing!`), 300);
+    } else if (oauthErr) {
+        setTimeout(() => toast(`Social sign-in was not completed (${oauthErr}).`), 300);
+    }
     const sharedText = params.get("captureText") || params.get("text") || "";
     const sharedTitle = params.get("captureTitle") || params.get("title") || "";
     const sharedUrl =

@@ -998,6 +998,7 @@ function renderResults(resultData) {
                         ${clipTranscriptText ? `<button type="button" class="btn btn-secondary" title="Copy spoken transcript" onclick="copyClipTranscript(${index}, this)" style="padding: 4px 8px; font-size: 0.72rem;">Copy text</button>` : ''}
                         ${clipTranscriptText ? `<button type="button" class="btn btn-secondary" title="Download SRT subtitles" onclick="downloadClipSrt(${index})" style="padding: 4px 8px; font-size: 0.72rem;">SRT</button>` : ''}
                         <button type="button" class="btn btn-secondary" title="Write a caption/post in Workspace" onclick="sendClipToWorkspace(${index})" style="padding: 4px 8px; font-size: 0.72rem;">Draft</button>
+                        <button type="button" class="btn btn-secondary" title="Upload MP4 directly to X, TikTok, or YouTube Shorts" onclick="openClipSocialExport(${index})" style="padding: 4px 8px; font-size: 0.72rem; border-color: rgba(130, 230, 25, 0.45); color: #9bf23b;">Export MP4</button>
                     </div>
                 </div>
                 <div class="clip-actions">
@@ -1105,6 +1106,26 @@ function sendClipToWorkspace(clipIndex) {
         captureUrl: fullUrl
     });
     window.location.href = `/workspace/?${params.toString()}`;
+}
+
+function openClipSocialExport(clipIndex) {
+    const clip = (window.currentClips || [])[clipIndex];
+    if (!clip) return;
+    const rawUrl = clip.clipUrl || clip.clip_url || '';
+    const fullUrl = rawUrl.startsWith('/') ? `${MODAL_BASE_URL}${rawUrl}` : rawUrl;
+    if (!fullUrl) return;
+    const transcript = (clip.captions || []).map(c => c.word).join(' ').trim();
+    const caption = transcript ? `${clip.title || ''}\n\n${transcript}`.trim() : (clip.title || 'New clip from Clipz');
+    if (window.ClipzPublish && typeof window.ClipzPublish.openExportModal === 'function') {
+        window.ClipzPublish.openExportModal({
+            videoUrl: fullUrl,
+            title: clip.title || `Clip ${clipIndex + 1}`,
+            caption,
+            platform: 'x',
+        });
+    } else {
+        window.location.href = '/workspace/?view=connections';
+    }
 }
 
 async function downloadAllClips() {

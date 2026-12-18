@@ -167,5 +167,47 @@ class SmartSpeakerFramingTests(unittest.TestCase):
         self.assertEqual(smart_expr.count("lerp("), 1)
 
 
+class SocialPublishingTests(unittest.TestCase):
+    def test_oauth_state_roundtrip_and_tamper_rejection(self):
+        import time
+        from backend.social_publish import sign_oauth_state, verify_oauth_state
+        from fastapi import HTTPException
+
+        state = sign_oauth_state({"uid": "user-123", "p": "x", "v": "verifier", "ts": int(time.time())})
+        decoded = verify_oauth_state(state)
+        self.assertEqual(decoded["uid"], "user-123")
+        self.assertEqual(decoded["p"], "x")
+
+        with self.assertRaises(HTTPException):
+            verify_oauth_state(state + "tampered")
+
+    def test_dual_engine_auto_routing_prefers_native_then_unified(self):
+        from backend.social_publish import resolve_publish_engine
+        from fastapi import HTTPException
+
+        caps_both = {"native": {"x": True}, "unified": {"ayrshare": True, "upload_post": True}, "any_unified": True}
+        self.assertEqual(resolve_publish_engine("x", "auto", True, caps_both), "native")
+        self.assertEqual(resolve_publish_engine("x", "auto", False, caps_both), "ayrshare")
+        self.assertEqual(resolve_publish_engine("x", "upload_post", True, caps_both), "upload_post")
+
+        caps_none = {"native": {"x": False}, "unified": {"ayrshare": False, "upload_post": False}, "any_unified": False}
+        with self.assertRaises(HTTPException) as ctx:
+            resolve_publish_engine("x", "auto", False, caps_none)
+        self.assertEqual(ctx.exception.status_code, 503)
+
+    def test_publish_video_url_blocks_http_and_private_hosts(self):
+        from backend.social_publish import validate_publish_video_url
+        from fastapi import HTTPException
+
+        for bad in [
+            "http://pub-36d42cb5d4964f29ad7e5a6a291e41d0.r2.dev/clip.mp4",
+            "https://localhost/clip.mp4",
+            "https://127.0.0.1/clip.mp4",
+            "https://169.254.169.254/latest/meta-data/",
+        ]:
+            with self.assertRaises(HTTPException):
+                validate_publish_video_url(bad)
+
+
 if __name__ == "__main__":
     unittest.main()
