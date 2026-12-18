@@ -680,7 +680,7 @@ def _find_downloaded_media_file(base_path: str, min_bytes: int = 50_000) -> Opti
     return None
 
 
-def _yt_dlp_base_opts(is_youtube: bool = False) -> dict:
+def _yt_dlp_base_opts(is_youtube: bool = False, use_cookies: bool = True) -> dict:
     opts = {
         "quiet": True,
         "no_warnings": True,
@@ -694,12 +694,12 @@ def _yt_dlp_base_opts(is_youtube: bool = False) -> dict:
         },
     }
     if is_youtube:
-        cookiefile = _cookiefile_path()
+        cookiefile = _cookiefile_path() if use_cookies else None
         yt_args: Dict[str, Any] = {}
         if cookiefile:
             opts["cookiefile"] = cookiefile
         else:
-            yt_args["player_client"] = ["tv_embedded", "android_vr", "ios", "mweb", "web"]
+            yt_args["player_client"] = ["android_vr", "tv_embedded", "ios", "mweb", "web"]
         po_token = (os.getenv("YTDLP_PO_TOKEN") or "").strip()
         if po_token and po_token.lower() != "dummy":
             yt_args["po_token"] = [po_token]
@@ -714,6 +714,21 @@ def _yt_dlp_base_opts(is_youtube: bool = False) -> dict:
     return opts
 
 
+def _run_yt_dlp_with_fallback(extra_opts: dict, is_youtube: bool, runner):
+    """Run yt-dlp with cookies when configured; if YouTube rejects rotated/stale cookies, retry cookieless clients."""
+    primary_opts = {**_yt_dlp_base_opts(is_youtube=is_youtube, use_cookies=True), **extra_opts}
+    try:
+        with yt_dlp.YoutubeDL(primary_opts) as ydl:
+            return runner(ydl)
+    except Exception as primary_err:
+        if is_youtube and primary_opts.get("cookiefile"):
+            logger.warning("YouTube yt-dlp call failed with cookies (%s); retrying cookieless android_vr/tv_embedded fallback...", str(primary_err)[:180])
+            fallback_opts = {**_yt_dlp_base_opts(is_youtube=True, use_cookies=False), **extra_opts}
+            with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+                return runner(ydl)
+        raise
+
+
 def download_video_ingest(url: str, out_dir: str, job_id: str = None) -> str:
     """Download a source video using yt-dlp across YouTube, TikTok, Instagram, Twitch, Kick, and web links."""
     if is_youtube_url(url):
@@ -725,8 +740,7 @@ def download_video_ingest(url: str, out_dir: str, job_id: str = None) -> str:
     if job_id:
         push_job_update(job_id, progress=8, current_step="Importing video from YouTube..." if is_youtube else "Importing video from source platform...")
 
-    ydl_opts = {
-        **_yt_dlp_base_opts(is_youtube=is_youtube),
+    extra_opts = {
         "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best",
         "merge_output_format": "mp4",
         "outtmpl": out_file,
@@ -734,8 +748,7 @@ def download_video_ingest(url: str, out_dir: str, job_id: str = None) -> str:
 
     try:
         logger.info("Starting yt-dlp ingestion for %s", "YouTube" if is_youtube else "non-YouTube source")
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.download([url])
+        _run_yt_dlp_with_fallback(extra_opts, is_youtube, lambda ydl: ydl.download([url]))
         downloaded = _find_downloaded_media_file(out_file, min_bytes=50_000)
         if not downloaded:
             raise RuntimeError("The downloader finished without producing a valid video file.")
@@ -916,13 +929,11 @@ def download_audio_only_ingest(url: str, out_dir: str, job_id: str = None) -> st
     stem = os.path.join(out_dir, f"audio_{uuid.uuid4().hex[:8]}")
     if job_id:
         push_job_update(job_id, progress=12, current_step="Downloading audio track for fast transcription...")
-    ydl_opts = {
-        **_yt_dlp_base_opts(is_youtube=is_youtube_url(url)),
+    extra_opts = {
         "format": "bestaudio[abr<=128][ext=m4a]/bestaudio[ext=m4a]/bestaudio/worst",
         "outtmpl": stem + ".%(ext)s",
     }
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        ydl.download([url])
+    _run_yt_dlp_with_fallback(extra_opts, is_youtube_url(url), lambda ydl: ydl.download([url]))
     found = _find_downloaded_media_file(stem + ".m4a", min_bytes=5_000)
     if not found:
         raise RuntimeError("Audio-only fast download did not produce a readable audio file.")
@@ -955,8 +966,7 @@ def download_youtube_section(url: str, out_dir: str, start: float, end: float, i
                     current_step=f"Downloading selected clip window {index + 1} ({pct}%)..."
                 )
 
-    ydl_opts = {
-        **_yt_dlp_base_opts(is_youtube=True),
+    extra_opts = {
         "format": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best",
         "merge_output_format": "mp4",
         "final_ext": "mp4",
@@ -967,15 +977,13 @@ def download_youtube_section(url: str, out_dir: str, start: float, end: float, i
     }
 
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.download([url])
+        _run_yt_dlp_with_fallback(extra_opts, True, lambda ydl: ydl.download([url]))
     except Exception as section_err:
         logger.warning(f"download_ranges failed ({section_err}), retrying full stream download fallback...")
-        ydl_opts.pop("download_ranges", None)
-        ydl_opts.pop("force_keyframes_at_cuts", None)
+        extra_opts.pop("download_ranges", None)
+        extra_opts.pop("force_keyframes_at_cuts", None)
         try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                ydl.download([url])
+            _run_yt_dlp_with_fallback(extra_opts, True, lambda ydl: ydl.download([url]))
         except Exception as e2:
             logger.warning(f"Full stream retry failed: {e2}")
 
@@ -3004,12 +3012,11 @@ def detect_media_platform(url: str, extractor: str = "") -> str:
 
 def _inspect_media_sync(url: str) -> dict:
     is_yt = is_youtube_url(url)
-    ydl_opts = {
-        **_yt_dlp_base_opts(is_youtube=is_yt),
-        "skip_download": True,
-    }
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=False)
+    info = _run_yt_dlp_with_fallback(
+        {"skip_download": True},
+        is_yt,
+        lambda ydl: ydl.extract_info(url, download=False),
+    )
     if not info:
         raise RuntimeError("No downloadable media found at this link.")
     if "entries" in info and info["entries"]:
