@@ -10,6 +10,39 @@ let selectedCaptionStyle = 'neon';
 let isProcessingJob = false;
 let retryLastAction = null;
 
+const LAST_RESULTS_KEY = "clipz_last_results_v1";
+const LAST_RESULTS_TTL_MS = 24 * 60 * 60 * 1000;
+
+function saveLastResults(resultData) {
+    try {
+        if (!resultData || !Array.isArray(resultData.clips) || resultData.clips.length === 0) return;
+        localStorage.setItem(LAST_RESULTS_KEY, JSON.stringify({
+            savedAt: Date.now(),
+            burnCaptionsEnabled,
+            selectedCaptionStyle,
+            data: resultData
+        }));
+    } catch (_e) {}
+}
+
+function loadLastResults() {
+    try {
+        const raw = JSON.parse(localStorage.getItem(LAST_RESULTS_KEY) || "null");
+        if (!raw || !raw.data || !Array.isArray(raw.data.clips) || raw.data.clips.length === 0) return null;
+        if (Date.now() - (raw.savedAt || 0) > LAST_RESULTS_TTL_MS) {
+            localStorage.removeItem(LAST_RESULTS_KEY);
+            return null;
+        }
+        return raw;
+    } catch (_e) {
+        return null;
+    }
+}
+
+function clearLastResults() {
+    try { localStorage.removeItem(LAST_RESULTS_KEY); } catch (_e) {}
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     initializeAuth();
     loadBackendCapabilities();
@@ -24,6 +57,13 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     } else {
         switchTab('file');
+        const saved = loadLastResults();
+        if (saved && saved.data) {
+            if (typeof saved.burnCaptionsEnabled === 'boolean') burnCaptionsEnabled = saved.burnCaptionsEnabled;
+            if (saved.selectedCaptionStyle) selectedCaptionStyle = saved.selectedCaptionStyle;
+            goToWizardStep(3);
+            renderResults(saved.data);
+        }
     }
     startCountdown();
 
@@ -696,6 +736,7 @@ async function handleFileUploadSubmit() {
 // Reset
 function resetApp() {
     if (pollingInterval) clearInterval(pollingInterval);
+    clearLastResults();
     const resultsSection = document.getElementById('results-section');
     resultsSection.style.opacity = '0';
     resultsSection.style.transition = 'opacity 0.3s ease';
@@ -915,6 +956,7 @@ function renderResults(resultData) {
         ? `${playableClips.length} Ready / ${pendingClips} Processing`
         : `${playableClips.length} Clips`;
     window.currentClips = playableClips;
+    saveLastResults({ ...resultData, clips: playableClips });
 
     playableClips.forEach((clip, index) => {
         const rawClipUrl = clip.clipUrl || clip.clip_url || '';
