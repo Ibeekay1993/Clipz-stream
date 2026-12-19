@@ -10,6 +10,12 @@
     Permissions-Policy = "camera=(), microphone=(), geolocation=()"
     Strict-Transport-Security = "max-age=31536000; includeSubDomains; preload"
 
+[[headers]]
+  for = "/clipz-android.apk"
+  [headers.values]
+    Content-Type = "application/vnd.android.package-archive"
+    Content-Disposition = 'attachment; filename="Clipz-Android.apk"'
+
 [[redirects]]
   from = "/*"
   to = "/index.html"

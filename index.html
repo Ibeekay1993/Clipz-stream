@@ -25,7 +25,9 @@
                 <div class="hero-actions">
                     <a class="btn-primary" href="/studio.html">Open Clipz Studio</a>
                     <a class="btn-secondary" href="/downloader.html">Download a video</a>
+                    <a class="btn-secondary" id="hero-apk-btn" href="/clipz-android.apk" download="Clipz-Android.apk">Android App</a>
                 </div>
+                <script>if (window.ClipzNative) { var b = document.getElementById('hero-apk-btn'); if (b) b.style.display = 'none'; }</script>
             </div>
 
             <!-- The Moment: a tactile NLE timeline + 9:16 vertical crop monitor -->
