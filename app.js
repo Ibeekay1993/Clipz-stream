@@ -669,7 +669,7 @@ async function handleYoutubeSubmit(event) {
     const trackingMode = document.getElementById('tracking-mode') ? document.getElementById('tracking-mode').value : 'smart';
     showProgress("Preparing your video...", 5);
     try {
-        if (window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && window.ClipzAppBridge.isYouTubeUrl(url)) {
+        if (window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && window.ClipzAppBridge.isSupportedOnDeviceUrl(url)) {
             const authHeader = (getAuthHeaders().Authorization || '').replace(/^Bearer\s+/i, '');
             const nativeData = await window.ClipzAppBridge.clipYouTubeOnDevice(
                 {

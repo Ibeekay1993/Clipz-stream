@@ -1,6 +1,6 @@
 {
-  "versionCode": 3,
-  "versionName": "1.2",
+  "versionCode": 4,
+  "versionName": "1.3",
   "apkUrl": "https://studio.claimspilot.online/clipz-android.apk",
-  "notes": "Fixes Android 15/16 status bar overlap and adds automatic update prompts."
+  "notes": "Auto-updates yt-dlp on device and unlocks YouTube, TikTok, Kick, Twitch, Instagram, X, and Facebook on your phone IP."
 }

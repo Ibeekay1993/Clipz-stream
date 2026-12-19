@@ -41,6 +41,15 @@
         }
     }
 
+    function isSupportedOnDeviceUrl(url) {
+        try {
+            const parsed = new URL(String(url || "").trim());
+            return parsed.protocol === "https:" || parsed.protocol === "http:";
+        } catch {
+            return false;
+        }
+    }
+
     function callNative(fnName, args, onProgress) {
         if (!isAvailable() || typeof window.ClipzNative[fnName] !== "function") {
             return Promise.reject(new Error("Clipz Android native engine is not available."));
@@ -61,6 +70,7 @@
     window.ClipzAppBridge = {
         isAvailable,
         isYouTubeUrl,
+        isSupportedOnDeviceUrl,
         inspectYouTube: (url) => callNative("inspectYouTube", [url]),
         downloadYouTube: (url, quality, onProgress) => callNative("downloadYouTube", [url, quality], onProgress),
         clipYouTubeOnDevice: (opts, onProgress) => callNative(

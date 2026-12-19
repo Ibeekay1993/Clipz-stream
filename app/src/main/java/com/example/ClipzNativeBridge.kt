@@ -51,6 +51,22 @@ class ClipzNativeBridge(
                 FFmpeg.getInstance().init(context.applicationContext)
                 ytdlReady = true
                 Log.i(TAG, "youtubedl-android + FFmpeg initialized on device")
+                // Auto-update bundled yt-dlp to latest nightly/stable on device so YouTube, Kick, Twitch, TikTok stay current
+                try {
+                    val status = YoutubeDL.getInstance().updateYoutubeDL(
+                        context.applicationContext,
+                        YoutubeDL.UpdateChannel.NIGHTLY,
+                    )
+                    Log.i(TAG, "yt-dlp on-device auto-update status: $status")
+                } catch (ue: Exception) {
+                    Log.w(TAG, "yt-dlp nightly update skipped, trying stable: ${ue.message}")
+                    try {
+                        YoutubeDL.getInstance().updateYoutubeDL(
+                            context.applicationContext,
+                            YoutubeDL.UpdateChannel.STABLE,
+                        )
+                    } catch (_: Exception) {}
+                }
             } catch (e: Exception) {
                 initError = e.message ?: "Failed to initialize on-device extractor"
                 Log.e(TAG, "youtubedl-android init failed", e)
@@ -64,6 +80,20 @@ class ClipzNativeBridge(
     @JavascriptInterface
     fun isReady(): Boolean = ytdlReady
 
+    private fun detectPlatform(url: String): String {
+        val u = url.lowercase()
+        return when {
+            u.contains("youtube.com") || u.contains("youtu.be") -> "YouTube"
+            u.contains("tiktok.com") -> "TikTok"
+            u.contains("instagram.com") -> "Instagram"
+            u.contains("kick.com") -> "Kick"
+            u.contains("twitch.tv") -> "Twitch"
+            u.contains("x.com") || u.contains("twitter.com") -> "X (Twitter)"
+            u.contains("facebook.com") || u.contains("fb.watch") -> "Facebook"
+            else -> "Video"
+        }
+    }
+
     @JavascriptInterface
     fun inspectYouTube(callbackId: String, url: String) {
         executor.execute {
@@ -72,7 +102,10 @@ class ClipzNativeBridge(
                 val req = YoutubeDLRequest(url)
                 req.addOption("--no-playlist")
                 req.addOption("--skip-download")
+                req.addOption("--no-warnings")
+                req.addOption("--no-update")
                 val info = YoutubeDL.getInstance().getInfo(req)
+                val platformName = detectPlatform(url)
 
                 val options = JSONArray().apply {
                     put(JSONObject().apply {
@@ -105,8 +138,8 @@ class ClipzNativeBridge(
                     put("ok", true)
                     put("native", true)
                     put("url", url)
-                    put("platform", "YouTube (On-Device)")
-                    put("title", info.title ?: "YouTube Video")
+                    put("platform", "$platformName (On-Device)")
+                    put("title", info.title ?: "$platformName Video")
                     put("uploader", info.uploader ?: "")
                     put("duration", info.duration)
                     put("thumbnail", info.thumbnail ?: "")
@@ -115,7 +148,7 @@ class ClipzNativeBridge(
                 resolveJs(callbackId, payload)
             } catch (e: Exception) {
                 Log.e(TAG, "inspectYouTube failed", e)
-                rejectJs(callbackId, e.message ?: "Could not inspect YouTube video on device.")
+                rejectJs(callbackId, e.message ?: "Could not inspect video on device.")
             }
         }
     }
@@ -127,9 +160,11 @@ class ClipzNativeBridge(
             workDir.mkdirs()
             try {
                 ensureReady()
-                emitProgress(10, "Resolving YouTube stream on your phone...")
+                emitProgress(10, "Resolving video stream on your phone...")
                 val req = YoutubeDLRequest(url)
                 req.addOption("--no-playlist")
+                req.addOption("--no-warnings")
+                req.addOption("--no-update")
                 val isAudio = quality == "audio_mp3"
                 val outTemplate = File(workDir, "%(title).60s.%(ext)s").absolutePath
                 req.addOption("-o", outTemplate)
@@ -199,6 +234,8 @@ class ClipzNativeBridge(
                 val outFile = File(workDir, "youtube_source.mp4")
                 val req = YoutubeDLRequest(url)
                 req.addOption("--no-playlist")
+                req.addOption("--no-warnings")
+                req.addOption("--no-update")
                 req.addOption(
                     "-f",
                     "bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720][ext=mp4]/best[height<=720]/best",

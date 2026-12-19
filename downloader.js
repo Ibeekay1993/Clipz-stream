@@ -141,8 +141,8 @@ async function inspectVideoUrl(url) {
     showStatus("Inspecting video link & available formats...", false, true);
 
     try {
-        if (window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && window.ClipzAppBridge.isYouTubeUrl(url)) {
-            showStatus("Inspecting YouTube directly on your phone (zero proxy blocks)...", false, true);
+        if (window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && window.ClipzAppBridge.isSupportedOnDeviceUrl(url)) {
+            showStatus("Inspecting video directly on your phone (zero server blocks)...", false, true);
             const data = await window.ClipzAppBridge.inspectYouTube(url);
             currentInspectedMedia = data;
             saveToDownloadHistory(data);
@@ -249,8 +249,8 @@ async function downloadMediaOption(qualityId, btnEl) {
 
     try {
         const targetUrl = currentInspectedMedia.url || currentInspectedMedia.webpage_url;
-        if (window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && window.ClipzAppBridge.isYouTubeUrl(targetUrl)) {
-            showStatus("Downloading YouTube directly on your phone...", false, true);
+        if (window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && window.ClipzAppBridge.isSupportedOnDeviceUrl(targetUrl)) {
+            showStatus("Downloading video directly on your phone...", false, true);
             const res = await window.ClipzAppBridge.downloadYouTube(targetUrl, qualityId, (_pct, msg) => {
                 if (msg) showStatus(msg, false, true);
             });
