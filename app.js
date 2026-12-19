@@ -1035,50 +1035,50 @@ function renderResults(resultData) {
         card.className = 'clip-card';
         const hookScoreVal = (Number(clip.viralScore || 0) / 10).toFixed(1);
         const clipTranscriptText = (clip.captions || []).map(c => c.word).join(' ').trim();
+        const displayTitle = tidyClipTitle(clipTitle, index);
+        const posterUrl = clipPosterUrl(clipUrl);
+        const reasonText = clip.viralReason || clip.hookType || 'High-engagement segment';
+        const captionLabel = burnCaptionsEnabled ? `Captions: ${selectedCaptionStyle || 'neon'}` : 'No captions';
         card.innerHTML = `
-            <div class="clip-thumb" onclick="openVideoModal(${index})" style="position: relative; background: #0b0e12;">
-                <video src="${safeClipUrl}#t=0.5" playsinline preload="auto" muted loop style="width: 100%; height: 100%; object-fit: cover; display: block;"></video>
-                <div style="position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;">
-                    <span style="width: 44px; height: 44px; border-radius: 50%; background: rgba(11, 14, 18, 0.72); border: 1px solid rgba(255, 255, 255, 0.18); color: #f0f4f8; display: grid; place-items: center; font-size: 16px;">
-                        <i class="fa-solid fa-play" style="margin-left: 2px;"></i>
-                    </span>
-                </div>
+            <div class="clip-thumb" onclick="openVideoModal(${index})" role="button" tabindex="0" aria-label="Play clip ${index + 1}">
+                <video src="${safeClipUrl}#t=0.5" poster="${TRANSPARENT_POSTER}" playsinline preload="metadata" muted loop></video>
+                ${posterUrl ? `<img class="clip-poster" src="${escapeHtml(posterUrl)}" alt="" loading="lazy" onerror="this.remove()">` : ''}
+                <span class="clip-play" aria-hidden="true"><i class="fa-solid fa-play"></i></span>
                 <div class="clip-duration">${durationLabel}</div>
                 <div class="clip-score-badge" title="Heuristic hook score, not a prediction of reach"><i class="fa-solid fa-bolt"></i> Hook ${hookScoreVal}</div>
             </div>
             <div class="clip-body">
-                <div class="clip-title">#${index + 1} ${escapeHtml(clipTitle)}</div>
-                <div class="clip-reason">${escapeHtml(clip.viralReason || 'High-engagement segment')}</div>
-                <div style="display: flex; gap: var(--space-2); font-size: 0.8125rem; color: var(--text-muted); align-items: center; justify-content: space-between; flex-wrap: wrap;">
-                    <span style="display: inline-flex; align-items: center; gap: 4px;">
-                        <i class="fa-solid fa-closed-captioning" style="font-size: 0.75rem; color: ${burnCaptionsEnabled ? 'var(--accent)' : 'inherit'};"></i>
-                        ${burnCaptionsEnabled ? 'Captions (' + (selectedCaptionStyle || 'neon') + ')' : 'No captions'}
-                    </span>
-                    <div style="display: inline-flex; gap: 6px;">
-                        ${clipTranscriptText ? `<button type="button" class="btn btn-secondary" title="Copy spoken transcript" onclick="copyClipTranscript(${index}, this)" style="padding: 4px 8px; font-size: 0.72rem;">Copy text</button>` : ''}
-                        ${clipTranscriptText ? `<button type="button" class="btn btn-secondary" title="Download SRT subtitles" onclick="downloadClipSrt(${index})" style="padding: 4px 8px; font-size: 0.72rem;">SRT</button>` : ''}
-                        <button type="button" class="btn btn-secondary" title="Write a caption/post in Workspace" onclick="sendClipToWorkspace(${index})" style="padding: 4px 8px; font-size: 0.72rem;">Draft</button>
-                        <button type="button" class="btn btn-secondary" title="Upload MP4 directly to X, TikTok, or YouTube Shorts" onclick="openClipSocialExport(${index})" style="padding: 4px 8px; font-size: 0.72rem; border-color: rgba(130, 230, 25, 0.45); color: #9bf23b;">Export MP4</button>
-                    </div>
+                <div class="clip-title" title="${escapeHtml(clipTitle)}">${escapeHtml(displayTitle)}</div>
+                <div class="clip-meta">
+                    <span class="clip-chip clip-chip-reason"><i class="fa-solid fa-circle-info"></i> ${escapeHtml(reasonText)}</span>
+                    <span class="clip-chip ${burnCaptionsEnabled ? 'is-on' : ''}"><i class="fa-solid fa-closed-captioning"></i> ${escapeHtml(captionLabel)}</span>
                 </div>
                 <div class="clip-actions">
-                    <button type="button" class="btn btn-secondary" title="Copy Link" onclick="copyClipUrl('${safeClipUrl}', this)" style="padding: 8px 12px; font-size: 0.8125rem;">
-                        <i class="fa-solid fa-link"></i>
-                    </button>
-                    <button type="button" class="btn btn-secondary" onclick="shareClip('${escapeHtml(clipTitle)}', '${safeClipUrl}')" style="font-size: 0.8125rem; flex: 1;">
-                        <i class="fa-solid fa-share-nodes"></i> Share
-                    </button>
-                    <button type="button" class="btn btn-primary" onclick="directDownloadClip('${safeClipUrl}', '${escapeHtml(clipTitle)}', this)" style="font-size: 0.8125rem; flex: 1; text-align: center;">
+                    <button type="button" class="btn btn-primary clip-btn-main" onclick="directDownloadClip('${safeClipUrl}', '${escapeHtml(clipTitle)}', this)">
                         <i class="fa-solid fa-download"></i> Download
                     </button>
+                    <button type="button" class="btn btn-secondary" onclick="shareClip('${escapeHtml(clipTitle)}', '${safeClipUrl}')">
+                        <i class="fa-solid fa-share-nodes"></i> Share
+                    </button>
+                    <button type="button" class="btn btn-secondary" title="Copy link" onclick="copyClipUrl('${safeClipUrl}', this)">
+                        <i class="fa-solid fa-link"></i> Copy link
+                    </button>
+                </div>
+                <div class="clip-tools">
+                    ${clipTranscriptText ? `<button type="button" class="clip-tool" onclick="copyClipTranscript(${index}, this)">Copy text</button>` : ''}
+                    ${clipTranscriptText ? `<button type="button" class="clip-tool" onclick="downloadClipSrt(${index})">SRT</button>` : ''}
+                    <button type="button" class="clip-tool" onclick="sendClipToWorkspace(${index})">Draft</button>
+                    <button type="button" class="clip-tool clip-tool-accent" onclick="openClipSocialExport(${index})">Export MP4</button>
                 </div>
             </div>
         `;
 
         const vidEl = card.querySelector('video');
         if (vidEl) {
-            card.addEventListener('mouseenter', () => vidEl.play().catch(() => {}));
-            card.addEventListener('mouseleave', () => { vidEl.pause(); vidEl.currentTime = 0; });
+            if (window.matchMedia && window.matchMedia('(hover: hover)').matches) {
+                card.addEventListener('mouseenter', () => { card.classList.add('is-previewing'); vidEl.play().catch(() => {}); });
+                card.addEventListener('mouseleave', () => { card.classList.remove('is-previewing'); vidEl.pause(); vidEl.currentTime = 0; });
+            }
         }
 
         clipsGrid.appendChild(card);
@@ -1207,6 +1207,29 @@ async function downloadAllClips() {
 function escapeHtml(text) {
     if (text === null || text === undefined) return '';
     return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+}
+
+
+// 1x1 transparent GIF: stops Android WebView from drawing its huge grey default video poster.
+const TRANSPARENT_POSTER = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+// Server writes <clip>.jpg next to <clip>.mp4; derive its URL (the <img> hides itself if it 404s).
+function clipPosterUrl(clipUrl) {
+    if (!clipUrl || !/\.mp4(\?|$)/i.test(clipUrl)) return '';
+    return clipUrl.replace(/\.mp4(\?.*)?$/i, '.jpg');
+}
+
+// Transcript-derived titles often end mid-sentence ("Im happy that you guys are"). Clean them up for display.
+function tidyClipTitle(raw, index) {
+    let t = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (!t) return `Clip ${index + 1}`;
+    t = t.replace(/\bIm\b/g, "I'm").replace(/\bIve\b/g, "I've").replace(/\bDont\b/g, "Don't").replace(/\bCant\b/g, "Can't");
+    const trailing = /\s+(a|an|the|and|or|but|so|to|of|in|on|at|for|with|that|this|are|is|was|were|be|been|i|you|we|they|my|your|our|if|as|by|from|than|then)$/i;
+    let guard = 0;
+    while (trailing.test(t) && t.split(' ').length > 3 && guard++ < 4) t = t.replace(trailing, '');
+    t = t.replace(/[,;:\-–—]+$/, '').trim();
+    if (t.length > 64) t = t.slice(0, 61).replace(/\s+\S*$/, '') + '…';
+    return t.charAt(0).toUpperCase() + t.slice(1);
 }
 
 function formatClipDuration(totalSec) {
@@ -1445,6 +1468,23 @@ async function downloadSharedVideo() {
     if (!currentShareUrl) return;
     closePublishModalForce();
     await directDownloadClip(currentShareUrl, currentShareTitle);
+}
+
+function directShareToPlatform(platform) {
+    if (!currentShareUrl) return;
+    const url = currentShareUrl;
+    const title = currentShareTitle || 'New clip from Clipz';
+    closePublishModalForce();
+    if (window.ClipzPublish && typeof window.ClipzPublish.openExportModal === 'function') {
+        window.ClipzPublish.openExportModal({
+            videoUrl: url,
+            title,
+            caption: title,
+            platform: platform || 'x',
+        });
+    } else {
+        window.location.href = '/workspace/?view=connections';
+    }
 }
 
 function openPublishModal() {

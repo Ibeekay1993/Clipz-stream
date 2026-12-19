@@ -51,11 +51,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         // Ensure dark status bar icons are light and WebView respects Android 15+ system bar insets
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
-        }
-
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         val rootContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#0b0c0e"))
             layoutParams = ViewGroup.LayoutParams(
@@ -74,11 +70,22 @@ class MainActivity : ComponentActivity() {
         rootContainer.addView(webView)
         setContentView(rootContainer)
 
-        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
         }
+
+        // Pad the root container by status bar, nav bar, display cutout, and keyboard insets
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.ime(),
+            )
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        ViewCompat.requestApplyInsets(rootContainer)
 
         val ws: WebSettings = webView.settings
         ws.javaScriptEnabled = true
@@ -89,7 +96,7 @@ class MainActivity : ComponentActivity() {
         ws.useWideViewPort = true
         ws.loadWithOverviewMode = true
         ws.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        ws.userAgentString = "${ws.userAgentString} ClipzAndroidApp/1.1"
+        ws.userAgentString = "${ws.userAgentString} ClipzAndroidApp/1.4"
 
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)

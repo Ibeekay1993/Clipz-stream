@@ -82,9 +82,12 @@ LOCAL_STORAGE_TTL_SECONDS = int(os.getenv("CLIPZ_LOCAL_TTL_HOURS", "24")) * 3600
 def _client_ip(request: Optional[Request]) -> str:
     if not request:
         return "unknown"
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    # The first X-Forwarded-For entry is client-controlled. With N trusted proxy hops,
+    # the real client IP is the Nth entry from the right.
+    parts = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
+    if parts:
+        hops = max(int(os.getenv("TRUSTED_PROXY_HOPS", "1")), 1)
+        return parts[max(len(parts) - hops, 0)]
     return request.client.host if request.client else "unknown"
 
 
@@ -203,8 +206,27 @@ R2_BUCKET_NAME = (os.getenv("R2_BUCKET_NAME") or "clipz-clips").strip()
 R2_PUBLIC_BASE_URL = (os.getenv("R2_PUBLIC_BASE_URL") or "").strip().rstrip("/")
 
 
+def make_clip_poster(mp4_path: str) -> Optional[str]:
+    """Write <clip>.jpg beside <clip>.mp4 (one frame ~0.7s in). Used as the card poster in the app."""
+    try:
+        jpg_path = os.path.splitext(mp4_path)[0] + ".jpg"
+        if os.path.exists(jpg_path):
+            return jpg_path
+        ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
+        subprocess.run(
+            [ffmpeg_bin, "-y", "-ss", "0.7", "-i", mp4_path, "-frames:v", "1",
+             "-vf", "scale=540:-2", "-q:v", "4", jpg_path],
+            check=True, capture_output=True, timeout=30,
+        )
+        return jpg_path if os.path.exists(jpg_path) else None
+    except Exception as e:
+        logger.warning(f"Clip poster generation skipped: {e}")
+        return None
+
+
 def upload_clip_to_r2(local_path: str, folder: str = "guest") -> Optional[str]:
     """Upload a rendered MP4 clip to Cloudflare R2 when R2 credentials are configured."""
+    poster_path = make_clip_poster(local_path)
     if not (R2_ENDPOINT_URL and R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY and R2_BUCKET_NAME and R2_PUBLIC_BASE_URL):
         return None
     try:
@@ -223,6 +245,16 @@ def upload_clip_to_r2(local_path: str, folder: str = "guest") -> Optional[str]:
             object_key,
             ExtraArgs={"ContentType": "video/mp4"},
         )
+        if poster_path and os.path.exists(poster_path):
+            try:
+                s3.upload_file(
+                    poster_path,
+                    R2_BUCKET_NAME,
+                    f"{folder.strip('/')}/{os.path.basename(poster_path)}",
+                    ExtraArgs={"ContentType": "image/jpeg"},
+                )
+            except Exception as pe:
+                logger.warning(f"Clip poster upload skipped: {pe}")
         return f"{R2_PUBLIC_BASE_URL}/{object_key}"
     except Exception as e:
         logger.warning(f"Cloudflare R2 clip upload error: {e}")
@@ -2947,7 +2979,7 @@ async def serve_clip(filename: str, download: bool = False, name: Optional[str] 
                 "Access-Control-Expose-Headers": "Content-Disposition"
             }
         )
-    return FileResponse(path, media_type="video/mp4")
+    return FileResponse(path, media_type="image/jpeg" if filename.lower().endswith(".jpg") else "video/mp4")
 
 @app.get("/api/download")
 async def download_clip_endpoint(url: str, name: Optional[str] = "clip"):

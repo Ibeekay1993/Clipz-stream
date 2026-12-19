@@ -146,51 +146,50 @@
                     </div>
                 </div>
 
-                <div class="control-group settings-field-group">
-                    <div class="control-label">Number of clips</div>
-                    <select id="clips-count" class="form-input" style="max-width: 200px;">
-                        <option value="1">1 clip</option>
-                        <option value="2">2 clips</option>
-                        <option value="3" selected>3 clips</option>
-                        <option value="5">5 clips</option>
-                        <option value="8">8 clips</option>
-                        <option value="10">10 clips</option>
-                        <option value="15">15 clips</option>
-                        <option value="20">20 clips</option>
-                        <option value="30">30 clips</option>
-                    </select>
-                </div>
+                <div class="settings-compact-grid">
+                    <div class="control-group settings-field-group">
+                        <div class="control-label">Number of clips</div>
+                        <select id="clips-count" class="form-input">
+                            <option value="1">1 clip</option>
+                            <option value="2">2 clips</option>
+                            <option value="3" selected>3 clips</option>
+                            <option value="5">5 clips</option>
+                            <option value="8">8 clips</option>
+                            <option value="10">10 clips</option>
+                            <option value="15">15 clips</option>
+                            <option value="20">20 clips</option>
+                            <option value="30">30 clips</option>
+                        </select>
+                    </div>
 
-                <div class="control-group settings-field-group clip-length-group">
-                    <div class="control-label">Clip length</div>
-                    <select id="clip-duration" class="form-input" style="max-width: 260px;">
-                        <option value="auto">Auto (30s – 60s)</option>
-                        <option value="short">&lt; 30s (15s – 30s)</option>
-                        <option value="medium" selected>30s – 60s (Recommended)</option>
-                        <option value="long">60s – 90s</option>
-                        <option value="extended">90s – 120s (2 minutes)</option>
-                    </select>
-                    <div class="text-caption" style="margin-top: 4px;">Choose the target duration for each generated clip</div>
-                </div>
+                    <div class="control-group settings-field-group clip-length-group">
+                        <div class="control-label">Clip length</div>
+                        <select id="clip-duration" class="form-input">
+                            <option value="auto">Auto (30s – 60s)</option>
+                            <option value="short">&lt; 30s (15s – 30s)</option>
+                            <option value="medium" selected>30s – 60s (Recommended)</option>
+                            <option value="long">60s – 90s</option>
+                            <option value="extended">90s – 120s (2 min)</option>
+                        </select>
+                    </div>
 
-                <div class="control-group settings-field-group">
-                    <div class="control-label">Aspect ratio</div>
-                    <select id="aspect-ratio" class="form-input" style="max-width: 260px;">
-                        <option value="9:16" selected>9:16 Vertical (TikTok, Reels, Shorts)</option>
-                        <option value="1:1">1:1 Square (Feed / LinkedIn)</option>
-                        <option value="16:9">16:9 Landscape (YouTube)</option>
-                    </select>
-                    <div class="text-caption" style="margin-top: 4px;">Active speaker tracking applies automatically to 9:16 and 1:1 crops</div>
-                </div>
+                    <div class="control-group settings-field-group">
+                        <div class="control-label">Aspect ratio</div>
+                        <select id="aspect-ratio" class="form-input">
+                            <option value="9:16" selected>9:16 Vertical (Reels / Shorts)</option>
+                            <option value="1:1">1:1 Square (Feed / LinkedIn)</option>
+                            <option value="16:9">16:9 Landscape (YouTube)</option>
+                        </select>
+                    </div>
 
-                <div class="control-group settings-field-group">
-                    <div class="control-label">Speaker framing</div>
-                    <select id="tracking-mode" class="form-input" style="max-width: 260px;">
-                        <option value="smart" selected>Smart Cut + Pan (Recommended)</option>
-                        <option value="pan">Smooth Pan only</option>
-                        <option value="center">Static Center</option>
-                    </select>
-                    <div class="text-caption" style="margin-top: 4px;">Instantly cuts when switching between speakers, pans smoothly for small movement</div>
+                    <div class="control-group settings-field-group">
+                        <div class="control-label">Speaker framing</div>
+                        <select id="tracking-mode" class="form-input">
+                            <option value="smart" selected>Smart Cut + Pan</option>
+                            <option value="pan">Smooth Pan only</option>
+                            <option value="center">Static Center</option>
+                        </select>
+                    </div>
                 </div>
             </div>
 
@@ -247,10 +246,10 @@
                 <div class="error-content">
                     <div class="error-title">Something went wrong</div>
                     <div class="error-message" id="error-message">Unable to process video.</div>
-                </div>
-                <div class="error-actions">
-                    <button type="button" class="btn btn-primary" id="error-retry-btn" onclick="retryFailedAction()">Retry</button>
-                    <button type="button" class="btn btn-secondary" onclick="backToUpload()">Back to upload</button>
+                    <div class="error-actions">
+                        <button type="button" class="btn btn-primary" id="error-retry-btn" onclick="retryFailedAction()">Retry</button>
+                        <button type="button" class="btn btn-secondary" onclick="backToUpload()">Back to upload</button>
+                    </div>
                 </div>
                 <button type="button" class="error-dismiss" onclick="dismissError()" aria-label="Dismiss error"><i class="fa-solid fa-xmark"></i></button>
             </div>
@@ -373,11 +372,23 @@
                 <p class="text-body" id="share-video-status" style="margin-top: var(--space-2);">Preparing the video file...</p>
             </div>
             <div style="display: flex; flex-direction: column; gap: var(--space-3);">
+                <div class="share-social-label">Post MP4 directly</div>
+                <div class="share-social-grid">
+                    <button type="button" class="btn btn-secondary share-social-btn" onclick="directShareToPlatform('x')">
+                        <i class="fa-brands fa-x-twitter"></i> X
+                    </button>
+                    <button type="button" class="btn btn-secondary share-social-btn" onclick="directShareToPlatform('tiktok')">
+                        <i class="fa-brands fa-tiktok"></i> TikTok
+                    </button>
+                    <button type="button" class="btn btn-secondary share-social-btn" onclick="directShareToPlatform('youtube')">
+                        <i class="fa-brands fa-youtube"></i> Shorts
+                    </button>
+                </div>
                 <button class="btn btn-primary btn-full" id="share-video-action" onclick="sharePreparedVideo()" hidden disabled>
-                    <i class="fa-solid fa-share-nodes"></i> Share video
+                    <i class="fa-solid fa-share-nodes"></i> Share via phone apps
                 </button>
                 <button class="btn btn-secondary btn-full" id="download-shared-video" onclick="downloadSharedVideo()" disabled>
-                    <i class="fa-solid fa-download"></i> Download video
+                    <i class="fa-solid fa-download"></i> Download MP4
                 </button>
             </div>
         </div>

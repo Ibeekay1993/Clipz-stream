@@ -1,6 +1,6 @@
 {
-  "versionCode": 4,
-  "versionName": "1.3",
+  "versionCode": 5,
+  "versionName": "1.4",
   "apkUrl": "https://studio.claimspilot.online/clipz-android.apk",
-  "notes": "Auto-updates yt-dlp on device and unlocks YouTube, TikTok, Kick, Twitch, Instagram, X, and Facebook on your phone IP."
+  "notes": "Real clip thumbnails, redesigned clip cards, fixed error card & status bar insets, compact settings, X/TikTok/Shorts share buttons, and reliable yt-dlp self-update with clean errors."
 }

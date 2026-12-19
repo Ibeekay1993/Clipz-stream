@@ -1909,3 +1909,114 @@ select.form-input {
     .error-card .error-actions { width: 100%; }
     .error-card .error-actions .btn { flex: 1 1 auto; }
 }
+
+
+/* ============================================
+   Clip cards (v2): real poster, labelled actions
+   ============================================ */
+.error-card .error-message {
+    overflow-wrap: anywhere;
+    max-height: 9em;
+    overflow-y: auto;
+}
+
+.clip-thumb {
+    background: linear-gradient(160deg, #181b20 0%, #101216 100%);
+}
+.clip-thumb video { position: absolute; inset: 0; background: transparent; }
+.clip-thumb .clip-poster {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: cover; display: block; pointer-events: none;
+    transition: opacity .15s ease;
+}
+.clip-card.is-previewing .clip-poster { opacity: 0; }
+.clip-play {
+    position: absolute; left: 50%; top: 50%;
+    width: 56px; height: 56px; margin: -28px 0 0 -28px;
+    display: grid; place-items: center; border-radius: 50%;
+    background: rgba(11, 14, 18, 0.62);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    color: #fff; font-size: 18px; padding-left: 3px;
+    backdrop-filter: blur(4px); pointer-events: none;
+}
+.clip-card.is-previewing .clip-play { opacity: 0; }
+
+.clip-card .clip-title {
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden; font-size: 1rem; line-height: 1.35;
+}
+.clip-meta { display: flex; flex-wrap: wrap; gap: 6px; }
+.clip-chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px;
+    font-size: 0.75rem; line-height: 1.3; color: var(--text-secondary);
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--border-subtle);
+    max-width: 100%;
+}
+.clip-chip i { font-size: 0.7rem; opacity: .75; }
+.clip-chip.is-on { color: var(--accent-hover); border-color: rgba(110, 201, 50, 0.34); }
+.clip-chip-reason { text-transform: capitalize; }
+
+.clip-card .clip-actions {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+}
+.clip-card .clip-actions .clip-btn-main { grid-column: 1 / -1; order: -1; min-height: 44px; font-size: 0.9375rem; }
+.clip-card .clip-actions .btn { min-height: 40px; justify-content: center; white-space: nowrap; }
+
+.clip-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+.clip-tool {
+    appearance: none; cursor: pointer;
+    padding: 6px 12px; border-radius: 8px;
+    font-size: 0.78rem; font-weight: 600; color: var(--text-secondary);
+    background: transparent; border: 1px solid var(--border-subtle);
+}
+.clip-tool:hover { color: var(--text-primary); border-color: var(--border-strong); }
+.clip-tool-accent { color: var(--accent-hover); border-color: rgba(110, 201, 50, 0.34); }
+
+/* Compact side-by-side Step 2 clip settings */
+.settings-compact-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 12px;
+}
+.settings-compact-grid .settings-field-group {
+    margin: 0;
+    padding: 12px;
+}
+.settings-compact-grid .control-label {
+    font-size: 0.78rem;
+    margin-bottom: 6px;
+}
+.settings-compact-grid .form-input {
+    padding: 8px 10px;
+    font-size: 0.85rem;
+}
+
+/* Direct social post buttons inside Share modal */
+.share-social-label {
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--text-muted);
+    text-align: center;
+}
+.share-social-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+}
+.share-social-btn {
+    padding: 10px 8px;
+    font-size: 0.8125rem;
+    justify-content: center;
+    gap: 6px;
+}
+
+@media (max-width: 560px) {
+    .clips-grid { grid-template-columns: 1fr; }
+    .clip-thumb { max-height: 60vh; margin: 0 auto; width: 100%; }
+    .settings-compact-grid { gap: 8px; }
+    .settings-compact-grid .settings-field-group { padding: 10px; }
+    .settings-compact-grid .form-input { font-size: 0.8rem; padding: 8px; }
+}

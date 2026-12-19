@@ -23,6 +23,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -44,6 +45,12 @@ class ClipzNativeBridge(
     @Volatile
     private var initError: String? = null
 
+    // Released once the yt-dlp self-update attempt has finished (success or failure).
+    private val updateLatch = CountDownLatch(1)
+
+    @Volatile
+    private var updateStatus = "pending"
+
     init {
         executor.execute {
             try {
@@ -51,22 +58,7 @@ class ClipzNativeBridge(
                 FFmpeg.getInstance().init(context.applicationContext)
                 ytdlReady = true
                 Log.i(TAG, "youtubedl-android + FFmpeg initialized on device")
-                // Auto-update bundled yt-dlp to latest nightly/stable on device so YouTube, Kick, Twitch, TikTok stay current
-                try {
-                    val status = YoutubeDL.getInstance().updateYoutubeDL(
-                        context.applicationContext,
-                        YoutubeDL.UpdateChannel.NIGHTLY,
-                    )
-                    Log.i(TAG, "yt-dlp on-device auto-update status: $status")
-                } catch (ue: Exception) {
-                    Log.w(TAG, "yt-dlp nightly update skipped, trying stable: ${ue.message}")
-                    try {
-                        YoutubeDL.getInstance().updateYoutubeDL(
-                            context.applicationContext,
-                            YoutubeDL.UpdateChannel.STABLE,
-                        )
-                    } catch (_: Exception) {}
-                }
+                updateYtdlp()
             } catch (e: Exception) {
                 initError = e.message ?: "Failed to initialize on-device extractor"
                 Log.e(TAG, "youtubedl-android init failed", e)
@@ -99,6 +91,7 @@ class ClipzNativeBridge(
         executor.execute {
             try {
                 ensureReady()
+                awaitFreshExtractor(url)
                 val req = YoutubeDLRequest(url)
                 req.addOption("--no-playlist")
                 req.addOption("--skip-download")
@@ -148,7 +141,7 @@ class ClipzNativeBridge(
                 resolveJs(callbackId, payload)
             } catch (e: Exception) {
                 Log.e(TAG, "inspectYouTube failed", e)
-                rejectJs(callbackId, e.message ?: "Could not inspect video on device.")
+                rejectJs(callbackId, cleanYtdlpError(e.message))
             }
         }
     }
@@ -160,6 +153,7 @@ class ClipzNativeBridge(
             workDir.mkdirs()
             try {
                 ensureReady()
+                awaitFreshExtractor(url)
                 emitProgress(10, "Resolving video stream on your phone...")
                 val req = YoutubeDLRequest(url)
                 req.addOption("--no-playlist")
@@ -205,7 +199,7 @@ class ClipzNativeBridge(
                 })
             } catch (e: Exception) {
                 Log.e(TAG, "downloadYouTube failed", e)
-                rejectJs(callbackId, e.message ?: "On-device YouTube download failed.")
+                rejectJs(callbackId, cleanYtdlpError(e.message))
             } finally {
                 workDir.deleteRecursively()
             }
@@ -229,6 +223,7 @@ class ClipzNativeBridge(
             workDir.mkdirs()
             try {
                 ensureReady()
+                awaitFreshExtractor(url)
                 emitProgress(6, "Fetching YouTube video on your phone (zero server blocks)...")
 
                 val outFile = File(workDir, "youtube_source.mp4")
@@ -292,10 +287,53 @@ class ClipzNativeBridge(
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "clipYouTubeOnDevice failed", e)
-                rejectJs(callbackId, e.message ?: "Could not import YouTube video on device.")
+                rejectJs(callbackId, cleanYtdlpError(e.message))
             } finally {
                 workDir.deleteRecursively()
             }
+        }
+    }
+
+    private fun updateYtdlp() {
+        val app = context.applicationContext
+        try {
+            for (channel in listOf(YoutubeDL.UpdateChannel.NIGHTLY, YoutubeDL.UpdateChannel.STABLE)) {
+                try {
+                    val status = YoutubeDL.getInstance().updateYoutubeDL(app, channel)
+                    updateStatus = "$channel:$status"
+                    Log.i(TAG, "yt-dlp update via $channel -> $status, version ${YoutubeDL.getInstance().version(app)}")
+                    break
+                } catch (e: Exception) {
+                    updateStatus = "failed:${e.message}"
+                    Log.w(TAG, "yt-dlp update via $channel failed", e)
+                }
+            }
+        } finally {
+            updateLatch.countDown()
+        }
+    }
+
+    /** YouTube breaks often, so wait (bounded) for the self-update before using the extractor on it. */
+    private fun awaitFreshExtractor(url: String) {
+        if (detectPlatform(url) == "YouTube") {
+            updateLatch.await(30, TimeUnit.SECONDS)
+        }
+    }
+
+    /** yt-dlp prints warnings and the real failure together; keep only the line the user needs. */
+    private fun cleanYtdlpError(raw: String?): String {
+        val lines = (raw ?: "").lines().map { it.trim() }
+        val line = lines.lastOrNull { it.startsWith("ERROR:") }?.removePrefix("ERROR:")?.trim()
+            ?: lines.lastOrNull { it.isNotBlank() && !it.startsWith("WARNING:") }
+            ?: "Download failed."
+        return when {
+            line.contains("Sign in to confirm", true) || line.contains("not a bot", true) ->
+                "YouTube asked for verification on this video. Try again later or upload the file."
+            line.contains("JavaScript runtime", true) || line.contains("challenge", true) ->
+                "YouTube links need an engine update. Update Clipz or upload the file."
+            line.contains("Private video", true) || line.contains("login", true) ->
+                "This video is private or needs login."
+            else -> line.take(160)
         }
     }
 

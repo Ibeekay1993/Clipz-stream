@@ -318,6 +318,29 @@ class AuthSecurityTests(unittest.TestCase):
         _clear_login_failures(ip, email)
         _check_login_lockout(ip, email)  # does not raise
 
+    def test_client_ip_uses_trusted_rightmost_proxy_hop(self):
+        import os
+        from backend.main import _client_ip
+
+        class FakeClient:
+            host = "10.0.0.1"
+
+        class FakeRequest:
+            headers = {"x-forwarded-for": "1.2.3.4, 198.51.100.12"}
+            client = FakeClient()
+
+        old = os.environ.get("TRUSTED_PROXY_HOPS")
+        try:
+            os.environ["TRUSTED_PROXY_HOPS"] = "1"
+            self.assertEqual(_client_ip(FakeRequest()), "198.51.100.12")
+            os.environ["TRUSTED_PROXY_HOPS"] = "2"
+            self.assertEqual(_client_ip(FakeRequest()), "1.2.3.4")
+        finally:
+            if old is None:
+                os.environ.pop("TRUSTED_PROXY_HOPS", None)
+            else:
+                os.environ["TRUSTED_PROXY_HOPS"] = old
+
 
 if __name__ == "__main__":
     unittest.main()
