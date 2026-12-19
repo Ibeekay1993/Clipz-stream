@@ -67,7 +67,25 @@ class ClipzNativeBridge(
     }
 
     @JavascriptInterface
-    fun getVersion(): String = "1.1-native"
+    fun getVersion(): String = BuildConfig.VERSION_NAME
+
+    @JavascriptInterface
+    fun getVersionCode(): Int = BuildConfig.VERSION_CODE
+
+    @JavascriptInterface
+    fun getClipboardText(): String {
+        return try {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            val clip = cm?.primaryClip
+            if (clip != null && clip.itemCount > 0) {
+                clip.getItemAt(0).coerceToText(context)?.toString().orEmpty()
+            } else {
+                ""
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
 
     @JavascriptInterface
     fun isReady(): Boolean = ytdlReady

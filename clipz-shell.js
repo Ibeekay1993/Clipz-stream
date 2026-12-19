@@ -147,6 +147,55 @@
             window.ClipzAuth.onChange(updateFooterStatus);
             updateFooterStatus(window.ClipzAuth.getSession());
         }
+
+        // Show exact Android app version + guaranteed in-app update banner for any older APK (including v1.1–v1.4)
+        checkNativeAppVersion(mainCol);
+    }
+
+    function checkNativeAppVersion(mainCol) {
+        if (!window.ClipzNative) return;
+        let localCode = 0;
+        let localName = "1.1";
+        try {
+            if (typeof window.ClipzNative.getVersionCode === "function") {
+                localCode = Number(window.ClipzNative.getVersionCode()) || 0;
+            }
+            if (typeof window.ClipzNative.getVersion === "function") {
+                const raw = String(window.ClipzNative.getVersion() || "").trim();
+                if (raw) localName = raw.replace(/-native$/i, "");
+            }
+        } catch {}
+
+        // Immediate CSS safety shim if running an older APK without physical statusBarSpacer (< v1.5 / code 6)
+        if (localCode < 6) {
+            document.body.classList.add("clipz-old-apk");
+        }
+
+        const statusEl = document.getElementById("clipz-sidebar-status");
+        if (statusEl) {
+            statusEl.title = `Clipz Android v${localName}`;
+        }
+
+        fetch(`/app-version.json?t=${Date.now()}`, { cache: "no-store" })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((meta) => {
+                if (!meta || !meta.versionCode) return;
+                if (Number(meta.versionCode) > localCode) {
+                    const banner = document.createElement("div");
+                    banner.className = "clipz-update-banner";
+                    banner.setAttribute("role", "alert");
+                    const dlUrl = `${meta.apkUrl || "/clipz-android.apk"}?t=${Date.now()}`;
+                    banner.innerHTML = `
+                        <div class="clipz-update-copy">
+                            <strong>Clipz v${meta.versionName} available</strong>
+                            <span>You're on v${localName}. Install the update to fix the top bar &amp; yt-dlp engine.</span>
+                        </div>
+                        <a class="clipz-update-btn" href="${dlUrl}" download="Clipz-Android.apk">Update now</a>
+                    `;
+                    mainCol.insertBefore(banner, mainCol.children[1] || null);
+                }
+            })
+            .catch(() => {});
     }
 
     window.ClipzShell = {

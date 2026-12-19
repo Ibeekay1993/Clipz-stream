@@ -103,29 +103,29 @@
         const style = document.createElement("style");
         style.id = "clipz-publish-modal-css";
         style.textContent = `
-            .cp-backdrop { position: fixed; inset: 0; z-index: 120; background: rgba(6, 9, 13, 0.78); backdrop-filter: blur(6px); display: grid; place-items: center; padding: 16px; }
-            .cp-modal { width: 100%; max-width: 560px; background: #161c24; border: 1px solid rgba(235, 242, 250, 0.14); border-radius: 14px; padding: 20px; color: #f0f4f8; font-family: "Geist", system-ui, sans-serif; display: grid; gap: 14px; max-height: 92vh; overflow-y: auto; }
+            .cp-backdrop { position: fixed; inset: 0; z-index: 3000; background: rgba(6, 7, 9, 0.82); backdrop-filter: blur(8px); display: grid; place-items: center; padding: 16px; }
+            .cp-modal { width: 100%; max-width: 520px; background: #171a1f; border: 1px solid rgba(240, 244, 248, 0.14); border-radius: 14px; padding: 18px; color: #f2f4f7; font-family: "Geist", system-ui, sans-serif; display: grid; gap: 12px; max-height: 90vh; overflow-y: auto; }
             .cp-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-            .cp-head h3 { margin: 0; font-size: 17px; font-weight: 600; }
-            .cp-close { width: 32px; height: 32px; border-radius: 8px; border: 1px solid rgba(235, 242, 250, 0.12); background: #1e2631; color: #f0f4f8; cursor: pointer; font-size: 16px; }
-            .cp-platforms { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 8px; }
-            .cp-plat-btn { border: 1px solid rgba(235, 242, 250, 0.12); background: #10141a; color: #9fb0c3; border-radius: 10px; padding: 10px 8px; text-align: left; cursor: pointer; display: grid; gap: 4px; transition: border-color 140ms ease, background-color 140ms ease; }
-            .cp-plat-btn.active { border-color: rgba(130, 230, 25, 0.65); background: #1e2631; color: #f0f4f8; }
-            .cp-plat-name { font-size: 13px; font-weight: 600; }
-            .cp-plat-badge { font-size: 11px; font-family: "Geist Mono", monospace; color: #76889c; }
-            .cp-plat-badge.ok { color: #82e619; }
-            .cp-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-            .cp-field { display: grid; gap: 6px; }
-            .cp-field label { font-size: 12px; color: #9fb0c3; display: flex; justify-content: space-between; }
-            .cp-input, .cp-textarea, .cp-select { width: 100%; background: #10141a; border: 1px solid rgba(235, 242, 250, 0.12); border-radius: 8px; padding: 9px 11px; color: #f0f4f8; font: inherit; font-size: 13.5px; }
-            .cp-textarea { min-height: 92px; resize: vertical; }
-            .cp-status { font-size: 13px; padding: 10px 12px; border-radius: 8px; background: #10141a; border: 1px solid rgba(235, 242, 250, 0.1); color: #9fb0c3; }
-            .cp-status.ok { border-color: rgba(130, 230, 25, 0.45); color: #9bf23b; }
+            .cp-head h3 { margin: 0; font-size: 16px; font-weight: 600; }
+            .cp-close { width: 32px; height: 32px; border-radius: 8px; border: 1px solid rgba(240, 244, 248, 0.12); background: #1f242b; color: #f2f4f7; cursor: pointer; font-size: 16px; }
+            .cp-platforms { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 6px; }
+            .cp-plat-btn { border: 1px solid rgba(240, 244, 248, 0.12); background: #111316; color: #9aa4b2; border-radius: 10px; padding: 9px 8px; text-align: left; cursor: pointer; display: grid; gap: 3px; transition: border-color 140ms ease, background-color 140ms ease; }
+            .cp-plat-btn.active { border-color: rgba(110, 201, 50, 0.55); background: #1f242b; color: #f2f4f7; }
+            .cp-plat-name { font-size: 12.5px; font-weight: 600; }
+            .cp-plat-badge { font-size: 10.5px; font-family: "Geist Mono", monospace; color: #6c7685; }
+            .cp-plat-badge.ok { color: #84db48; }
+            .cp-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+            .cp-field { display: grid; gap: 5px; }
+            .cp-field label { font-size: 12px; color: #9aa4b2; display: flex; justify-content: space-between; }
+            .cp-input, .cp-textarea, .cp-select { width: 100%; background: #111316; border: 1px solid rgba(240, 244, 248, 0.12); border-radius: 8px; padding: 8px 10px; color: #f2f4f7; font: inherit; font-size: 13px; }
+            .cp-textarea { min-height: 76px; resize: vertical; }
+            .cp-status { font-size: 12.5px; padding: 9px 11px; border-radius: 8px; background: #111316; border: 1px solid rgba(240, 244, 248, 0.1); color: #9aa4b2; }
+            .cp-status.ok { border-color: rgba(110, 201, 50, 0.45); color: #84db48; }
             .cp-status.err { border-color: rgba(229, 72, 77, 0.45); color: #ff8b8f; }
-            .cp-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-            .cp-btn-primary { height: 40px; padding: 0 18px; border-radius: 8px; border: 0; background: #82e619; color: #091403; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+            .cp-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+            .cp-btn-primary { height: 38px; padding: 0 16px; border-radius: 8px; border: 0; background: #f2f4f7; color: #0b0c0e; font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer; }
             .cp-btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
-            .cp-btn-secondary { height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid rgba(235, 242, 250, 0.14); background: #1e2631; color: #f0f4f8; font: inherit; font-size: 13.5px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
+            .cp-btn-secondary { height: 38px; padding: 0 12px; border-radius: 8px; border: 1px solid rgba(240, 244, 248, 0.14); background: #1f242b; color: #f2f4f7; font: inherit; font-size: 13px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
         `;
         document.head.appendChild(style);
     }

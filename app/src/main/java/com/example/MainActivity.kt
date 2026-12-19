@@ -18,6 +18,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -36,6 +37,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var webView: WebView
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private val updateExecutor = Executors.newSingleThreadExecutor()
+    @Volatile private var lastUpdateCheckMs = 0L
+    @Volatile private var updateDialogShowing = false
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -50,24 +53,48 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Ensure dark status bar icons are light and WebView respects Android 15+ system bar insets
+        // Draw edge-to-edge explicitly with physical top/bottom spacer Views so the status bar
+        // (clock, Wi-Fi, battery) and navigation bar NEVER overlap the Clipz header on any Android ROM.
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        val rootContainer = FrameLayout(this).apply {
+        val fallbackStatusPx = getSystemBarHeightPx("status_bar_height")
+        val fallbackNavPx = getSystemBarHeightPx("navigation_bar_height")
+
+        val statusBarSpacer = android.view.View(this).apply {
             setBackgroundColor(Color.parseColor("#0b0c0e"))
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                fallbackStatusPx,
             )
         }
 
         webView = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#111316"))
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f,
             )
         }
-        rootContainer.addView(webView)
+
+        val navBarSpacer = android.view.View(this).apply {
+            setBackgroundColor(Color.parseColor("#0b0c0e"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                fallbackNavPx,
+            )
+        }
+
+        val rootContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0b0c0e"))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            addView(statusBarSpacer)
+            addView(webView)
+            addView(navBarSpacer)
+        }
         setContentView(rootContainer)
 
         WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -75,14 +102,18 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
 
-        // Pad the root container by status bar, nav bar, display cutout, and keyboard insets
-        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
-            val bars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or
-                    WindowInsetsCompat.Type.displayCutout() or
-                    WindowInsetsCompat.Type.ime(),
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, insets ->
+            val sysBars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            val imeInsets = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val topPx = maxOf(sysBars.top, fallbackStatusPx)
+            val bottomPx = maxOf(sysBars.bottom, imeInsets.bottom)
+            statusBarSpacer.layoutParams = statusBarSpacer.layoutParams.apply { height = topPx }
+            navBarSpacer.layoutParams = navBarSpacer.layoutParams.apply { height = bottomPx }
+            rootContainer.setPadding(sysBars.left, 0, sysBars.right, 0)
+            statusBarSpacer.requestLayout()
+            navBarSpacer.requestLayout()
             WindowInsetsCompat.CONSUMED
         }
         ViewCompat.requestApplyInsets(rootContainer)
@@ -96,7 +127,7 @@ class MainActivity : ComponentActivity() {
         ws.useWideViewPort = true
         ws.loadWithOverviewMode = true
         ws.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        ws.userAgentString = "${ws.userAgentString} ClipzAndroidApp/1.4"
+        ws.userAgentString = "${ws.userAgentString} ClipzAndroidApp/${BuildConfig.VERSION_NAME}"
 
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
@@ -172,13 +203,30 @@ class MainActivity : ComponentActivity() {
 
         val initialUrl = extractSharedRoute(intent) ?: CLIPZ_WEB_URL
         webView.loadUrl(initialUrl)
-        checkForAppUpdate()
+        checkForAppUpdate(force = true)
     }
 
-    private fun checkForAppUpdate() {
+    override fun onResume() {
+        super.onResume()
+        checkForAppUpdate(force = false)
+    }
+
+    private fun getSystemBarHeightPx(resName: String): Int {
+        val id = resources.getIdentifier(resName, "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else 0
+    }
+
+    private fun checkForAppUpdate(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastUpdateCheckMs < 60_000L) return
+        if (updateDialogShowing) return
+        lastUpdateCheckMs = now
         updateExecutor.execute {
             try {
-                val req = Request.Builder().url("$CLIPZ_WEB_URL/app-version.json").build()
+                val req = Request.Builder()
+                    .url("$CLIPZ_WEB_URL/app-version.json?t=$now")
+                    .header("Cache-Control", "no-cache")
+                    .build()
                 OkHttpClient().newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@execute
                     val json = JSONObject(resp.body?.string().orEmpty())
@@ -188,16 +236,19 @@ class MainActivity : ComponentActivity() {
                     val notes = json.optString("notes", "A newer version of Clipz is ready.")
                     if (remoteCode > BuildConfig.VERSION_CODE && apkUrl.startsWith("https://")) {
                         runOnUiThread {
-                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            if (isFinishing || isDestroyed || updateDialogShowing) return@runOnUiThread
+                            updateDialogShowing = true
                             AlertDialog.Builder(this)
                                 .setTitle("Clipz v$remoteName Available")
-                                .setMessage(notes)
+                                .setMessage("You're on v${BuildConfig.VERSION_NAME}.\n\n$notes")
                                 .setPositiveButton("Update Now") { _, _ ->
+                                    updateDialogShowing = false
                                     try {
-                                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl)))
+                                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$apkUrl?t=$now")))
                                     } catch (_: Exception) {}
                                 }
-                                .setNegativeButton("Later", null)
+                                .setNegativeButton("Later") { _, _ -> updateDialogShowing = false }
+                                .setOnDismissListener { updateDialogShowing = false }
                                 .show()
                         }
                     }

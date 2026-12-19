@@ -1440,48 +1440,55 @@ async function shareClip(title, url) {
     const status = document.getElementById('share-video-status');
     const shareButton = document.getElementById('share-video-action');
     const downloadButton = document.getElementById('download-shared-video');
-    status.textContent = 'Preparing the video file...';
-    shareButton.hidden = true;
-    shareButton.disabled = true;
     downloadButton.disabled = false;
 
-    try {
-        const response = await fetch(getDirectDownloadUrl(currentShareUrl, currentShareTitle));
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const blob = await response.blob();
-        const safeTitle = currentShareTitle.replace(/[^a-zA-Z0-9_\-]/gi, '_').toLowerCase();
-        currentShareFile = new File([blob], `${safeTitle || 'clip'}.mp4`, { type: 'video/mp4' });
+    // Never stall the popup re-downloading the entire MP4 on open.
+    // On Android WebView / desktop, Web Share for files isn't supported — show instant actions right away!
+    const isNativeWebView = Boolean(window.ClipzNative) || /wv\)|ClipzAndroidApp/i.test(navigator.userAgent || '');
+    const hasNativeShare = typeof navigator.share === 'function' && !isNativeWebView;
 
-        let canShareFile = false;
-        try {
-            canShareFile = Boolean(navigator.share && navigator.canShare && navigator.canShare({ files: [currentShareFile] }));
-        } catch (_) {
-            canShareFile = false;
-        }
-
-        if (canShareFile) {
-            status.textContent = 'The video is ready. Tap Share video to send the MP4 file.';
-            shareButton.hidden = false;
-            shareButton.disabled = false;
-        } else {
-            status.textContent = 'This browser cannot share video files directly. Download the MP4, then share it from your Files or Photos app.';
-        }
-    } catch (error) {
-        console.error('Could not prepare video for sharing:', error);
-        status.textContent = 'Could not prepare the video for sharing. You can still download the MP4 file.';
+    if (hasNativeShare) {
+        status.textContent = 'Post straight to X, TikTok, or Shorts — or share via phone apps.';
+        shareButton.hidden = false;
+        shareButton.disabled = false;
+    } else {
+        status.textContent = 'Post directly to X, TikTok, or Shorts — or download the MP4 to share anywhere.';
+        shareButton.hidden = true;
+        shareButton.disabled = true;
     }
 }
 
 async function sharePreparedVideo() {
-    if (!currentShareFile || !navigator.share) return;
+    if (!currentShareUrl || !navigator.share) return;
+    const status = document.getElementById('share-video-status');
+    const btn = document.getElementById('share-video-action');
+    if (btn) btn.disabled = true;
     try {
-        await navigator.share({ title: currentShareTitle, files: [currentShareFile] });
+        if (!currentShareFile && navigator.canShare) {
+            status.textContent = 'Fetching MP4 for phone share sheet...';
+            const resp = await fetch(getDirectDownloadUrl(currentShareUrl, currentShareTitle));
+            if (resp.ok) {
+                const blob = await resp.blob();
+                const safeTitle = currentShareTitle.replace(/[^a-zA-Z0-9_\-]/gi, '_').toLowerCase();
+                const file = new File([blob], `${safeTitle || 'clip'}.mp4`, { type: 'video/mp4' });
+                if (navigator.canShare({ files: [file] })) {
+                    currentShareFile = file;
+                }
+            }
+        }
+        if (currentShareFile) {
+            await navigator.share({ title: currentShareTitle, files: [currentShareFile] });
+        } else {
+            await navigator.share({ title: currentShareTitle, url: currentShareUrl });
+        }
         closePublishModalForce();
     } catch (error) {
         if (error.name !== 'AbortError') {
             console.error('Video sharing failed:', error);
-            document.getElementById('share-video-status').textContent = 'Sharing was not available. Download the MP4 and share it from your device.';
+            status.textContent = 'Download the MP4 to share it from your Gallery or Files app.';
         }
+    } finally {
+        if (btn) btn.disabled = false;
     }
 }
 
