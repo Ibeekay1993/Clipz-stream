@@ -141,6 +141,15 @@ async function inspectVideoUrl(url) {
     showStatus("Inspecting video link & available formats...", false, true);
 
     try {
+        if (window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && window.ClipzAppBridge.isYouTubeUrl(url)) {
+            showStatus("Inspecting YouTube directly on your phone (zero proxy blocks)...", false, true);
+            const data = await window.ClipzAppBridge.inspectYouTube(url);
+            currentInspectedMedia = data;
+            saveToDownloadHistory(data);
+            renderMediaPreview(data);
+            showStatus("Ready on your device! Choose MP4 or MP3 below.", false, false);
+            return;
+        }
         const res = await fetch(`${MODAL_BASE_URL}/api/downloader/inspect`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -239,6 +248,15 @@ async function downloadMediaOption(qualityId, btnEl) {
     showStatus("Preparing your download on the server...", false, true);
 
     try {
+        const targetUrl = currentInspectedMedia.url || currentInspectedMedia.webpage_url;
+        if (window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && window.ClipzAppBridge.isYouTubeUrl(targetUrl)) {
+            showStatus("Downloading YouTube directly on your phone...", false, true);
+            const res = await window.ClipzAppBridge.downloadYouTube(targetUrl, qualityId, (_pct, msg) => {
+                if (msg) showStatus(msg, false, true);
+            });
+            showStatus(`Saved to phone: ${res.saved_to || res.filename}`, false, false);
+            return;
+        }
         const res = await fetch(`${MODAL_BASE_URL}/api/downloader/fetch`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },

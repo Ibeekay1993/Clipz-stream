@@ -669,6 +669,26 @@ async function handleYoutubeSubmit(event) {
     const trackingMode = document.getElementById('tracking-mode') ? document.getElementById('tracking-mode').value : 'smart';
     showProgress("Preparing your video...", 5);
     try {
+        if (window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && window.ClipzAppBridge.isYouTubeUrl(url)) {
+            const authHeader = (getAuthHeaders().Authorization || '').replace(/^Bearer\s+/i, '');
+            const nativeData = await window.ClipzAppBridge.clipYouTubeOnDevice(
+                {
+                    url,
+                    numClips,
+                    clipDuration,
+                    captionStyle: selectedCaptionStyle,
+                    aspectRatio,
+                    trackingMode,
+                    burnCaptions: burnCaptionsEnabled,
+                    authToken: authHeader,
+                },
+                (pct, msg) => showProgress(msg || "Fetching YouTube on phone...", pct || 15),
+            );
+            const nativeJobId = nativeData.job_id;
+            if (!nativeJobId) throw new Error("Invalid response from processing engine.");
+            pollJobStatus(nativeJobId);
+            return;
+        }
         const response = await fetch(`${MODAL_BASE_URL}/api/jobs/create`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },

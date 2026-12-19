@@ -1,0 +1,81 @@
+// Clipz Android Native Bridge (connects web UI to on-device youtubedl-android inside the Clipz APK)
+(() => {
+    const pending = new Map();
+    let progressHandler = null;
+    let seq = 0;
+
+    window.__clipzNativeResolve = (id, jsonStr) => {
+        const entry = pending.get(id);
+        if (!entry) return;
+        pending.delete(id);
+        try {
+            entry.resolve(JSON.parse(jsonStr));
+        } catch {
+            entry.resolve({ ok: true, raw: jsonStr });
+        }
+    };
+
+    window.__clipzNativeReject = (id, errMsg) => {
+        const entry = pending.get(id);
+        if (!entry) return;
+        pending.delete(id);
+        entry.reject(new Error(errMsg || "On-device YouTube operation failed."));
+    };
+
+    window.__clipzNativeProgress = (percent, message) => {
+        if (typeof progressHandler === "function") {
+            try { progressHandler(percent, message); } catch {}
+        }
+    };
+
+    function isAvailable() {
+        return typeof window.ClipzNative === "object" && window.ClipzNative !== null;
+    }
+
+    function isYouTubeUrl(url) {
+        try {
+            const h = new URL(String(url || "").trim()).hostname.toLowerCase();
+            return h.includes("youtube.com") || h.includes("youtu.be") || h.includes("youtube-nocookie.com");
+        } catch {
+            return false;
+        }
+    }
+
+    function callNative(fnName, args, onProgress) {
+        if (!isAvailable() || typeof window.ClipzNative[fnName] !== "function") {
+            return Promise.reject(new Error("Clipz Android native engine is not available."));
+        }
+        progressHandler = onProgress || null;
+        const id = `cb_${++seq}_${Date.now()}`;
+        return new Promise((resolve, reject) => {
+            pending.set(id, { resolve, reject });
+            try {
+                window.ClipzNative[fnName](id, ...args);
+            } catch (e) {
+                pending.delete(id);
+                reject(e);
+            }
+        });
+    }
+
+    window.ClipzAppBridge = {
+        isAvailable,
+        isYouTubeUrl,
+        inspectYouTube: (url) => callNative("inspectYouTube", [url]),
+        downloadYouTube: (url, quality, onProgress) => callNative("downloadYouTube", [url, quality], onProgress),
+        clipYouTubeOnDevice: (opts, onProgress) => callNative(
+            "clipYouTubeOnDevice",
+            [
+                opts.url,
+                Number(opts.numClips || 3),
+                String(opts.clipDuration || "auto"),
+                String(opts.captionStyle || "neon"),
+                String(opts.aspectRatio || "9:16"),
+                String(opts.trackingMode || "smart"),
+                Boolean(opts.burnCaptions !== false),
+                String(opts.authToken || ""),
+            ],
+            onProgress,
+        ),
+    };
+})();

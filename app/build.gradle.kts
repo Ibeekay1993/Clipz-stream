@@ -55,6 +55,11 @@ android {
     compose = true
     buildConfig = true
   }
+  packaging {
+    jniLibs {
+      useLegacyPackaging = true
+    }
+  }
 
   // composeOptions {
   //   kotlinCompilerExtensionVersion = "1.5.15"
@@ -106,6 +111,8 @@ dependencies {
   implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
+  implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
+  implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)
 
