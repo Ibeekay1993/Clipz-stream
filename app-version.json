@@ -1,0 +1,6 @@
+{
+  "versionCode": 3,
+  "versionName": "1.2",
+  "apkUrl": "https://studio.claimspilot.online/clipz-android.apk",
+  "notes": "Fixes Android 15/16 status bar overlap and adds automatic update prompts."
+}

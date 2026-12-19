@@ -713,11 +713,25 @@ button:focus-visible {
         font-size: 11px;
     }
     .stage-body {
-        grid-template-columns: minmax(0, 1fr);
+        grid-template-columns: 92px minmax(0, 1fr);
         gap: 8px;
     }
     .monitor-frame {
+        display: flex;
+        padding: 4px;
+        gap: 4px;
+    }
+    .monitor-aspect {
+        min-height: 112px;
+        padding: 5px;
+    }
+    .monitor-crop-guides,
+    .monitor-footer {
         display: none;
+    }
+    .monitor-caption {
+        font-size: 9.5px;
+        padding: 4px;
     }
     .cut-row:nth-child(4) {
         display: none;

@@ -1,12 +1,14 @@
 package com.example
 
 import android.annotation.SuppressLint
+import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -15,16 +17,25 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
 import java.net.URLEncoder
+import java.util.concurrent.Executors
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var webView: WebView
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private val updateExecutor = Executors.newSingleThreadExecutor()
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -39,10 +50,35 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // Ensure dark status bar icons are light and WebView respects Android 15+ system bar insets
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+
+        val rootContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#0b0c0e"))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+
         webView = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#111316"))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
         }
-        setContentView(webView)
+        rootContainer.addView(webView)
+        setContentView(rootContainer)
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
 
         val ws: WebSettings = webView.settings
         ws.javaScriptEnabled = true
@@ -129,6 +165,40 @@ class MainActivity : ComponentActivity() {
 
         val initialUrl = extractSharedRoute(intent) ?: CLIPZ_WEB_URL
         webView.loadUrl(initialUrl)
+        checkForAppUpdate()
+    }
+
+    private fun checkForAppUpdate() {
+        updateExecutor.execute {
+            try {
+                val req = Request.Builder().url("$CLIPZ_WEB_URL/app-version.json").build()
+                OkHttpClient().newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@execute
+                    val json = JSONObject(resp.body?.string().orEmpty())
+                    val remoteCode = json.optInt("versionCode", 0)
+                    val remoteName = json.optString("versionName", "")
+                    val apkUrl = json.optString("apkUrl", "$CLIPZ_WEB_URL/clipz-android.apk")
+                    val notes = json.optString("notes", "A newer version of Clipz is ready.")
+                    if (remoteCode > BuildConfig.VERSION_CODE && apkUrl.startsWith("https://")) {
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            AlertDialog.Builder(this)
+                                .setTitle("Clipz v$remoteName Available")
+                                .setMessage(notes)
+                                .setPositiveButton("Update Now") { _, _ ->
+                                    try {
+                                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl)))
+                                    } catch (_: Exception) {}
+                                }
+                                .setNegativeButton("Later", null)
+                                .show()
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Silent if offline
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
