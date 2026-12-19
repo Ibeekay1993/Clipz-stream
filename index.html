@@ -30,7 +30,7 @@
                 <script>if (window.ClipzNative) { var b = document.getElementById('hero-apk-btn'); if (b) b.style.display = 'none'; }</script>
             </div>
 
-            <!-- The Moment: a tactile NLE timeline + 9:16 vertical crop monitor -->
+            <!-- The Moment: a tactile NLE timeline + real 9:16 vertical studio monitor -->
             <div class="hero-stage" aria-label="Clipz Studio editing preview">
                 <div class="stage-bar">
                     <div class="stage-file">
@@ -40,7 +40,7 @@
                     <div class="stage-meta">
                         <span>9:16</span>
                         <span>30 fps</span>
-                        <span class="mono-live">00:14.08</span>
+                        <span class="mono-live" id="hero-timecode">00:14.08</span>
                     </div>
                 </div>
 
@@ -48,50 +48,51 @@
                     <!-- 9:16 Frame Monitor -->
                     <div class="monitor-frame">
                         <div class="monitor-aspect">
-                            <div class="monitor-subject" aria-hidden="true"></div>
+                            <img class="monitor-photo" src="/hero-podcast-frame.jpg" alt="Vertical 9:16 framed podcast speaker with active face tracking" loading="eager">
+                            <div class="monitor-scrim" aria-hidden="true"></div>
                             <div class="monitor-crop-guides" aria-hidden="true">
-                                <span class="crop-tag">Active speaker</span>
+                                <span class="crop-tag">Face track · 9:16</span>
                             </div>
-                            <div class="monitor-caption" style="position: relative; z-index: 1;">
+                            <div class="monitor-caption" id="hero-monitor-caption">
                                 <span class="cap-dim">Most people</span> <span class="cap-active">quit right</span> <span class="cap-dim">before it clicks</span>
                             </div>
                         </div>
                         <div class="monitor-footer">
-                            <span>Clip 01</span>
-                            <span>00:14 — 00:46</span>
+                            <span id="hero-clip-label">Clip 01</span>
+                            <span id="hero-clip-range">00:14 — 00:46</span>
                         </div>
                     </div>
 
                     <!-- Cut List & Timeline -->
-                    <div class="stage-cuts">
+                    <div class="stage-cuts" id="hero-cut-list">
                         <div class="cuts-head">
                             <span>Selected cuts</span>
                             <span>3 clips</span>
                         </div>
-                        <div class="cut-row active">
+                        <button type="button" class="cut-row active" data-cut="0" data-time="00:14.08" data-range="00:14 — 00:46" data-label="Clip 01" data-playhead="14%" data-caption='<span class="cap-dim">Most people</span> <span class="cap-active">quit right</span> <span class="cap-dim">before it clicks</span>'>
                             <span class="cut-index">01</span>
                             <div class="cut-info">
                                 <span class="cut-title">Why pacing beats length</span>
                                 <span class="cut-time">00:14 — 00:46 · 32s</span>
                             </div>
                             <span class="cut-score">9.2</span>
-                        </div>
-                        <div class="cut-row">
+                        </button>
+                        <button type="button" class="cut-row" data-cut="1" data-time="04:12.19" data-range="04:12 — 04:49" data-label="Clip 02" data-playhead="44%" data-caption='<span class="cap-dim">Keep the speaker</span> <span class="cap-active">dead center</span> <span class="cap-dim">on every cut</span>'>
                             <span class="cut-index">02</span>
                             <div class="cut-info">
                                 <span class="cut-title">The framing mistake</span>
                                 <span class="cut-time">04:12 — 04:49 · 37s</span>
                             </div>
                             <span class="cut-score">8.7</span>
-                        </div>
-                        <div class="cut-row">
+                        </button>
+                        <button type="button" class="cut-row" data-cut="2" data-time="11:05.04" data-range="11:05 — 11:38" data-label="Clip 03" data-playhead="79%" data-caption='<span class="cap-dim">Clean audio</span> <span class="cap-active">holds attention</span> <span class="cap-dim">longer than 4K</span>'>
                             <span class="cut-index">03</span>
                             <div class="cut-info">
                                 <span class="cut-title">Audio before camera</span>
                                 <span class="cut-time">11:05 — 11:38 · 33s</span>
                             </div>
                             <span class="cut-score">8.4</span>
-                        </div>
+                        </button>
                     </div>
                 </div>
 
@@ -104,16 +105,42 @@
                         <span>12:00</span>
                     </div>
                     <div class="timeline-track">
-                        <div class="track-seg active" style="left: 4%; width: 22%;"></div>
-                        <div class="track-seg" style="left: 34%; width: 22%;"></div>
-                        <div class="track-seg" style="left: 72%; width: 18%;"></div>
+                        <div class="track-seg active" data-seg="0" style="left: 4%; width: 22%;"></div>
+                        <div class="track-seg" data-seg="1" style="left: 34%; width: 22%;"></div>
+                        <div class="track-seg" data-seg="2" style="left: 72%; width: 18%;"></div>
                         <span class="wf-bar" style="height: 30%;"></span><span class="wf-bar hot" style="height: 62%;"></span><span class="wf-bar hot" style="height: 82%;"></span><span class="wf-bar hot" style="height: 55%;"></span><span class="wf-bar hot" style="height: 76%;"></span><span class="wf-bar hot" style="height: 44%;"></span>
                         <span class="wf-bar" style="height: 26%;"></span><span class="wf-bar" style="height: 38%;"></span><span class="wf-bar" style="height: 50%;"></span><span class="wf-bar" style="height: 68%;"></span><span class="wf-bar" style="height: 46%;"></span><span class="wf-bar" style="height: 60%;"></span>
                         <span class="wf-bar" style="height: 32%;"></span><span class="wf-bar" style="height: 24%;"></span><span class="wf-bar" style="height: 48%;"></span><span class="wf-bar" style="height: 72%;"></span><span class="wf-bar" style="height: 54%;"></span><span class="wf-bar" style="height: 36%;"></span>
-                        <div class="playhead" style="left: 14%;"></div>
+                        <div class="playhead" id="hero-playhead" style="left: 14%;"></div>
                     </div>
                 </div>
             </div>
+            <script>
+                (function () {
+                    const list = document.getElementById('hero-cut-list');
+                    if (!list) return;
+                    list.querySelectorAll('.cut-row').forEach((row) => {
+                        row.addEventListener('click', () => {
+                            list.querySelectorAll('.cut-row').forEach((r) => r.classList.remove('active'));
+                            row.classList.add('active');
+                            const idx = row.dataset.cut;
+                            document.querySelectorAll('.timeline-track .track-seg').forEach((seg) => {
+                                seg.classList.toggle('active', seg.dataset.seg === idx);
+                            });
+                            const tc = document.getElementById('hero-timecode');
+                            const cap = document.getElementById('hero-monitor-caption');
+                            const lbl = document.getElementById('hero-clip-label');
+                            const rng = document.getElementById('hero-clip-range');
+                            const ph = document.getElementById('hero-playhead');
+                            if (tc) tc.textContent = row.dataset.time;
+                            if (cap) cap.innerHTML = row.dataset.caption;
+                            if (lbl) lbl.textContent = row.dataset.label;
+                            if (rng) rng.textContent = row.dataset.range;
+                            if (ph) ph.style.left = row.dataset.playhead;
+                        });
+                    });
+                })();
+            </script>
         </section>
 
         <!-- Three Tools — Crisp, scannable cards with spec pills -->
