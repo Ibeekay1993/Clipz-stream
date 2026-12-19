@@ -1365,37 +1365,59 @@ def transcribe(video_path: str) -> List[dict]:
     return words
 
 def semantic_chunks(words: List[dict], min_sec: float = 28.0, max_sec: float = 60.0) -> List[Chunk]:
-    if not words: return []
+    if not words:
+        return []
     chunks: List[Chunk] = []
     buf: List[dict] = []
-    c_start = words[0]["startMs"]
+    c_start: Optional[int] = None
     last_end = words[0]["endMs"]
 
-    def flush():
-        if buf:
-            dur = (buf[-1]["endMs"] - buf[0]["startMs"]) / 1000.0
-            if dur >= max(5.0, min_sec * 0.3):
-                chunks.append(Chunk(
-                    start=buf[0]["startMs"] / 1000.0,
-                    end=buf[-1]["endMs"] / 1000.0,
-                    text=" ".join(w["word"] for w in buf),
-                    words=list(buf)
-                ))
+    def flush_slice(slice_words: List[dict]):
+        if not slice_words:
+            return
+        dur = (slice_words[-1]["endMs"] - slice_words[0]["startMs"]) / 1000.0
+        if dur >= max(5.0, min_sec * 0.3):
+            # Subtle natural breath padding so first/last syllable is never clipped abruptly
+            padded_start = max(0.0, (slice_words[0]["startMs"] / 1000.0) - 0.22)
+            padded_end = (slice_words[-1]["endMs"] / 1000.0) + 0.32
+            chunks.append(Chunk(
+                start=padded_start,
+                end=padded_end,
+                text=" ".join(w["word"] for w in slice_words),
+                words=list(slice_words),
+            ))
 
     for w in words:
+        if c_start is None:
+            c_start = w["startMs"]
         buf.append(w)
         dur_s = (w["endMs"] - c_start) / 1000.0
         gap = w["startMs"] - last_end
         ends_sentence = w["word"].endswith((".", "!", "?"))
 
-        # Only split once we reach the desired duration target and find a sentence end or pause
-        if (dur_s >= min_sec and (ends_sentence or gap > 1200)) or (dur_s >= max_sec):
-            flush()
+        if dur_s >= min_sec and (ends_sentence or gap > 900):
+            flush_slice(buf)
             buf = []
-            c_start = w["endMs"]
+            c_start = None
+        elif dur_s >= max_sec:
+            # Look back up to 14 words for a clean sentence boundary or pause so we never chop mid-sentence
+            split_idx = len(buf)
+            lookback_start = max(1, len(buf) - 14)
+            for back_i in range(len(buf) - 1, lookback_start - 1, -1):
+                cand_dur = (buf[back_i - 1]["endMs"] - c_start) / 1000.0
+                if cand_dur < max(8.0, min_sec * 0.5):
+                    break
+                prev_word = buf[back_i - 1]["word"]
+                pause_ms = buf[back_i]["startMs"] - buf[back_i - 1]["endMs"]
+                if prev_word.endswith((".", "!", "?")) or pause_ms > 550:
+                    split_idx = back_i
+                    break
+            flush_slice(buf[:split_idx])
+            buf = buf[split_idx:]
+            c_start = buf[0]["startMs"] if buf else None
         last_end = w["endMs"]
 
-    flush()
+    flush_slice(buf)
     return chunks
 
 def score(c: Chunk, min_sec: float = 15.0, max_sec: float = 125.0) -> Chunk:
@@ -1849,7 +1871,10 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
             has_audio = info.get("audio_streams", 0) > 0
         except Exception:
             has_audio = True
-        audio_args = ["-af", "asetpts=PTS-STARTPTS", "-c:a", "aac", "-b:a", "256k", "-ar", "48000"] if has_audio else ["-an"]
+        audio_args = [
+            "-af", "asetpts=PTS-STARTPTS,loudnorm=I=-16:TP=-1.5:LRA=11",
+            "-c:a", "aac", "-b:a", "256k", "-ar", "48000"
+        ] if has_audio else ["-an"]
         cmd = [
             resolve_media_binary("FFMPEG_BINARY", "ffmpeg"), "-y", "-hide_banner", "-loglevel", "error",
             "-threads", "2",
@@ -2007,30 +2032,49 @@ Return ONLY a JSON object with key "clips". Each clip must have:
         return []
 
 def llama_analyze_chunks(chunks: List[Chunk], n: int) -> List[dict]:
-    """Call Groq Llama-3-70B to score clips and write catchy viral headlines"""
+    """Call Groq Llama-3.3-70B (with fast 8B fallback) to select the strongest standalone clips."""
     client = Groq(api_key=os.getenv("GROQ_API_KEY"))
-    payload_chunks = [{"id": idx, "start": round(c.start, 1), "end": round(c.end, 1), "duration": round(c.duration, 1), "text": c.text} for idx, c in enumerate(chunks)]
+    # For long videos (e.g. 1-2h podcasts), pre-rank to top 40 candidates so prompt stays fast & inside context limits
+    indexed = list(enumerate(chunks))
+    if len(indexed) > 40:
+        scored_pairs = [(idx, score(Chunk(c.start, c.end, c.text, c.words)).score) for idx, c in indexed]
+        top_ids = {idx for idx, _ in sorted(scored_pairs, key=lambda x: -x[1])[:40]}
+        indexed = [(idx, c) for idx, c in indexed if idx in top_ids]
+
+    payload_chunks = [
+        {"id": idx, "start": round(c.start, 1), "end": round(c.end, 1), "duration": round(c.duration, 1), "text": c.text[:700]}
+        for idx, c in indexed
+    ]
     prompt = f"""
-You are an elite viral video editor for TikTok, Instagram Reels, and YouTube Shorts.
-Analyze these transcript chunks and select EXACTLY {n} viral clips. YOU MUST RETURN EXACTLY {n} CLIPS.
-Choose segments that have high-retention hooks, emotional spikes, or contrarian opinions.
+You are a senior short-form video editor selecting the best standalone clips for TikTok, Reels, and YouTube Shorts.
+Select EXACTLY {n} distinct, non-overlapping clips from the transcript chunks below.
+Prioritize:
+1. Strong opening hook in the first 3 seconds (bold claim, question, story turn, or clear takeaway).
+2. Complete, self-contained thought that makes sense without watching the rest of the video.
+3. Avoid intros ("welcome back"), sponsor reads, and outros ("like and subscribe").
 
 TRANSCRIPT CHUNKS:
 {json.dumps(payload_chunks, indent=2)}
 
-Return ONLY JSON: {{"clips": [{{"chunk_id": int, "title": str, "viralScore": int, "hookType": str, "viralReason": str}}]}}
+Return ONLY valid JSON:
+{{"clips": [{{"chunk_id": int, "title": "crisp 4-7 word title", "viralScore": int (75-99), "hookType": "Secret|Revelation|Story|Contrarian|Tutorial|Curiosity|Emotional|Warning", "viralReason": "1 concise sentence explaining why this moment holds retention"}}]}}
 """
-    try:
-        resp = client.chat.completions.create(
-            model="llama-3.1-8b-instant",
-            messages=[{"role": "user", "content": prompt}],
-            response_format={"type": "json_object"}
-        )
-        data = json.loads(resp.choices[0].message.content)
-        return data.get("clips", [])
-    except Exception as e:
-        logger.error(f"Groq Llama-3 analysis error: {e}")
-        return []
+    primary_model = os.getenv("CLIPZ_SELECTOR_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile"
+    for model_name in (primary_model, "llama-3.1-8b-instant"):
+        try:
+            resp = client.chat.completions.create(
+                model=model_name,
+                messages=[{"role": "user", "content": prompt}],
+                response_format={"type": "json_object"},
+                temperature=0.3,
+            )
+            data = json.loads(resp.choices[0].message.content)
+            clips = data.get("clips", [])
+            if clips:
+                return clips
+        except Exception as e:
+            logger.warning(f"Groq {model_name} clip analysis error: {e}")
+    return []
 
 def run_ai_selector_with_timeout(label: str, fn, chunks: List[Chunk], n: int, timeout_sec: int) -> List[dict]:
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -2194,16 +2238,21 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
         ai_analysis = []
     chosen_chunks = []
     if ai_analysis:
+        seen_cids = set()
         for la in ai_analysis:
-            cid = la.get("chunk_id", 0)
-            if 0 <= cid < len(chunks):
+            try:
+                cid = int(la.get("chunk_id", -1))
+            except (TypeError, ValueError):
+                continue
+            if 0 <= cid < len(chunks) and cid not in seen_cids:
+                seen_cids.add(cid)
                 c = chunks[cid]
-                c.score = la.get("viralScore", 85)
-                c.hook = la.get("hookType", "General")
-                c.reasons = [la.get("viralReason", "High-engagement viral hook")]
-                c.broll_query = la.get("brollQuery", "")
-                c.text = la.get("title", c.title()) # Override title
-                chosen_chunks.append((c, la.get("title", c.title())))
+                c.score = int(la.get("viralScore") or 85)
+                c.hook = str(la.get("hookType") or "General")
+                c.reasons = [str(la.get("viralReason") or "High-engagement viral hook")]
+                c.broll_query = str(la.get("brollQuery") or "")
+                chosen_title = str(la.get("title") or c.title()).strip() or c.title()
+                chosen_chunks.append((c, chosen_title))
 
     if len(chosen_chunks) < n:
         scored = [score(c, min_sec=min_sec, max_sec=max_sec) for c in chunks]
@@ -2211,7 +2260,7 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
         for hc, htitle in heuristic_chosen:
             if len(chosen_chunks) >= n:
                 break
-            if not any(cc[0].text == hc.text for cc in chosen_chunks):
+            if not any(max(cc[0].start, hc.start) < min(cc[0].end, hc.end) for cc in chosen_chunks):
                 chosen_chunks.append((hc, htitle))
 
     chosen_chunks = fill_requested_chunks(chosen_chunks, n, candidates=chunks)
@@ -2268,7 +2317,7 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
             try:
                 logger.info(f"Retrying clip {idx + 1} with basic centered crop...")
                 ass_path = fpath + ".ass"
-                basic_filter = vertical_quality_filter('(in_w-out_w)/2')
+                basic_filter = quality_frame_filter('(in_w-out_w)/2', aspect_ratio=aspect_ratio)
                 if burn_captions:
                     if not chunk.words:
                         raise Exception("Captions were requested, but no timestamped words were available.")
@@ -2280,7 +2329,7 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
                     resolve_media_binary("FFMPEG_BINARY", "ffmpeg"), "-y", "-hide_banner", "-loglevel", "error",
                     "-ss", str(max(0.0, chunk.start)), "-i", vpath, "-t", str(chunk.duration),
                     "-vf", basic_filter, *render_quality_args(),
-                    "-af", "asetpts=PTS-STARTPTS", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-movflags", "+faststart", "-pix_fmt", "yuv420p", fpath
+                    "-af", "asetpts=PTS-STARTPTS,loudnorm=I=-16:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-movflags", "+faststart", "-pix_fmt", "yuv420p", fpath
                 ]
                 subprocess.run(cmd, capture_output=True, text=True, check=True)
                 if os.path.exists(ass_path):
@@ -2288,8 +2337,8 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
                         os.remove(ass_path)
                     except OSError as cleanup_error:
                         logger.warning(f"Could not remove subtitle temp file {ass_path}: {cleanup_error}")
-                clip_url = f"/clips/{fname}"
-                if user_id and access_token:
+                clip_url = upload_clip_to_r2(fpath, folder=user_id if user_id else "guest") or f"/clips/{fname}"
+                if clip_url.startswith("/clips/") and user_id and access_token:
                     pub = upload_user_clip_to_supabase(fpath, user_id, access_token)
                     if pub: clip_url = pub
                 if clip_url.startswith("/clips/"):
@@ -2814,6 +2863,8 @@ async def upload_video_api(request: Request, background_tasks: BackgroundTasks, 
     enforce_rate_limit(request, "upload", max_requests=10, window_seconds=60)
     base = str(request.base_url).rstrip("/")
     verified_user_id, access_token = verify_request_user(request, user_id)
+    enforce_daily_quota(request, "clipping", user_id=verified_user_id, guest_limit=GUEST_DAILY_CLIP_LIMIT, user_limit=USER_DAILY_CLIP_LIMIT)
+    maybe_schedule_storage_sweep()
     ext = (os.path.splitext(file.filename or "")[1] or ".mp4").lower()
     if ext not in ALLOWED_UPLOAD_EXTENSIONS:
         raise HTTPException(status_code=415, detail="Unsupported file format. Please upload an MP4, MKV, WEBM, or MOV video.")

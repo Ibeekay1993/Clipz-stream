@@ -57,6 +57,25 @@ class ClipSelectionTests(unittest.TestCase):
         self.assertEqual(chunks[0].words, words)
         self.assertEqual(chunks[0].text, " ".join(word["word"] for word in words))
 
+    def test_semantic_chunks_splits_at_sentence_boundary_instead_of_mid_sentence(self):
+        # 20s first sentence (ends with '.') followed by a 15s second sentence that crosses max_sec=26
+        words = []
+        t = 1000
+        for i in range(18):
+            w = f"first{i}." if i == 17 else f"first{i}"
+            words.append({"word": w, "startMs": t, "endMs": t + 900})
+            t += 1000
+        for i in range(15):
+            w = f"second{i}." if i == 14 else f"second{i}"
+            words.append({"word": w, "startMs": t, "endMs": t + 900})
+            t += 1000
+
+        chunks = semantic_chunks(words, min_sec=20.0, max_sec=26.0)
+        self.assertGreaterEqual(len(chunks), 2)
+        self.assertTrue(chunks[0].words[-1]["word"].endswith("."))
+        # Verify natural breath lead-in padding (starts slightly before first word's 1.0s mark)
+        self.assertLess(chunks[0].start, 1.0)
+
 
 class YouTubeUrlTests(unittest.TestCase):
     def test_extracts_id_from_live_share_url_with_tracking_query(self):
