@@ -25,6 +25,7 @@
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
     --sidebar-w: 248px;
     --topbar-h: 56px;
+    --clipz-safe-top: env(safe-area-inset-top, 0px);
 }
 
 * {
@@ -58,7 +59,7 @@ body.clipz-shell-body {
     height: 100vh;
     background: var(--bg-deep);
     border-right: 1px solid var(--hairline);
-    padding: 16px 12px;
+    padding: max(16px, var(--clipz-safe-top)) 12px 16px;
     display: flex;
     flex-direction: column;
     overflow-y: auto;
@@ -178,9 +179,9 @@ body.clipz-shell-body {
     position: sticky;
     top: 0;
     z-index: 40;
-    height: var(--topbar-h);
+    height: calc(var(--topbar-h) + var(--clipz-safe-top));
     width: 100%;
-    padding: 0 28px;
+    padding: var(--clipz-safe-top) 28px 0;
     background: rgba(16, 20, 26, 0.92);
     backdrop-filter: blur(12px);
     border-bottom: 1px solid var(--hairline);
@@ -291,7 +292,7 @@ body.clipz-shell-body {
     }
 
     .clipz-topbar {
-        padding: 0 14px;
+        padding: var(--clipz-safe-top) 14px 0;
     }
 
     .clipz-content {
@@ -312,7 +313,7 @@ body.clipz-shell-body {
 
 /* Safety offset for older Android APKs (< v1.5) that drew WebView under the status bar */
 body.clipz-old-apk .clipz-topbar {
-    padding-top: 38px;
+    padding-top: max(38px, var(--clipz-safe-top));
     height: auto;
     min-height: 92px;
     padding-bottom: 10px;
@@ -344,6 +345,7 @@ body.clipz-old-apk .clipz-topbar {
     color: var(--text-secondary);
 }
 .clipz-update-btn {
+    border: 0;
     height: 36px;
     padding: 0 14px;
     border-radius: 8px;
@@ -355,4 +357,9 @@ body.clipz-old-apk .clipz-topbar {
     display: inline-flex;
     align-items: center;
     white-space: nowrap;
+    cursor: pointer;
+}
+.clipz-update-btn:disabled {
+    opacity: 0.7;
+    cursor: wait;
 }

@@ -3,11 +3,16 @@ package com.example
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.Settings
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.URLUtil
@@ -39,6 +44,18 @@ class MainActivity : ComponentActivity() {
     private val updateExecutor = Executors.newSingleThreadExecutor()
     @Volatile private var lastUpdateCheckMs = 0L
     @Volatile private var updateDialogShowing = false
+    @Volatile private var updateDownloadId: Long? = null
+    private var pendingUpdateInstallUri: Uri? = null
+    private var awaitingInstallPermissionSettings = false
+    private var updateReceiverRegistered = false
+
+    private val updateDownloadReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
+            val downloadId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+            if (downloadId == updateDownloadId) handleUpdateDownloadComplete(downloadId)
+        }
+    }
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -52,6 +69,7 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        registerUpdateReceiver()
 
         // Draw edge-to-edge explicitly with physical top/bottom spacer Views so the status bar
         // (clock, Wi-Fi, battery) and navigation bar NEVER overlap the Clipz header on any Android ROM.
@@ -133,10 +151,15 @@ class MainActivity : ComponentActivity() {
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
 
         // Attach the on-device youtubedl-android bridge (used by studio.claimspilot.online)
-        val nativeBridge = ClipzNativeBridge(this, webView)
+        val nativeBridge = ClipzNativeBridge(this, webView, ::downloadAndInstallUpdate)
         webView.addJavascriptInterface(nativeBridge, "ClipzNative")
 
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                refreshWebUpdateBanner()
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return false
                 val host = (uri.host ?: "").lowercase()
@@ -208,7 +231,32 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (pendingUpdateInstallUri != null) {
+            if (awaitingInstallPermissionSettings) {
+                awaitingInstallPermissionSettings = false
+                if (
+                    Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                    packageManager.canRequestPackageInstalls()
+                ) {
+                    launchPendingUpdateInstaller()
+                } else {
+                    showUpdateDownloadError("Allow Clipz to install updates in Android settings, then tap Update now again.")
+                }
+            } else {
+                launchPendingUpdateInstaller()
+            }
+            return
+        }
         checkForAppUpdate(force = false)
+        refreshWebUpdateBanner()
+    }
+
+    override fun onDestroy() {
+        if (updateReceiverRegistered) {
+            unregisterReceiver(updateDownloadReceiver)
+            updateReceiverRegistered = false
+        }
+        super.onDestroy()
     }
 
     private fun getSystemBarHeightPx(resName: String): Int {
@@ -243,9 +291,7 @@ class MainActivity : ComponentActivity() {
                                 .setMessage("You're on v${BuildConfig.VERSION_NAME}.\n\n$notes")
                                 .setPositiveButton("Update Now") { _, _ ->
                                     updateDialogShowing = false
-                                    try {
-                                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$apkUrl?t=$now")))
-                                    } catch (_: Exception) {}
+                                    downloadAndInstallUpdate(apkUrl)
                                 }
                                 .setNegativeButton("Later") { _, _ -> updateDialogShowing = false }
                                 .setOnDismissListener { updateDialogShowing = false }
@@ -257,6 +303,135 @@ class MainActivity : ComponentActivity() {
                 // Silent if offline
             }
         }
+    }
+
+    private fun registerUpdateReceiver() {
+        val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(updateDownloadReceiver, filter, Context.RECEIVER_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(updateDownloadReceiver, filter)
+        }
+        updateReceiverRegistered = true
+    }
+
+    fun downloadAndInstallUpdate(apkUrl: String): Boolean {
+        val apkUri = Uri.parse(apkUrl)
+        if (
+            apkUri.scheme != "https" ||
+            apkUri.host != Uri.parse(CLIPZ_WEB_URL).host ||
+            (apkUri.port != -1 && apkUri.port != 443) ||
+            apkUri.userInfo != null ||
+            apkUri.path != "/clipz-android.apk"
+        ) {
+            showUpdateToast("The update link is invalid. Please try again.", Toast.LENGTH_LONG)
+            return false
+        }
+        if (updateDownloadId != null) {
+            showUpdateToast("Clipz update is already downloading.", Toast.LENGTH_SHORT)
+            return true
+        }
+
+        return try {
+            val request = DownloadManager.Request(apkUri).apply {
+                setMimeType("application/vnd.android.package-archive")
+                setTitle("Clipz Android update")
+                setDescription("Downloading the latest Clipz app")
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setDestinationInExternalFilesDir(
+                    this@MainActivity,
+                    Environment.DIRECTORY_DOWNLOADS,
+                    "Clipz-Android-update.apk",
+                )
+            }
+            val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+            updateDownloadId = manager.enqueue(request)
+            showUpdateToast("Downloading update. The installer will open when it is ready.", Toast.LENGTH_LONG)
+            true
+        } catch (e: Exception) {
+            android.util.Log.e(TAG, "Could not start app update download", e)
+            showUpdateToast("Could not start the update download. Please try again.", Toast.LENGTH_LONG)
+            false
+        }
+    }
+
+    private fun handleUpdateDownloadComplete(downloadId: Long) {
+        val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+        val cursor = manager.query(DownloadManager.Query().setFilterById(downloadId))
+        val status = cursor.use {
+            if (!it.moveToFirst()) return showUpdateDownloadError("Update download could not be found.")
+            it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+        }
+        updateDownloadId = null
+        if (status != DownloadManager.STATUS_SUCCESSFUL) {
+            showUpdateDownloadError("Update download failed. Check your connection and try again.")
+            return
+        }
+
+        pendingUpdateInstallUri = manager.getUriForDownloadedFile(downloadId)
+        if (pendingUpdateInstallUri == null) {
+            showUpdateDownloadError("The downloaded update could not be opened.")
+            return
+        }
+        launchPendingUpdateInstaller()
+    }
+
+    private fun launchPendingUpdateInstaller() {
+        val apkUri = pendingUpdateInstallUri ?: return
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()
+        ) {
+            try {
+                awaitingInstallPermissionSettings = true
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName"),
+                    )
+                )
+            } catch (e: Exception) {
+                android.util.Log.e(TAG, "Could not open app install permission settings", e)
+                showUpdateDownloadError("Allow Clipz to install updates in Android settings, then try again.")
+            }
+            return
+        }
+
+        try {
+            val installIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(installIntent)
+            awaitingInstallPermissionSettings = false
+            pendingUpdateInstallUri = null
+        } catch (e: Exception) {
+            android.util.Log.e(TAG, "Could not open Android package installer", e)
+            showUpdateDownloadError("Android could not open the installer. Tap Update now to try again.")
+        }
+    }
+
+    private fun showUpdateDownloadError(message: String) {
+        updateDownloadId = null
+        pendingUpdateInstallUri = null
+        awaitingInstallPermissionSettings = false
+        showUpdateToast(message, Toast.LENGTH_LONG)
+        refreshWebUpdateBanner()
+    }
+
+    private fun showUpdateToast(message: String, duration: Int) {
+        runOnUiThread {
+            Toast.makeText(this, message, duration).show()
+        }
+    }
+
+    private fun refreshWebUpdateBanner() {
+        if (!::webView.isInitialized || isFinishing || isDestroyed) return
+        webView.evaluateJavascript(
+            "window.ClipzShell && window.ClipzShell.refreshAppVersion && window.ClipzShell.refreshAppVersion();",
+            null,
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -274,6 +449,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val TAG = "ClipzMainActivity"
         private const val CLIPZ_WEB_URL = "https://studio.claimspilot.online"
     }
 }

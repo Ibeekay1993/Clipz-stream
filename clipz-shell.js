@@ -1,5 +1,7 @@
 // Clipz Unified App Shell — Renders one consistent sidebar + topbar on every page
 (() => {
+    let appVersionCheckToken = 0;
+
     const ICONS = {
         overview: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>',
         studio: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>',
@@ -153,6 +155,8 @@
     }
 
     function checkNativeAppVersion(mainCol) {
+        const checkToken = ++appVersionCheckToken;
+        mainCol.querySelectorAll(".clipz-update-banner").forEach((banner) => banner.remove());
         if (!window.ClipzNative) return;
         let localCode = 0;
         let localName = "1.1";
@@ -169,6 +173,8 @@
         // Immediate CSS safety shim if running an older APK without physical statusBarSpacer (< v1.5 / code 6)
         if (localCode < 6) {
             document.body.classList.add("clipz-old-apk");
+        } else {
+            document.body.classList.remove("clipz-old-apk");
         }
 
         const statusEl = document.getElementById("clipz-sidebar-status");
@@ -179,27 +185,56 @@
         fetch(`/app-version.json?t=${Date.now()}`, { cache: "no-store" })
             .then((r) => (r.ok ? r.json() : null))
             .then((meta) => {
+                if (checkToken !== appVersionCheckToken) return;
                 if (!meta || !meta.versionCode) return;
                 if (Number(meta.versionCode) > localCode) {
                     const banner = document.createElement("div");
                     banner.className = "clipz-update-banner";
                     banner.setAttribute("role", "alert");
-                    const dlUrl = `${meta.apkUrl || "/clipz-android.apk"}?t=${Date.now()}`;
+                    const updateUrl = new URL(meta.apkUrl || "/clipz-android.apk", window.location.href);
+                    updateUrl.searchParams.set("t", String(Date.now()));
                     banner.innerHTML = `
                         <div class="clipz-update-copy">
                             <strong>Clipz v${meta.versionName} available</strong>
-                            <span>You're on v${localName}. Install the update to fix the top bar &amp; yt-dlp engine.</span>
+                            <span>You're on v${localName}. Download the update; Android will ask you to confirm installation.</span>
                         </div>
-                        <a class="clipz-update-btn" href="${dlUrl}" download="Clipz-Android.apk">Update now</a>
+                        <button class="clipz-update-btn" type="button">Update now</button>
                     `;
                     mainCol.insertBefore(banner, mainCol.children[1] || null);
+                    const updateButton = banner.querySelector(".clipz-update-btn");
+                    updateButton.addEventListener("click", () => {
+                        const native = window.ClipzNative;
+                        if (!native || typeof native.downloadAndInstallUpdate !== "function") {
+                            window.location.assign(updateUrl.toString());
+                            return;
+                        }
+
+                        let started = false;
+                        try {
+                            started = native.downloadAndInstallUpdate(updateUrl.toString());
+                        } catch (error) {
+                            console.error("Could not start the Android update:", error);
+                        }
+                        if (started) {
+                            updateButton.disabled = true;
+                            updateButton.textContent = "Downloading...";
+                            banner.querySelector(".clipz-update-copy span").textContent =
+                                "The installer will open when the download finishes. Confirm the installation to complete the update.";
+                        }
+                    });
                 }
             })
             .catch(() => {});
     }
 
+    function refreshNativeAppVersion() {
+        const mainCol = document.querySelector(".clipz-main-column");
+        if (mainCol) checkNativeAppVersion(mainCol);
+    }
+
     window.ClipzShell = {
         setActiveNav,
+        refreshAppVersion: refreshNativeAppVersion,
     };
 
     if (document.readyState === "loading") {

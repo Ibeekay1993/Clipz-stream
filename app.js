@@ -366,7 +366,7 @@ function goToWizardStep(stepNum) {
     }
 
     const clipper = document.getElementById('clipper');
-    if (clipper) clipper.scrollIntoView({ behavior: 'smooth' });
+    if (clipper && stepNum < 3) clipper.scrollIntoView({ behavior: 'smooth' });
 }
 
 function submitWizardJob() {

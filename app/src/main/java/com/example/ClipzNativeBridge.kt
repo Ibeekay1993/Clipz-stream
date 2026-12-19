@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit
 class ClipzNativeBridge(
     private val context: Context,
     private val webView: WebView,
+    private val onAppUpdateRequested: (String) -> Boolean,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newCachedThreadPool()
@@ -71,6 +72,9 @@ class ClipzNativeBridge(
 
     @JavascriptInterface
     fun getVersionCode(): Int = BuildConfig.VERSION_CODE
+
+    @JavascriptInterface
+    fun downloadAndInstallUpdate(apkUrl: String): Boolean = onAppUpdateRequested(apkUrl)
 
     @JavascriptInterface
     fun getClipboardText(): String {
