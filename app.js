@@ -63,8 +63,14 @@ document.addEventListener('DOMContentLoaded', () => {
             if (saved.selectedCaptionStyle) selectedCaptionStyle = saved.selectedCaptionStyle;
             goToWizardStep(3);
             renderResults(saved.data);
+        } else {
+            autoDetectClipboardForStudio();
         }
     }
+    window.addEventListener('focus', autoDetectClipboardForStudio);
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') autoDetectClipboardForStudio();
+    });
     startCountdown();
 
     const btnNext = document.getElementById('btn-goto-step2');
@@ -76,6 +82,21 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 });
+
+function autoDetectClipboardForStudio() {
+    if (!window.ClipzClipboard || typeof window.ClipzClipboard.checkClipboard !== 'function') return;
+    if (selectedFile) return;
+    const step1 = document.getElementById('wizard-step-1');
+    if (step1 && !step1.classList.contains('active')) return;
+    const ytInput = document.getElementById('yt-url-input');
+    if (!ytInput || ytInput.value.trim()) return;
+    window.ClipzClipboard.checkClipboard((found) => {
+        if (!found || !found.url) return;
+        switchTab('youtube');
+        ytInput.value = found.url;
+        try { onUrlInputChange(found.url); } catch (_e) {}
+    });
+}
 
 // Countdown
 function startCountdown() {

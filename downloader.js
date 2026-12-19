@@ -18,8 +18,30 @@ document.addEventListener("DOMContentLoaded", () => {
             onDlUrlChange();
             inspectVideoUrl(incomingUrl);
         }
+    } else {
+        autoDetectClipboardForDownloader();
     }
+    window.addEventListener("focus", autoDetectClipboardForDownloader);
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") autoDetectClipboardForDownloader();
+    });
 });
+
+function autoDetectClipboardForDownloader() {
+    if (!window.ClipzClipboard || typeof window.ClipzClipboard.checkClipboard !== "function") return;
+    const input = document.getElementById("dl-url-input");
+    if (!input) return;
+    // Don't overwrite a link the user is actively viewing/typing
+    if (input.value.trim() && currentInspectedMedia) return;
+    window.ClipzClipboard.checkClipboard((found) => {
+        if (!found || !found.url) return;
+        if (input.value.trim() === found.url) return;
+        input.value = found.url;
+        onDlUrlChange();
+        showStatus(`${found.platform} link detected from clipboard — checking formats...`, false, true);
+        inspectVideoUrl(found.url);
+    });
+}
 
 function detectPlatformLabel(rawUrl) {
     try {

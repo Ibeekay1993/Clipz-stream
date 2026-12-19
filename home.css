@@ -107,7 +107,148 @@ body {
 
 /* Main inside unified shell */
 body[data-clipz-page="home"] .clipz-content {
-    padding: 16px 28px 28px;
+    padding: 16px 28px 36px;
+}
+
+/* Clipboard Quick-Detect Banner */
+.clip-banner-slot {
+    margin-bottom: 16px;
+}
+.clip-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: var(--surface);
+    border: 1px solid var(--accent-border);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    flex-wrap: wrap;
+}
+.clip-banner-info {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex: 1;
+}
+.clip-banner-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex-shrink: 0;
+}
+.clip-banner-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    font-size: 13px;
+    line-height: 1.3;
+}
+.clip-banner-url {
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 11.5px;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.clip-banner-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.clip-banner-btn {
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 7px;
+    font-size: 12.5px;
+    font-weight: 500;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    background: var(--raised);
+    color: var(--text);
+    border: 1px solid var(--hairline-strong);
+}
+.clip-banner-btn.primary {
+    background: #f2f4f7;
+    color: #0b0c0e;
+    border-color: transparent;
+    font-weight: 600;
+}
+.clip-banner-close {
+    width: 28px;
+    height: 28px;
+    border: 0;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 18px;
+    cursor: pointer;
+    border-radius: 6px;
+}
+.clip-banner-close:hover {
+    color: var(--text);
+    background: var(--raised);
+}
+
+/* Trust / Platform Strip under Hero CTAs */
+.hero-trust {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    margin-top: 16px;
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 11.5px;
+    color: var(--text-muted);
+}
+
+/* Enterprise 3-Step Workflow Strip */
+.workflow-strip {
+    margin-top: 20px;
+    padding-top: 18px;
+    border-top: 1px solid var(--hairline);
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+}
+.wf-step {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+}
+.wf-num {
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 11.5px;
+    color: var(--accent-bright);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    border-radius: 6px;
+    padding: 2px 6px;
+    flex-shrink: 0;
+    margin-top: 1px;
+}
+.wf-step strong {
+    display: block;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+    margin-bottom: 2px;
+}
+.wf-step p {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--text-secondary);
+}
+
+@media (max-width: 900px) {
+    .workflow-strip {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px;
+    }
 }
 
 .page {

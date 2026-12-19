@@ -16,16 +16,28 @@
 </head>
 <body data-clipz-page="home" data-clipz-title="Home">
     <main id="clipz-page-root" class="page">
+        <!-- Smart Clipboard Quick-Detect Banner (slides in only when a video link is copied) -->
+        <div id="home-clipboard-slot" class="clip-banner-slot" hidden></div>
+
         <!-- Asymmetric Split Hero: calm copy left, real Clipz cutting-room preview right -->
         <section class="hero-split">
             <div class="hero-copy">
-                <p class="hero-kicker"><span class="tally-dot" aria-hidden="true"></span>Video cutting &amp; media tools</p>
-                <h1>Cut long videos into vertical clips, or save them clean</h1>
-                <p class="hero-sub">Import a link or upload an MP4 to generate captioned 9:16 clips, download public videos in HD or MP3, and keep your drafts in one place</p>
+                <p class="hero-kicker"><span class="tally-dot" aria-hidden="true"></span>Ad-free video studio</p>
+                <h1>Clip, download, and publish video in one workspace</h1>
+                <p class="hero-sub">Turn long videos into captioned 9:16 clips, save clean HD MP4 or MP3 links with zero ads, and post directly to X, TikTok, and Shorts.</p>
                 <div class="hero-actions">
                     <a class="btn-primary" href="/studio.html">Open Clipz Studio</a>
                     <a class="btn-secondary" href="/downloader.html">Download a video</a>
                     <a class="btn-secondary" id="hero-apk-btn" href="/clipz-android.apk" download="Clipz-Android.apk">Android App</a>
+                </div>
+                <div class="hero-trust" aria-label="Supported platforms">
+                    <span>TikTok</span>
+                    <span>YouTube</span>
+                    <span>Instagram</span>
+                    <span>X</span>
+                    <span>Facebook</span>
+                    <span>Twitch</span>
+                    <span>Kick</span>
                 </div>
                 <script>if (window.ClipzNative) { var b = document.getElementById('hero-apk-btn'); if (b) b.style.display = 'none'; }</script>
             </div>
@@ -203,9 +215,35 @@
                 </a>
             </div>
         </section>
+
+        <!-- Workflow Strip -->
+        <section class="workflow-strip" aria-label="How Clipz works">
+            <div class="wf-step">
+                <span class="wf-num">01</span>
+                <div>
+                    <strong>Copy or share a link</strong>
+                    <p>Clipz auto-detects copied links on open, or share straight from TikTok, YouTube, and X.</p>
+                </div>
+            </div>
+            <div class="wf-step">
+                <span class="wf-num">02</span>
+                <div>
+                    <strong>Auto-frame &amp; caption</strong>
+                    <p>Active speaker tracking, broadcast-level audio loudness, and synced captions out of the box.</p>
+                </div>
+            </div>
+            <div class="wf-step">
+                <span class="wf-num">03</span>
+                <div>
+                    <strong>Save clean or publish</strong>
+                    <p>Download HD MP4 / MP3 with zero pop-up ads, or export straight to your social accounts.</p>
+                </div>
+            </div>
+        </section>
     </main>
 
     <script src="/clipz-shell.js"></script>
     <script src="/auth-shared.js"></script>
+    <script src="/clipboard-detect.js"></script>
 </body>
 </html>
