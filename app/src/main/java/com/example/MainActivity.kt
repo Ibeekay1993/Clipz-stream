@@ -161,7 +161,12 @@ class MainActivity : ComponentActivity() {
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
 
         // Attach the on-device youtubedl-android bridge (used by studio.claimspilot.online)
-        val nativeBridge = ClipzNativeBridge(this, webView, ::downloadAndInstallUpdate)
+        val nativeBridge = ClipzNativeBridge(
+            this,
+            webView,
+            ::downloadAndInstallUpdate,
+            ::downloadClipFile,
+        )
         webView.addJavascriptInterface(nativeBridge, "ClipzNative")
 
         webView.webViewClient = object : WebViewClient() {
@@ -223,8 +228,9 @@ class MainActivity : ComponentActivity() {
                 val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
                 dm.enqueue(req)
                 Toast.makeText(this, "Downloading $filename...", Toast.LENGTH_SHORT).show()
-            } catch (_: Exception) {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (e: Exception) {
+                android.util.Log.e(TAG, "Could not start media download", e)
+                showMediaDownloadToast("Could not start the download. Your clips are still on this page.")
             }
         }
 
@@ -367,6 +373,54 @@ class MainActivity : ComponentActivity() {
             android.util.Log.e(TAG, "Could not start app update download", e)
             showUpdateToast("Could not start the update download. Please try again.", Toast.LENGTH_LONG)
             false
+        }
+    }
+
+    fun downloadClipFile(downloadUrl: String, filename: String): Boolean {
+        val uri = Uri.parse(downloadUrl)
+        if (
+            uri.scheme != "https" ||
+            uri.host != CLIP_DOWNLOAD_HOST ||
+            (uri.port != -1 && uri.port != 443) ||
+            uri.userInfo != null ||
+            uri.path != "/api/download"
+        ) {
+            showMediaDownloadToast("This clip download link is invalid. Your clips are still on this page.")
+            return false
+        }
+
+        val safeName = filename
+            .substringAfterLast('/')
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .removeSuffix(".mp4")
+            .take(100)
+            .ifBlank { "clipz-video" } + ".mp4"
+
+        return try {
+            val request = DownloadManager.Request(uri).apply {
+                setMimeType("video/mp4")
+                setTitle(safeName)
+                setDescription("Downloading your Clipz video")
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setDestinationInExternalPublicDir(
+                    Environment.DIRECTORY_DOWNLOADS,
+                    "Clipz/$safeName",
+                )
+            }
+            val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+            manager.enqueue(request)
+            showMediaDownloadToast("Downloading $safeName to Downloads/Clipz.")
+            true
+        } catch (e: Exception) {
+            android.util.Log.e(TAG, "Could not enqueue clip download", e)
+            showMediaDownloadToast("Could not start the download. Your clips are still on this page.")
+            false
+        }
+    }
+
+    private fun showMediaDownloadToast(message: String) {
+        runOnUiThread {
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -564,5 +618,6 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val TAG = "ClipzMainActivity"
         private const val CLIPZ_WEB_URL = "https://studio.claimspilot.online"
+        private const val CLIP_DOWNLOAD_HOST = "ibeekay1993--clipz-stream-fastapi-app.modal.run"
     }
 }

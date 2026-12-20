@@ -43,6 +43,7 @@ class ClipzNativeBridge(
     private val context: Context,
     private val webView: WebView,
     private val onAppUpdateRequested: (String) -> Boolean,
+    private val onClipDownloadRequested: (String, String) -> Boolean,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newCachedThreadPool()
@@ -89,6 +90,10 @@ class ClipzNativeBridge(
 
     @JavascriptInterface
     fun downloadAndInstallUpdate(apkUrl: String): Boolean = onAppUpdateRequested(apkUrl)
+
+    @JavascriptInterface
+    fun downloadClipFile(downloadUrl: String, filename: String): Boolean =
+        onClipDownloadRequested(downloadUrl, filename)
 
     @JavascriptInterface
     fun getClipboardText(): String {

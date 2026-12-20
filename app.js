@@ -1363,7 +1363,14 @@ async function downloadAllClips() {
         const rawUrl = clip.clipUrl || clip.clip_url || '';
         const url = rawUrl.startsWith('/') ? `${MODAL_BASE_URL}${rawUrl}` : rawUrl;
         const title = clip.title || `Clip_${i + 1}`;
-        await directDownloadClip(url, title, null);
+        const downloaded = await directDownloadClip(url, title, null);
+        if (!downloaded) {
+            if (btn) {
+                btn.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Download failed';
+                setTimeout(() => { btn.innerHTML = orig; }, 2500);
+            }
+            return;
+        }
         await new Promise(r => setTimeout(r, 600));
     }
     if (btn) btn.innerHTML = orig;
@@ -1508,9 +1515,9 @@ function triggerAttachmentDownload(url, filename) {
     }, 1000);
 }
 
-// Download: works automatically on mobile phones (iOS Safari, Android Chrome) and desktop
+// Download clips without navigating away from the results page.
 async function directDownloadClip(clipUrl, clipTitle, btnEl) {
-    if (!clipUrl) return;
+    if (!clipUrl) return false;
     const originalHtml = btnEl ? btnEl.innerHTML : '';
     if (btnEl) {
         btnEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Downloading...';
@@ -1520,12 +1527,35 @@ async function directDownloadClip(clipUrl, clipTitle, btnEl) {
     const safeTitle = (clipTitle || "clipz-video").replace(/[^a-zA-Z0-9_\-]/gi, '_').toLowerCase();
     const downloadUrl = getDirectDownloadUrl(clipUrl, safeTitle);
 
-    // Detect mobile phone (iOS Safari / Android)
-    const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+    if (window.ClipzNative && typeof window.ClipzNative.downloadClipFile === 'function') {
+        try {
+            if (!window.ClipzNative.downloadClipFile(downloadUrl, `${safeTitle}.mp4`)) {
+                throw new Error("The Android download could not be started.");
+            }
+            if (btnEl) {
+                btnEl.innerHTML = '<i class="fa-solid fa-check"></i> Download started';
+                setTimeout(() => {
+                    btnEl.innerHTML = originalHtml;
+                    btnEl.disabled = false;
+                }, 1800);
+            }
+            return true;
+        } catch (e) {
+            console.error("Native clip download failed:", e);
+            if (btnEl) {
+                btnEl.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Download failed';
+                btnEl.disabled = false;
+                setTimeout(() => { btnEl.innerHTML = originalHtml; }, 2500);
+            }
+            return false;
+        }
+    }
 
-    if (isMobile) {
-        // On mobile, trigger attachment download directly so iOS/Android triggers the native download dialog
-        // without navigating away or opening a blank player page!
+    const userAgent = navigator.userAgent || '';
+    const isMobile = /iPhone|iPad|iPod|Android/i.test(userAgent);
+    const isNativeWebView = Boolean(window.ClipzNative) || /wv\)|ClipzAndroidApp/i.test(userAgent);
+
+    if (isMobile && (isNativeWebView || /iPhone|iPad|iPod/i.test(userAgent))) {
         triggerAttachmentDownload(downloadUrl, `${safeTitle}.mp4`);
         setTimeout(() => {
             if (btnEl) {
@@ -1533,10 +1563,9 @@ async function directDownloadClip(clipUrl, clipTitle, btnEl) {
                 btnEl.disabled = false;
             }
         }, 1500);
-        return;
+        return true;
     }
 
-    // On desktop, fetch as Blob for instant named background download
     try {
         const response = await fetch(downloadUrl);
         if (!response.ok) throw new Error("HTTP error " + response.status);
@@ -1552,14 +1581,22 @@ async function directDownloadClip(clipUrl, clipTitle, btnEl) {
             document.body.removeChild(a);
             window.URL.revokeObjectURL(blobUrl);
         }, 1000);
+        if (btnEl) btnEl.innerHTML = '<i class="fa-solid fa-check"></i> Download started';
+        setTimeout(() => {
+            if (btnEl) {
+                btnEl.innerHTML = originalHtml;
+                btnEl.disabled = false;
+            }
+        }, 1800);
+        return true;
     } catch (e) {
-        console.warn("Desktop blob download failed, falling back to direct attachment trigger:", e);
-        triggerAttachmentDownload(downloadUrl, `${safeTitle}.mp4`);
-    } finally {
+        console.error("Clip download failed; keeping the results page open:", e);
         if (btnEl) {
-            btnEl.innerHTML = originalHtml;
+            btnEl.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Download failed';
             btnEl.disabled = false;
+            setTimeout(() => { btnEl.innerHTML = originalHtml; }, 2500);
         }
+        return false;
     }
 }
 
