@@ -407,6 +407,43 @@ class YouTubeFallbackTests(unittest.TestCase):
         self.assertIn("#tutorial", tags2)
         self.assertTrue(all(t.startswith("#") for t in tags2))
 
+    def test_push_job_update_progress_stays_monotonic(self):
+        import tempfile, os
+        from unittest.mock import patch
+        import backend.main as main_mod
+
+        jid = "test_monotonic_isolated"
+        main_mod.JOBS.pop(jid, None)
+        with tempfile.TemporaryDirectory() as tmpd:
+            tmp_jobs = os.path.join(tmpd, "jobs_state.json")
+            with patch.object(main_mod, "JOBS_FILE", tmp_jobs), patch.object(main_mod, "STORAGE_DIR", tmpd):
+                try:
+                    main_mod.push_job_update(jid, progress=42, current_step="Transcribing...", status="processing")
+                    self.assertEqual(main_mod.JOBS[jid]["progress"], 42)
+                    main_mod.push_job_update(jid, progress=12, current_step="Delayed step", status="processing")
+                    self.assertEqual(main_mod.JOBS[jid]["progress"], 42)
+                    main_mod.push_job_update(jid, progress=75, current_step="Rendering...", status="processing")
+                    self.assertEqual(main_mod.JOBS[jid]["progress"], 75)
+                finally:
+                    main_mod.JOBS.pop(jid, None)
+
+    def test_select_clips_from_words_builds_complete_metadata(self):
+        from unittest.mock import patch
+        from backend.main import _select_clips_from_words
+
+        words = [
+            {"word": f"Hook{i}." if i % 20 == 19 else f"word{i}", "startMs": i * 600, "endMs": (i + 1) * 600 - 50}
+            for i in range(180)
+        ]
+        with patch("backend.main.orchestrate_multi_ai_pipeline", return_value=[]):
+            clips = _select_clips_from_words(words, 2, "short")
+        self.assertGreaterEqual(len(clips), 1)
+        first = clips[0]
+        self.assertIn("socialCaption", first)
+        self.assertIn("hashtags", first)
+        self.assertTrue(len(first["captions"]) > 0)
+        self.assertGreater(first["endSec"], first["startSec"])
+
 
 if __name__ == "__main__":
     unittest.main()

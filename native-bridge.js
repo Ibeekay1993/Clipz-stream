@@ -87,5 +87,23 @@
             ],
             onProgress,
         ),
+        shareVideoFile: (opts, onProgress) => callNative(
+            "shareVideoFile",
+            [
+                String(opts.videoUrl || ""),
+                String(opts.title || "Clipz Video"),
+                String(opts.caption || ""),
+                String(opts.targetApp || ""),
+            ],
+            onProgress,
+        ),
+        shareLocalUri: (uriStr, title, targetApp) => callNative(
+            "shareLocalUri",
+            [
+                String(uriStr || ""),
+                String(title || "Clipz Video"),
+                String(targetApp || ""),
+            ],
+        ),
     };
 })();

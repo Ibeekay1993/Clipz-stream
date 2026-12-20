@@ -6,20 +6,20 @@
 
 :root {
     color-scheme: dark;
-    --bg-deep: #0b0c0e;
-    --bg: #111316;
-    --surface: #171a1f;
-    --raised: #1f242b;
-    --hairline: rgba(240, 244, 248, 0.08);
-    --hairline-strong: rgba(240, 244, 248, 0.15);
-    --text: #f2f4f7;
-    --text-secondary: #9aa4b2;
-    --text-muted: #6c7685;
-    --accent: #6ec932;
-    --accent-bright: #84db48;
-    --accent-ink: #081204;
-    --accent-soft: rgba(110, 201, 50, 0.11);
-    --accent-border: rgba(110, 201, 50, 0.34);
+    --bg-deep: #0b0e12;
+    --bg: #0f1318;
+    --surface: #171c23;
+    --raised: #202630;
+    --hairline: rgba(236, 241, 248, 0.09);
+    --hairline-strong: rgba(236, 241, 248, 0.17);
+    --text: #eef2f6;
+    --text-secondary: #b4becb;
+    --text-muted: #8490a0;
+    --accent: #3fa668;
+    --accent-bright: #5ec285;
+    --accent-ink: #07140c;
+    --accent-soft: rgba(63, 166, 104, 0.12);
+    --accent-border: rgba(94, 194, 133, 0.30);
     --danger: #e5484d;
     --danger-soft: rgba(229, 72, 77, 0.12);
     --ease: cubic-bezier(0.22, 1, 0.36, 1);

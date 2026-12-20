@@ -1311,7 +1311,7 @@ def parse_duration_target(pref: str) -> Tuple[float, float, float]:
     else: # auto
         return 28.0, 45.0, 60.0
 
-def transcribe(video_path: str) -> List[dict]:
+def transcribe(video_path: str, progress_cb=None) -> List[dict]:
     api_key = os.getenv("GROQ_API_KEY")
     if not api_key:
         raise RuntimeError("GROQ_API_KEY is not configured on the backend.")
@@ -1337,6 +1337,12 @@ def transcribe(video_path: str) -> List[dict]:
         )
         if not audio_chunks:
             raise RuntimeError("The video does not contain an audio track to transcribe.")
+
+        if progress_cb:
+            try:
+                progress_cb(18, f"Transcribing speech ({len(audio_chunks)} audio segment{'s' if len(audio_chunks) != 1 else ''})...")
+            except Exception:
+                pass
 
         whisper_model = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo").strip() or "whisper-large-v3-turbo"
 
@@ -1370,10 +1376,27 @@ def transcribe(video_path: str) -> List[dict]:
 
         indexed_chunks = list(enumerate(audio_chunks))
         if len(indexed_chunks) > 1:
+            done_chunks = 0
+            chunk_results = []
             with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(indexed_chunks))) as pool:
-                chunk_results = sorted(pool.map(_transcribe_single_chunk, indexed_chunks), key=lambda x: x[0])
+                futures = [pool.submit(_transcribe_single_chunk, item) for item in indexed_chunks]
+                for future in concurrent.futures.as_completed(futures):
+                    chunk_results.append(future.result())
+                    done_chunks += 1
+                    if progress_cb:
+                        try:
+                            pct = 18 + int((done_chunks / len(indexed_chunks)) * 22)
+                            progress_cb(pct, f"Transcribing speech ({done_chunks}/{len(indexed_chunks)})...")
+                        except Exception:
+                            pass
+            chunk_results.sort(key=lambda x: x[0])
         else:
             chunk_results = [_transcribe_single_chunk(indexed_chunks[0])]
+            if progress_cb:
+                try:
+                    progress_cb(40, "Speech transcription complete.")
+                except Exception:
+                    pass
 
         for chunk_index, data in chunk_results:
 
@@ -1726,6 +1749,8 @@ def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fp
         end_frame = int(end_sec * fps)
         frame_step = max(1, int(fps / sample_fps))
 
+        # Seek ONCE to clip start, then step sequentially with grab()+retrieve()
+        # instead of calling CAP_PROP_POS_FRAMES on every sample (avoids ~50 GOP keyframe re-seeks per clip).
         cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
         current_frame = start_frame
         points = []
@@ -1798,8 +1823,15 @@ def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fp
             elif tracked_x is not None:
                 points.append((t_rel, tracked_x))
             prev_gray = gray
-            current_frame += frame_step
-            cap.set(cv2.CAP_PROP_POS_FRAMES, current_frame)
+            target_next = current_frame + frame_step
+            if target_next > end_frame:
+                break
+            while current_frame + 1 < target_next:
+                if not cap.grab():
+                    current_frame = end_frame
+                    break
+                current_frame += 1
+            current_frame += 1
         cap.release()
         return points
     except Exception as e:
@@ -2204,6 +2236,7 @@ def orchestrate_multi_ai_pipeline(chunks: List[Chunk], n: int) -> List[dict]:
 
 # Persistent Job Tracking
 JOBS = {}
+JOBS_LOCK = threading.Lock()
 JOB_TOKENS = {}
 modal_background_job_fn = None
 modal_volume = None
@@ -2211,12 +2244,28 @@ modal_volume = None
 STORAGE_DIR = _STORAGE_ROOT if _STORAGE_ROOT else ("/root/storage" if os.path.exists("/root/storage") or os.path.exists("/root") else tempfile.gettempdir())
 JOBS_FILE = os.path.join(STORAGE_DIR, "jobs_state.json")
 
-def _save_jobs_to_disk():
+def _prune_jobs_locked(max_entries: int = 80):
+    if len(JOBS) <= max_entries:
+        return
+    ordered = sorted(
+        JOBS.items(),
+        key=lambda kv: float(kv[1].get("_updated_at") or kv[1].get("expires_at") or 0),
+        reverse=True,
+    )
+    JOBS.clear()
+    JOBS.update(ordered[:max_entries])
+
+def _save_jobs_to_disk(commit_volume: bool = False):
     try:
         os.makedirs(STORAGE_DIR, exist_ok=True)
-        with open(JOBS_FILE, "w", encoding="utf-8") as f:
-            json.dump(JOBS, f)
-        if modal_volume:
+        with JOBS_LOCK:
+            _prune_jobs_locked()
+            snapshot = json.dumps(JOBS)
+        tmp_path = JOBS_FILE + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(snapshot)
+        os.replace(tmp_path, JOBS_FILE)
+        if commit_volume and modal_volume:
             try:
                 modal_volume.commit()
             except Exception as ve:
@@ -2238,7 +2287,18 @@ def _load_jobs_from_disk(force_reload: bool = False):
         try:
             with open(JOBS_FILE, "r", encoding="utf-8") as f:
                 disk_jobs = json.load(f)
-                JOBS.update(disk_jobs)
+            with JOBS_LOCK:
+                for jid, rec in disk_jobs.items():
+                    if not isinstance(rec, dict):
+                        continue
+                    cur = JOBS.get(jid)
+                    if not cur:
+                        JOBS[jid] = rec
+                    else:
+                        cur_prog = int(cur.get("progress") or 0)
+                        disk_prog = int(rec.get("progress") or 0)
+                        if rec.get("status") in ("completed", "failed") or (cur.get("status") == "processing" and disk_prog > cur_prog):
+                            JOBS[jid] = rec
         except Exception as e:
             logger.warning(f"Could not load jobs from disk: {e}")
 
@@ -2260,37 +2320,53 @@ def persist_job_to_supabase(data: dict, access_token: str) -> None:
         raise Exception(f"{res.status_code}: {res.text[:300]}")
 
 def push_job_update(job_id: str, progress: int, current_step: str, status: str = None, result: dict = None, error: str = None, user_id: str = None, access_token: str = None):
-    _load_jobs_from_disk()
-    existing_user_id = JOBS.get(job_id, {}).get("user_id") if job_id else None
-    effective_user_id = user_id or existing_user_id
-    if job_id and access_token:
-        JOB_TOKENS[job_id] = access_token
-    effective_token = access_token or JOB_TOKENS.get(job_id)
-    data = {
-        "job_id": job_id,
-        "progress": progress,
-        "current_step": current_step
-    }
-    if status: data["status"] = status
-    if result: data["result"] = result
-    if error: data["error"] = error
-    if effective_user_id:
-        data["user_id"] = effective_user_id
-        data["retention_policy"] = "account_saved"
-        data["expires_at"] = None
-    else:
-        data["retention_policy"] = "anonymous_24h"
-        data["expires_at"] = int(time.time() + 86400)
+    if not JOBS and os.path.exists(JOBS_FILE):
+        _load_jobs_from_disk()
+    with JOBS_LOCK:
+        existing_rec = JOBS.get(job_id, {}) if job_id else {}
+        existing_user_id = existing_rec.get("user_id")
+        existing_prog = int(existing_rec.get("progress") or 0)
+        existing_status = existing_rec.get("status")
+        effective_user_id = user_id or existing_user_id
+        if job_id and access_token:
+            JOB_TOKENS[job_id] = access_token
+        effective_token = access_token or JOB_TOKENS.get(job_id)
 
-    if job_id:
-        if job_id not in JOBS:
-            JOBS[job_id] = {"job_id": job_id, "status": "processing", "progress": 0, "current_step": "", "result": None, "error": None}
-        JOBS[job_id].update(data)
-        _save_jobs_to_disk()
+        # Keep progress strictly monotonic while a job is processing so UI bars never jump backwards.
+        effective_status = status or existing_status or "processing"
+        safe_progress = max(0, min(100, int(progress or 0)))
+        if effective_status == "processing":
+            safe_progress = max(safe_progress, existing_prog)
+
+        data = {
+            "job_id": job_id,
+            "progress": safe_progress,
+            "current_step": current_step,
+            "_updated_at": time.time(),
+        }
+        if status: data["status"] = status
+        if result: data["result"] = result
+        if error: data["error"] = error
+        if effective_user_id:
+            data["user_id"] = effective_user_id
+            data["retention_policy"] = "account_saved"
+            data["expires_at"] = None
+        else:
+            data["retention_policy"] = "anonymous_24h"
+            data["expires_at"] = int(time.time() + 86400)
+
+        if job_id:
+            if job_id not in JOBS:
+                JOBS[job_id] = {"job_id": job_id, "status": "processing", "progress": 0, "current_step": "", "result": None, "error": None}
+            JOBS[job_id].update(data)
+
+    should_commit = bool(status in ("completed", "failed") or safe_progress <= 5)
+    _save_jobs_to_disk(commit_volume=should_commit)
 
     if effective_user_id and effective_token and job_id:
         try:
-            persist_job_to_supabase(data, effective_token)
+            supabase_row = {k: v for k, v in data.items() if k != "_updated_at"}
+            persist_job_to_supabase(supabase_row, effective_token)
         except Exception as e:
             logger.warning(f"Failed to persist job status in Supabase Postgres ({job_id}): {e}")
 
@@ -2348,7 +2424,7 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
         if job_id:
             push_job_update(job_id, prog, step, user_id=user_id, access_token=access_token)
 
-    update_job(10, "Extracting audio & speech transcription...")
+    update_job(12, "Extracting audio & transcribing speech...")
     logger.info("Starting Multi-AI Engine transcript analysis...")
     words = []
 
@@ -2356,10 +2432,11 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
         words = fetch_youtube_transcript_words(url_or_name)
         if words:
             logger.info(f"YouTube transcript fast-track fetched {len(words)} timestamped words.")
+            update_job(40, "Transcript loaded from captions.")
 
     if not words:
         try:
-            words = transcribe(vpath)
+            words = transcribe(vpath, progress_cb=update_job)
         except Exception as te:
             logger.exception(f"Speech transcription failed for {url_or_name}: {te}")
             raise RuntimeError(
@@ -2367,6 +2444,7 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
                 "clipz-secrets secret and that the video contains a clear audio track, then try again."
             ) from te
 
+    update_job(44, "Analyzing transcript for best viral moments...")
     min_sec, target_sec, max_sec = parse_duration_target(clip_duration)
     chunks = semantic_chunks(words, min_sec=min_sec, max_sec=max_sec)
     if not chunks and words:
@@ -2452,11 +2530,14 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=render_worker_count(len(chosen_chunks))) as executor:
         futures = [executor.submit(process_selected_chunk, item) for item in enumerate(chosen_chunks)]
+        completed_count = 0
+        total_chunks = max(1, len(chosen_chunks))
         for future in concurrent.futures.as_completed(futures):
             idx, rendered, *err = future.result()
+            completed_count += 1
             if rendered:
                 clips_out[idx] = rendered
-                update_job(60 + int(((idx + 1) / max(1, len(chosen_chunks))) * 35), f"Rendered clip {idx + 1} of {len(chosen_chunks)}...")
+                update_job(58 + int((completed_count / total_chunks) * 36), f"Rendered clip {completed_count} of {total_chunks}...")
             else:
                 errMsg = err[0] if err else "unknown error"
                 clip_errors.append(f"Clip {idx + 1}: {errMsg}")
@@ -3086,6 +3167,304 @@ async def upload_video_api(request: Request, background_tasks: BackgroundTasks, 
             logger.warning("Could not remove incomplete upload file for job %s", job_id)
         logger.exception("Upload failed for job %s", job_id)
         raise HTTPException(500, "The video could not be accepted. Please retry the upload.") from e
+
+
+ALLOWED_AUDIO_ANALYZE_EXTENSIONS = {".m4a", ".mp3", ".webm", ".ogg", ".opus", ".aac", ".wav", ".mp4"}
+
+
+def _select_clips_from_words(words: List[dict], n: int, clip_duration: str) -> List[dict]:
+    """Select ranked non-overlapping viral clip windows + word captions from transcribed words."""
+    min_sec, _target_sec, max_sec = parse_duration_target(clip_duration)
+    chunks = semantic_chunks(words, min_sec=min_sec, max_sec=max_sec)
+    if not chunks and words:
+        first_s = max(0.0, words[0]["startMs"] / 1000.0)
+        last_e = max(first_s + 1.5, words[-1]["endMs"] / 1000.0)
+        chunks = [Chunk(start=first_s, end=last_e, text=" ".join(w["word"] for w in words), words=list(words), score=80, viable=True)]
+    if not chunks:
+        raise RuntimeError("Speech was transcribed, but no suitable clip segments could be formed.")
+
+    try:
+        ai_analysis = orchestrate_multi_ai_pipeline(chunks, n)
+    except Exception as ae:
+        logger.warning(f"AI clip analysis unavailable, using heuristic chunk scores: {ae}")
+        ai_analysis = []
+
+    chosen_chunks: List[Tuple[Chunk, str]] = []
+    if ai_analysis:
+        seen_cids = set()
+        for la in ai_analysis:
+            try:
+                cid = int(la.get("chunk_id", -1))
+            except (TypeError, ValueError):
+                continue
+            if 0 <= cid < len(chunks) and cid not in seen_cids:
+                seen_cids.add(cid)
+                c = chunks[cid]
+                c.score = int(la.get("viralScore") or 85)
+                c.hook = str(la.get("hookType") or "General")
+                c.reasons = [str(la.get("viralReason") or "High-engagement viral hook")]
+                c.broll_query = str(la.get("brollQuery") or "")
+                c.social_caption = str(la.get("socialCaption") or "").strip()
+                raw_ht = la.get("hashtags")
+                c.hashtags = [str(x).strip() for x in raw_ht] if isinstance(raw_ht, list) else []
+                chosen_title = str(la.get("title") or c.title()).strip() or c.title()
+                chosen_chunks.append((c, chosen_title))
+
+    if len(chosen_chunks) < n:
+        scored = [score(c, min_sec=min_sec, max_sec=max_sec) for c in chunks]
+        for hc in select(scored, n):
+            if len(chosen_chunks) >= n:
+                break
+            if not any(max(cc[0].start, hc.start) < min(cc[0].end, hc.end) for cc in chosen_chunks):
+                chosen_chunks.append((hc, hc.title()))
+
+    chosen_chunks = fill_requested_chunks(chosen_chunks, n, candidates=chunks)
+    clips_out = []
+    for i, (chunk, title_text) in enumerate(chosen_chunks):
+        social_caption, hashtags = build_social_caption_and_hashtags(title_text, chunk)
+        clips_out.append({
+            "id": i,
+            "title": title_text,
+            "startSec": round(chunk.start, 2),
+            "endSec": round(chunk.end, 2),
+            "durationSec": round(chunk.duration, 1),
+            "viralScore": chunk.score or 85,
+            "viralReason": chunk.reasons[0] if chunk.reasons else "High-engagement clip",
+            "hookType": chunk.hook,
+            "captions": response_captions_for_chunk(chunk),
+            "socialCaption": social_caption,
+            "hashtags": hashtags,
+            "brollQuery": getattr(chunk, "broll_query", ""),
+        })
+    return clips_out
+
+
+@app.post("/api/jobs/analyze-audio")
+async def analyze_audio_for_clips_api(
+    request: Request,
+    file: UploadFile = File(...),
+    num_clips: int = Form(3),
+    clip_duration: str = Form("auto"),
+):
+    """Fast audio-first AI selection: transcribe compact audio & pick clip windows without uploading full video."""
+    enforce_rate_limit(request, "analyze_audio", max_requests=15, window_seconds=60)
+    ext = (os.path.splitext(file.filename or "")[1] or ".m4a").lower()
+    if ext not in ALLOWED_AUDIO_ANALYZE_EXTENSIONS:
+        raise HTTPException(415, "Unsupported audio format.")
+    os.makedirs(RAW_UPLOADS_DIR, exist_ok=True)
+    audio_path = os.path.join(RAW_UPLOADS_DIR, f"audio_in_{uuid.uuid4().hex[:10]}{ext}")
+    try:
+        total = 0
+        with open(audio_path, "wb") as buf:
+            while True:
+                chunk = await file.read(4 * 1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > 150 * 1024 * 1024:
+                    raise HTTPException(413, "Audio track exceeds 150 MB limit.")
+                buf.write(chunk)
+        if total == 0:
+            raise HTTPException(400, "Uploaded audio is empty.")
+
+        def _analyze_sync():
+            words = transcribe(audio_path)
+            clips_list = _select_clips_from_words(words, max(1, min(num_clips, 30)), clip_duration)
+            dur = round(words[-1]["endMs"] / 1000.0, 1) if words else get_duration(audio_path)
+            return {"ok": True, "duration": dur, "clips": clips_list}
+
+        return await run_in_threadpool(_analyze_sync)
+    finally:
+        try:
+            if os.path.exists(audio_path):
+                os.remove(audio_path)
+        except OSError:
+            pass
+
+
+def execute_sections_render_bg(
+    job_id: str,
+    section_entries: List[dict],
+    base: str,
+    user_id: str = None,
+    access_token: str = None,
+    burn_captions: bool = True,
+    caption_style: str = "neon",
+    aspect_ratio: str = "9:16",
+    tracking_mode: str = "smart",
+):
+    """Render pre-selected clip section files uploaded from the phone (skips full-video transfer & AI re-analysis)."""
+    try:
+        clips_out = [None] * len(section_entries)
+        clip_errors = []
+        total = max(1, len(section_entries))
+
+        def _render_section(i: int, entry: dict):
+            fpath_in = entry["file_path"]
+            meta = entry["meta"]
+            fname = f"clip_{uuid.uuid4().hex[:8]}_{i}.mp4"
+            fpath_out = os.path.join(CLIPS_DIR, fname)
+            try:
+                info = probe_source_media(fpath_in)
+                sec_dur = float(info["duration"])
+                offset_in_file = max(0.0, float(entry.get("trim_start_sec", 0.0)))
+                target_dur = max(3.0, float(meta.get("endSec", sec_dur)) - float(meta.get("startSec", 0.0)))
+                render_start = min(offset_in_file, max(0.0, sec_dur - 3.0))
+                render_end = min(sec_dur, render_start + target_dur)
+                if render_end <= render_start:
+                    render_start = 0.0
+                    render_end = sec_dur
+
+                words_for_clip = source_captions_from_clip(meta, render_start) if burn_captions else []
+                if burn_captions and not words_for_clip:
+                    try:
+                        if os.getenv("GROQ_API_KEY"):
+                            words_for_clip = transcribe(fpath_in)
+                    except Exception as w_err:
+                        logger.warning(f"Section caption fallback note ({i}): {w_err}")
+
+                clip_url = transcode_and_upload(
+                    fpath_in,
+                    render_start,
+                    render_end,
+                    fpath_out,
+                    words=words_for_clip,
+                    burn_captions=burn_captions and bool(words_for_clip),
+                    caption_style=caption_style,
+                    user_id=user_id,
+                    access_token=access_token,
+                    aspect_ratio=aspect_ratio,
+                    tracking_mode=tracking_mode,
+                )
+                if clip_url.startswith("/clips/"):
+                    clip_url = f"{base}{clip_url}"
+                out_item = dict(meta)
+                out_item["clipUrl"] = clip_url
+                out_item["clip_url"] = clip_url
+                return i, out_item
+            except Exception as exc:
+                logger.error(f"Section clip {i} render failed: {exc}")
+                return i, None, str(exc)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=render_worker_count(total)) as executor:
+            futures = [executor.submit(_render_section, i, ent) for i, ent in enumerate(section_entries)]
+            done_n = 0
+            for fut in concurrent.futures.as_completed(futures):
+                idx, res_clip, *err = fut.result()
+                done_n += 1
+                if res_clip:
+                    clips_out[idx] = res_clip
+                    push_job_update(
+                        job_id,
+                        progress=76 + int((done_n / total) * 20),
+                        current_step=f"Rendered clip {done_n} of {total}...",
+                        user_id=user_id,
+                        access_token=access_token,
+                    )
+                else:
+                    clip_errors.append(f"Clip {idx + 1}: {err[0] if err else 'render error'}")
+
+        final_clips = [c for c in clips_out if c is not None]
+        if not final_clips:
+            raise Exception(f"No clips could be rendered into MP4 output. {'; '.join(clip_errors)}")
+
+        if modal_volume:
+            try:
+                modal_volume.commit()
+            except Exception:
+                pass
+
+        res = {"url": "on-device-sections", "duration": 0, "clips": final_clips, "status": "completed"}
+        push_job_update(job_id, progress=100, current_step="Complete", status="completed", result=res, user_id=user_id, access_token=access_token)
+    except Exception as e:
+        logger.error(f"Section render job {job_id} failed: {e}")
+        push_job_update(job_id, progress=0, current_step="Failed", status="failed", error=str(e), user_id=user_id, access_token=access_token)
+    finally:
+        for ent in section_entries:
+            try:
+                if ent.get("file_path") and os.path.exists(ent["file_path"]):
+                    os.remove(ent["file_path"])
+            except OSError:
+                pass
+
+
+@app.post("/api/jobs/render-sections")
+async def render_uploaded_sections_api(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    files: List[UploadFile] = File(...),
+    clips_json: str = Form(...),
+    offsets_json: str = Form("[]"),
+    user_id: Optional[str] = Form(None),
+    burn_captions: bool = Form(True),
+    caption_style: str = Form("neon"),
+    aspect_ratio: str = Form("9:16"),
+    tracking_mode: str = Form("smart"),
+):
+    """Render pre-cut section MP4s uploaded directly by Clipz Android after /api/jobs/analyze-audio."""
+    enforce_rate_limit(request, "upload", max_requests=10, window_seconds=60)
+    base = str(request.base_url).rstrip("/")
+    verified_user_id, access_token = verify_request_user(request, user_id)
+    enforce_daily_quota(request, "clipping", user_id=verified_user_id, guest_limit=GUEST_DAILY_CLIP_LIMIT, user_limit=USER_DAILY_CLIP_LIMIT)
+    maybe_schedule_storage_sweep()
+
+    try:
+        clips_meta = json.loads(clips_json)
+        offsets_list = json.loads(offsets_json or "[]")
+    except Exception:
+        raise HTTPException(400, "Invalid clip metadata payload.")
+    if not isinstance(clips_meta, list) or not clips_meta or len(files) != len(clips_meta):
+        raise HTTPException(400, "Uploaded section files must match clip metadata.")
+
+    job_id = uuid.uuid4().hex[:12]
+    os.makedirs(RAW_UPLOADS_DIR, exist_ok=True)
+    entries = []
+    total_bytes = 0
+    try:
+        for idx, up in enumerate(files):
+            ext = (os.path.splitext(up.filename or "")[1] or ".mp4").lower()
+            if ext not in ALLOWED_UPLOAD_EXTENSIONS:
+                ext = ".mp4"
+            sec_path = os.path.join(RAW_UPLOADS_DIR, f"sec_{job_id}_{idx}{ext}")
+            with open(sec_path, "wb") as buf:
+                while True:
+                    chunk = await up.read(4 * 1024 * 1024)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_UPLOAD_BYTES:
+                        raise HTTPException(413, f"Total upload exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.")
+                    buf.write(chunk)
+            trim_off = float(offsets_list[idx]) if idx < len(offsets_list) else 0.0
+            entries.append({"file_path": sec_path, "meta": clips_meta[idx], "trim_start_sec": trim_off})
+
+        if modal_volume:
+            try:
+                modal_volume.commit()
+            except Exception:
+                pass
+
+        push_job_update(
+            job_id=job_id,
+            progress=76,
+            current_step="Rendering vertical clips & captions...",
+            status="processing",
+            user_id=verified_user_id,
+            access_token=access_token,
+        )
+        background_tasks.add_task(
+            execute_sections_render_bg,
+            job_id, entries, base, verified_user_id, access_token, burn_captions, caption_style, aspect_ratio, tracking_mode,
+        )
+        return {"job_id": job_id, "status": "processing"}
+    except Exception:
+        for ent in entries:
+            try:
+                if os.path.exists(ent["file_path"]):
+                    os.remove(ent["file_path"])
+            except OSError:
+                pass
+        raise
 
 @app.get("/clips/{filename}")
 async def serve_clip(filename: str, download: bool = False, name: Optional[str] = None):

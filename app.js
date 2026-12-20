@@ -9,9 +9,36 @@ let burnCaptionsEnabled = true;
 let selectedCaptionStyle = 'neon';
 let isProcessingJob = false;
 let retryLastAction = null;
+let highestJobProgress = 0;
 
 const LAST_RESULTS_KEY = "clipz_last_results_v1";
+const ACTIVE_JOB_KEY = "clipz_active_job_v1";
 const LAST_RESULTS_TTL_MS = 24 * 60 * 60 * 1000;
+
+function saveActiveJob(jobId) {
+    try {
+        if (!jobId) return;
+        localStorage.setItem(ACTIVE_JOB_KEY, JSON.stringify({ jobId, savedAt: Date.now() }));
+    } catch (_e) {}
+}
+
+function loadActiveJob() {
+    try {
+        const raw = JSON.parse(localStorage.getItem(ACTIVE_JOB_KEY) || "null");
+        if (!raw || !raw.jobId) return null;
+        if (Date.now() - (raw.savedAt || 0) > 2 * 60 * 60 * 1000) {
+            localStorage.removeItem(ACTIVE_JOB_KEY);
+            return null;
+        }
+        return raw.jobId;
+    } catch (_e) {
+        return null;
+    }
+}
+
+function clearActiveJob() {
+    try { localStorage.removeItem(ACTIVE_JOB_KEY); } catch (_e) {}
+}
 
 function saveLastResults(resultData) {
     try {
@@ -57,19 +84,33 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     } else {
         switchTab('file');
-        const saved = loadLastResults();
-        if (saved && saved.data) {
-            if (typeof saved.burnCaptionsEnabled === 'boolean') burnCaptionsEnabled = saved.burnCaptionsEnabled;
-            if (saved.selectedCaptionStyle) selectedCaptionStyle = saved.selectedCaptionStyle;
+        const activeJobId = loadActiveJob();
+        if (activeJobId) {
             goToWizardStep(3);
-            renderResults(saved.data);
+            showProgress("Resuming active job...", Math.max(10, highestJobProgress));
+            pollJobStatus(activeJobId);
         } else {
-            autoDetectClipboardForStudio();
+            const saved = loadLastResults();
+            if (saved && saved.data) {
+                if (typeof saved.burnCaptionsEnabled === 'boolean') burnCaptionsEnabled = saved.burnCaptionsEnabled;
+                if (saved.selectedCaptionStyle) selectedCaptionStyle = saved.selectedCaptionStyle;
+                goToWizardStep(3);
+                renderResults(saved.data);
+            } else {
+                autoDetectClipboardForStudio();
+            }
         }
     }
     window.addEventListener('focus', autoDetectClipboardForStudio);
     document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') autoDetectClipboardForStudio();
+        if (document.visibilityState === 'visible') {
+            autoDetectClipboardForStudio();
+            const pendingId = loadActiveJob();
+            if (pendingId && !pollingTimer) {
+                goToWizardStep(3);
+                pollJobStatus(pendingId);
+            }
+        }
     });
     startCountdown();
 
@@ -560,7 +601,9 @@ function setCaptionStyle(style) {
 
 // Progress & Error
 function showProgress(stepMsg, pct) {
-    const clampedPct = Math.max(0, Math.min(100, Number(pct) || 0));
+    const rawPct = Math.max(0, Math.min(100, Number(pct) || 0));
+    const clampedPct = Math.max(highestJobProgress, rawPct);
+    highestJobProgress = clampedPct;
     setProcessingState(true);
     document.getElementById('progress-card').style.display = 'block';
     document.getElementById('error-card').style.display = 'none';
@@ -572,9 +615,8 @@ function showProgress(stepMsg, pct) {
     document.getElementById('progress-bar-fill').style.width = `${clampedPct}%`;
 
     const steps = document.querySelectorAll('#progress-steps .progress-step-item');
-    const thresholds = [5, 25, 50, 70, 90];
+    const thresholds = [5, 25, 45, 70, 92];
     steps.forEach((item, idx) => {
-        const level = idx + 1;
         const threshold = thresholds[idx];
         item.classList.remove('completed', 'active');
         if (clampedPct >= threshold) {
@@ -604,6 +646,7 @@ function hideProgress() {
 }
 
 function showError(msg, opts) {
+    clearActiveJob();
     hideProgress();
     setProcessingState(false);
     const raw = String(msg || '').trim();
@@ -648,19 +691,26 @@ function setProcessingState(active) {
 
 function progressHeadlineFor(stepMsg, pct) {
     const text = String(stepMsg || '').toLowerCase();
-    if (text.includes('complete') || pct >= 96) return 'Your clips are ready.';
-    if (text.includes('render') || text.includes('transcod') || pct >= 70) return 'Finalizing your clips...';
-    if (text.includes('vertical') || text.includes('clip') || pct >= 50) return 'Creating your vertical clips...';
-    if (text.includes('analysis') || text.includes('moment') || text.includes('scor') || pct >= 35) return 'Finding the best moments...';
-    if (text.includes('transcrib') || text.includes('caption') || pct >= 20) return 'Transcribing your video...';
+    if (text.includes('complete') || pct >= 96) return 'Your clips are ready';
+    if (text.includes('render') || text.includes('transcod') || pct >= 72) return 'Rendering vertical clips...';
+    if (text.includes('fetch') && text.includes('clip')) return 'Fetching selected scenes...';
+    if (text.includes('upload') || text.includes('sending')) return 'Sending video to Studio...';
+    if (text.includes('moment') || text.includes('viral') || text.includes('analyz')) return 'Finding best moments...';
+    if (text.includes('transcrib') || text.includes('speech')) return 'Transcribing audio...';
+    if (text.includes('downloading') || text.includes('audio track')) return 'Importing video on phone...';
+    if (pct >= 50) return 'Creating your vertical clips...';
+    if (pct >= 35) return 'Finding the best moments...';
+    if (pct >= 20) return 'Transcribing your video...';
     return 'Importing your video...';
 }
 
 function progressSubtitleFor(stepMsg, pct) {
-    if (pct >= 70) return 'Rendering and preparing your clips for download.';
+    const clean = String(stepMsg || '').trim();
+    if (clean && clean.length > 6 && !/^processing\b/i.test(clean)) return clean;
+    if (pct >= 72) return 'Rendering and preparing your clips for download.';
     if (pct >= 50) return 'Turning the selected moments into vertical clips.';
     if (pct >= 30) return 'Identifying the strongest moments in your video.';
-    if (pct >= 15) return 'Preparing an accurate transcript.';
+    if (pct >= 18) return 'Transcribing spoken words with AI.';
     return 'Checking your video and preparing it for processing.';
 }
 
@@ -681,6 +731,8 @@ async function retryFailedAction() {
 
 function backToUpload() {
     pollingToken += 1;
+    highestJobProgress = 0;
+    clearActiveJob();
     if (pollingTimer) {
         clearTimeout(pollingTimer);
         pollingTimer = null;
@@ -741,6 +793,8 @@ async function handleYoutubeSubmit(event) {
         );
         return;
     }
+    highestJobProgress = 0;
+    clearActiveJob();
     showProgress("Preparing your video...", 5);
     try {
         if (onDevice) {
@@ -791,6 +845,8 @@ async function handleFileUploadSubmit() {
     const clipDuration = document.getElementById('clip-duration') ? document.getElementById('clip-duration').value : 'auto';
     const aspectRatio = document.getElementById('aspect-ratio') ? document.getElementById('aspect-ratio').value : '9:16';
     const trackingMode = document.getElementById('tracking-mode') ? document.getElementById('tracking-mode').value : 'smart';
+    highestJobProgress = 0;
+    clearActiveJob();
     showProgress("Uploading video...", 10);
 
     try {
@@ -834,6 +890,8 @@ async function handleFileUploadSubmit() {
 // Reset
 function resetApp() {
     pollingToken += 1;
+    highestJobProgress = 0;
+    clearActiveJob();
     if (pollingTimer) {
         clearTimeout(pollingTimer);
         pollingTimer = null;
@@ -869,6 +927,7 @@ let pollingToken = 0;
 
 function pollJobStatus(jobId) {
     if (pollingTimer) clearTimeout(pollingTimer);
+    saveActiveJob(jobId);
     const myToken = ++pollingToken;
     let consecutive404 = 0;
     let consecutiveErrors = 0;
@@ -883,7 +942,9 @@ function pollJobStatus(jobId) {
 
             if (response.status === 404) {
                 consecutive404 += 1;
-                if (consecutive404 >= 3) {
+                if (consecutive404 >= 5) {
+                    clearActiveJob();
+                    pollingTimer = null;
                     setProcessingState(false);
                     showError("Processing interrupted: job not found on server. Please retry.");
                     return;
@@ -893,7 +954,9 @@ function pollJobStatus(jobId) {
             }
             if (!response.ok) {
                 consecutiveErrors += 1;
-                if (consecutiveErrors >= 12) {
+                if (consecutiveErrors >= 28) {
+                    clearActiveJob();
+                    pollingTimer = null;
                     setProcessingState(false);
                     showError("Lost connection to the video server. Please retry.");
                     return;
@@ -908,9 +971,11 @@ function pollJobStatus(jobId) {
             if (myToken !== pollingToken) return;
 
             if (job.status === 'completed') {
+                pollingTimer = null;
+                clearActiveJob();
                 hideProgress();
                 if (job.result && job.result.status === 'needs_review') {
-                    showProgress("Finalising clips...", 85);
+                    showProgress("Finalising clips...", Math.max(85, highestJobProgress));
                     autoSubmitRenderJob(job.result);
                 } else {
                     renderResults(job.result);
@@ -918,6 +983,8 @@ function pollJobStatus(jobId) {
                 return;
             }
             if (job.status === 'failed') {
+                pollingTimer = null;
+                clearActiveJob();
                 setProcessingState(false);
                 showError(job.error || "Job processing failed.");
                 return;
@@ -927,7 +994,9 @@ function pollJobStatus(jobId) {
         } catch (e) {
             console.warn("Polling error:", e);
             consecutiveErrors += 1;
-            if (consecutiveErrors >= 12) {
+            if (consecutiveErrors >= 28) {
+                clearActiveJob();
+                pollingTimer = null;
                 setProcessingState(false);
                 showError("Network interrupted while waiting for clips. Check your connection and retry.");
                 return;
@@ -1520,12 +1589,15 @@ async function shareClip(title, url, clipIndex) {
     const downloadButton = document.getElementById('download-shared-video');
     downloadButton.disabled = false;
 
-    // Never stall the popup re-downloading the entire MP4 on open.
-    // On Android WebView / desktop, Web Share for files isn't supported — show instant actions right away!
-    const isNativeWebView = Boolean(window.ClipzNative) || /wv\)|ClipzAndroidApp/i.test(navigator.userAgent || '');
-    const hasNativeShare = typeof navigator.share === 'function' && !isNativeWebView;
+    // Inside Clipz Android APK, native FileProvider shares the actual MP4 file to WhatsApp, TikTok, X, Shorts, Instagram.
+    const hasNativeAppBridge = Boolean(window.ClipzAppBridge && typeof window.ClipzAppBridge.shareVideoFile === 'function' && window.ClipzAppBridge.isAvailable());
+    const hasWebShare = typeof navigator.share === 'function';
 
-    if (hasNativeShare) {
+    if (hasNativeAppBridge) {
+        status.textContent = 'Tap X, TikTok, Shorts, or Share via phone apps — your MP4 & copied caption open straight inside the app.';
+        shareButton.hidden = false;
+        shareButton.disabled = false;
+    } else if (hasWebShare) {
         status.textContent = 'Post straight to X, TikTok, or Shorts — or share via phone apps.';
         shareButton.hidden = false;
         shareButton.disabled = false;
@@ -1536,12 +1608,27 @@ async function shareClip(title, url, clipIndex) {
     }
 }
 
-async function sharePreparedVideo() {
-    if (!currentShareUrl || !navigator.share) return;
+async function sharePreparedVideo(targetApp = '') {
+    if (!currentShareUrl) return;
     const status = document.getElementById('share-video-status');
     const btn = document.getElementById('share-video-action');
     if (btn) btn.disabled = true;
     try {
+        if (window.ClipzAppBridge && typeof window.ClipzAppBridge.shareVideoFile === 'function' && window.ClipzAppBridge.isAvailable()) {
+            status.textContent = 'Preparing MP4 video & copying post caption...';
+            await window.ClipzAppBridge.shareVideoFile(
+                {
+                    videoUrl: currentShareUrl,
+                    title: currentShareTitle,
+                    caption: currentShareCaption,
+                    targetApp: targetApp || '',
+                },
+                (_pct, msg) => { if (msg) status.textContent = msg; }
+            );
+            closePublishModalForce();
+            return;
+        }
+        if (!navigator.share) return;
         if (!currentShareFile && navigator.canShare) {
             status.textContent = 'Fetching MP4 for phone share sheet...';
             const resp = await fetch(getDirectDownloadUrl(currentShareUrl, currentShareTitle));
@@ -1563,7 +1650,7 @@ async function sharePreparedVideo() {
     } catch (error) {
         if (error.name !== 'AbortError') {
             console.error('Video sharing failed:', error);
-            status.textContent = 'Download the MP4 to share it from your Gallery or Files app.';
+            status.textContent = error.message || 'Download the MP4 to share it from your Gallery or Files app.';
         }
     } finally {
         if (btn) btn.disabled = false;

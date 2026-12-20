@@ -1,6 +1,6 @@
 {
-  "versionCode": 7,
-  "versionName": "1.6",
+  "versionCode": 8,
+  "versionName": "1.7",
   "apkUrl": "https://studio.claimspilot.online/clipz-android.apk",
-  "notes": "Fixes blank on-device YouTube error handling, caches YouTube EJS challenge scripts, adds remote-components ejs:github, and adds automatic player_client fallback retries (android_vr/android/ios/mweb/web)."
+  "notes": "5x faster YouTube clipping (compact audio + selected scene cuts), <1s YouTube link inspect, native MP4 phone sharing to TikTok/X/Shorts, wake-lock during lock screen, monotonic progress, and DNS retry resilience."
 }

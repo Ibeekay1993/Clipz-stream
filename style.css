@@ -3,19 +3,19 @@
    ============================================ */
 
 :root {
-    --bg-base: #111316;
-    --bg-surface: #171a1f;
-    --bg-elevated: #1f242b;
-    --bg-inset: #0b0c0e;
-    --border-subtle: rgba(240, 244, 248, 0.08);
-    --border-default: rgba(240, 244, 248, 0.13);
-    --border-strong: rgba(240, 244, 248, 0.2);
-    --text-primary: #f2f4f7;
-    --text-secondary: #9aa4b2;
-    --text-muted: #6c7685;
-    --accent: #6ec932;
-    --accent-hover: #84db48;
-    --accent-muted: rgba(110, 201, 50, 0.11);
+    --bg-base: #0f1318;
+    --bg-surface: #171c23;
+    --bg-elevated: #202630;
+    --bg-inset: #0b0e12;
+    --border-subtle: rgba(236, 241, 248, 0.09);
+    --border-default: rgba(236, 241, 248, 0.15);
+    --border-strong: rgba(236, 241, 248, 0.22);
+    --text-primary: #eef2f6;
+    --text-secondary: #b4becb;
+    --text-muted: #8490a0;
+    --accent: #3fa668;
+    --accent-hover: #5ec285;
+    --accent-muted: rgba(63, 166, 104, 0.12);
     --error: #e5484d;
     --error-bg: rgba(229, 72, 77, 0.1);
     --warning: #d99b26;
@@ -2016,9 +2016,16 @@ select.form-input {
 @media (max-width: 560px) {
     .clips-grid { grid-template-columns: 1fr; }
     .clip-thumb { max-height: 60vh; margin: 0 auto; width: 100%; }
-    .settings-compact-grid { gap: 8px; }
-    .settings-compact-grid .settings-field-group { padding: 10px; }
-    .settings-compact-grid .form-input { font-size: 0.8rem; padding: 8px; }
+    .settings-compact-grid { gap: 8px; margin-top: 8px; }
+    .settings-compact-grid .settings-field-group { padding: 8px 10px; }
+    .settings-compact-grid .form-input { font-size: 0.8rem; padding: 7px 8px; }
+    #wizard-step-2 .hero-header { margin-bottom: 12px !important; }
+    #wizard-step-2 .card { padding: 12px; }
+    #wizard-step-2 .video-preview { flex-direction: row; align-items: center; padding: 8px 10px; gap: 10px; margin-bottom: 10px; }
+    #wizard-step-2 .video-thumb { width: 76px; height: 52px; }
+    #wizard-step-2 .caption-settings-group { padding: 10px 12px; gap: 10px; margin-bottom: 8px !important; }
+    #wizard-step-2 .caption-style-picker { padding-top: 10px; gap: 6px; }
+    #wizard-step-2 .caption-style-btn { padding: 7px 10px; font-size: 0.78rem; }
 }
 
 .error-details { margin-top: 10px; font-size: 0.8rem; color: var(--text-secondary); }

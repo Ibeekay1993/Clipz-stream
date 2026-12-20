@@ -150,11 +150,20 @@
         backdrop.id = "clipz-publish-backdrop";
         backdrop.className = "cp-backdrop";
 
+        const hasNativeShareBridge = Boolean(
+            window.ClipzAppBridge &&
+            typeof window.ClipzAppBridge.shareVideoFile === "function" &&
+            window.ClipzAppBridge.isAvailable()
+        );
+
         const badgeFor = (p) => {
             if (connMap[p.id]) return { text: connMap[p.id].account_handle || "Connected", ok: true };
             if (statusData.capabilities?.any_unified) return { text: "Unified API", ok: true };
             if (statusData.capabilities?.native?.[p.id]) return { text: "Connect free", ok: false };
-            return { text: "Needs keys", ok: false };
+            if (hasNativeShareBridge && (p.id === "x" || p.id === "tiktok" || p.id === "youtube")) {
+                return { text: "Phone app", ok: true };
+            }
+            return { text: "Setup optional", ok: false };
         };
 
         backdrop.innerHTML = `
@@ -241,10 +250,21 @@
             countEl.style.color = len > meta.limit ? "#ff8b8f" : "#9fb0c3";
 
             const isConn = Boolean(connMap[selectedPlatform]);
+            const hasCloudKey = Boolean(statusData.capabilities?.native?.[selectedPlatform] || statusData.capabilities?.any_unified);
             const canNativeConnect = meta.native && !isConn && Boolean(statusData.capabilities?.native?.[selectedPlatform]);
             connectBtn.style.display = canNativeConnect ? "inline-flex" : "none";
             connectBtn.textContent = `Connect ${meta.label}`;
-            submitBtn.textContent = `Export MP4 to ${meta.label}`;
+            if (!hasCloudKey && hasNativeShareBridge) {
+                submitBtn.textContent = `Share MP4 to ${meta.label} app`;
+                statusEl.className = "cp-status";
+                statusEl.textContent = `Opens ${meta.label} on your phone with the actual MP4 video ready and your caption copied to clipboard.`;
+            } else if (!hasCloudKey) {
+                submitBtn.textContent = `Export MP4 to ${meta.label}`;
+                statusEl.className = "cp-status";
+                statusEl.textContent = "Server auto-post requires optional OAuth API keys in Modal (clipz-secrets). For instant zero-setup sharing, download the MP4 or use the Clipz Android app.";
+            } else {
+                submitBtn.textContent = `Export MP4 to ${meta.label}`;
+            }
         };
 
         backdrop.querySelectorAll(".cp-plat-btn").forEach((btn) => {
@@ -270,6 +290,35 @@
         });
 
         submitBtn.addEventListener("click", async () => {
+            const hasCloudKey = Boolean(
+                connMap[selectedPlatform] ||
+                statusData.capabilities?.native?.[selectedPlatform] ||
+                statusData.capabilities?.any_unified
+            );
+            if (!hasCloudKey && hasNativeShareBridge) {
+                submitBtn.disabled = true;
+                submitBtn.textContent = "Opening app share...";
+                statusEl.className = "cp-status";
+                statusEl.textContent = "Preparing MP4 & copying caption...";
+                try {
+                    await window.ClipzAppBridge.shareVideoFile(
+                        {
+                            videoUrl,
+                            title: backdrop.querySelector("#cp-title").value.trim(),
+                            caption: captionEl.value.trim(),
+                            targetApp: selectedPlatform,
+                        },
+                        (_pct, msg) => { if (msg) statusEl.textContent = msg; }
+                    );
+                    close();
+                } catch (err) {
+                    statusEl.className = "cp-status err";
+                    statusEl.textContent = err.message || "Could not share MP4 file.";
+                    submitBtn.disabled = false;
+                    refreshUi();
+                }
+                return;
+            }
             submitBtn.disabled = true;
             submitBtn.textContent = "Uploading MP4...";
             statusEl.className = "cp-status";

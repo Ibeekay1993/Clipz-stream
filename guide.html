@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#0f1216">
+    <meta name="description" content="Quick guide to clipping vertical videos, downloading clean HD media, and publishing directly from Clipz.">
+    <title>Clipz — How to use</title>
+    <link rel="icon" type="image/png" href="/clipz-logo.png">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/clipz-shell.css">
+    <style>
+        .guide-shell { max-width: 860px; width: 100%; padding: 8px 0 36px; display: grid; gap: 20px; }
+        .guide-hero h1 { margin: 0 0 8px; font-size: clamp(24px, 3.6vw, 34px); font-weight: 500; letter-spacing: -0.025em; }
+        .guide-hero p { margin: 0; font-size: 14.5px; color: var(--text-secondary); max-width: 560px; line-height: 1.55; }
+        .guide-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+        .guide-card {
+            background: var(--surface);
+            border: 1px solid var(--hairline);
+            border-radius: 12px;
+            padding: 18px;
+            display: grid;
+            gap: 8px;
+            align-content: start;
+        }
+        .guide-num {
+            font-family: "Geist Mono", ui-monospace, monospace;
+            font-size: 11.5px;
+            color: var(--accent-bright);
+        }
+        .guide-card h2 { margin: 0; font-size: 16px; font-weight: 600; color: var(--text); }
+        .guide-card p { margin: 0; font-size: 13.5px; color: var(--text-secondary); line-height: 1.5; }
+        .guide-list { margin: 4px 0 0; padding-left: 18px; color: var(--text-secondary); font-size: 13px; line-height: 1.6; }
+        .guide-link {
+            justify-self: start;
+            margin-top: 4px;
+            font-size: 13px;
+            font-weight: 500;
+            color: var(--accent-bright);
+            text-decoration: none;
+        }
+        .guide-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+        @media (max-width: 680px) {
+            .guide-grid { grid-template-columns: minmax(0, 1fr); }
+        }
+    </style>
+</head>
+<body data-clipz-page="guide" data-clipz-title="How to use">
+    <main id="clipz-page-root" class="guide-shell">
+        <section class="guide-hero">
+            <h1>How to use Clipz</h1>
+            <p>Every tool works right away in guest mode. Sign in free anytime to raise your daily limits and sync Workspace drafts across devices.</p>
+        </section>
+
+        <section class="guide-grid">
+            <article class="guide-card">
+                <span class="guide-num">01 · Studio</span>
+                <h2>Clip a video</h2>
+                <p>Turn interviews, podcasts, and livestreams into short vertical or square clips with automatic framing and synced word captions.</p>
+                <ul class="guide-list">
+                    <li>Pick <strong>Video Link</strong> (in Android APK for YouTube, or TikTok/IG/X/Twitch/Kick) or <strong>Upload Video</strong> (any MP4, MKV, WEBM, MOV up to 1 GB).</li>
+                    <li>Select caption style, clip count, length, aspect ratio (9:16, 1:1, 16:9), and framing mode.</li>
+                    <li>Tap <strong>Generate clips</strong> to transcribe, select top moments, frame speakers, and render HD MP4s.</li>
+                </ul>
+                <a class="guide-link" href="/studio.html">Open Clip a video &rarr;</a>
+            </article>
+
+            <article class="guide-card">
+                <span class="guide-num">02 · Saver</span>
+                <h2>Download a video</h2>
+                <p>Save public videos cleanly in 1080p HD MP4, 720p, Data Saver 480p, or audio-only MP3 with zero pop-up ads.</p>
+                <ul class="guide-list">
+                    <li>Copy any link first and Clipz offers to inspect it automatically when you open the page.</li>
+                    <li>Pick your format to open the live download progress popup and save directly to Downloads/Clipz.</li>
+                    <li>Send any inspected link straight to Clipz Studio or save it into your Content Inbox.</li>
+                </ul>
+                <a class="guide-link" href="/downloader.html">Open Download video &rarr;</a>
+            </article>
+
+            <article class="guide-card">
+                <span class="guide-num">03 · Share &amp; Export</span>
+                <h2>Share clips to TikTok, X &amp; Shorts</h2>
+                <p>Every generated clip comes with ready-to-post caption copy, hashtags, and SRT subtitles.</p>
+                <ul class="guide-list">
+                    <li><strong>Android App:</strong> Tap Share to send the actual MP4 file straight to TikTok, X, YouTube Shorts, or WhatsApp — Clipz copies your caption automatically so you can paste it in one tap.</li>
+                    <li><strong>Cloud Direct Post (optional):</strong> Connect X, TikTok, or YouTube OAuth keys inside Workspace Connections for 1-click browser publishing.</li>
+                </ul>
+                <a class="guide-link" href="/workspace/?view=connections">Open Connections &rarr;</a>
+            </article>
+
+            <article class="guide-card">
+                <span class="guide-num">04 · Workspace &amp; App</span>
+                <h2>Creator Workspace &amp; Android App</h2>
+                <p>Keep links, AI drafts, publishing schedules, and media organized in one place.</p>
+                <ul class="guide-list">
+                    <li>Save interesting video URLs into <strong>Content inbox</strong> and turn them into posts in <strong>Draft studio</strong>.</li>
+                    <li>Use the <strong>Clipz Android App</strong> for free YouTube link clipping, Downloads/Clipz saving, and 1-tap Share &rarr; Clipz directly from YouTube or TikTok.</li>
+                </ul>
+                <a class="guide-link" href="/workspace/?view=overview">Open Creator Workspace &rarr;</a>
+            </article>
+        </section>
+    </main>
+
+    <script src="/clipz-shell.js"></script>
+    <script src="/auth-shared.js"></script>
+</body>
+</html>

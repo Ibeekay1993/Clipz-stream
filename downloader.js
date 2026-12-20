@@ -297,25 +297,116 @@ function renderInspectedPreview(media) {
     }
 }
 
+let currentDownloadedLocalUri = "";
+let currentDownloadedFilename = "";
+
+function openDownloadModal({ title, stage, pct = 5, done = false, error = false, localUri = "", filename = "" }) {
+    const modal = document.getElementById("dl-progress-modal");
+    if (!modal) return;
+    const badge = document.getElementById("dl-modal-badge");
+    const titleEl = document.getElementById("dl-modal-title");
+    const subEl = document.getElementById("dl-modal-sub");
+    const stageEl = document.getElementById("dl-modal-stage");
+    const pctEl = document.getElementById("dl-modal-pct");
+    const fillEl = document.getElementById("dl-modal-fill");
+    const actionsEl = document.getElementById("dl-modal-actions");
+    const shareBtn = document.getElementById("dl-modal-share-btn");
+
+    currentDownloadedLocalUri = localUri || currentDownloadedLocalUri;
+    currentDownloadedFilename = filename || currentDownloadedFilename;
+
+    const cleanPct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+    if (fillEl) fillEl.style.width = `${cleanPct}%`;
+    if (pctEl) pctEl.textContent = `${cleanPct}%`;
+    if (stageEl) stageEl.textContent = stage || "Working...";
+
+    if (error) {
+        if (badge) {
+            badge.style.color = "#e5484d";
+            badge.innerHTML = '<i class="fa-solid fa-circle-exclamation"></i> Download failed';
+        }
+        if (titleEl) titleEl.textContent = "Could not save video";
+        if (subEl) subEl.textContent = title || "Please check your connection and try again.";
+        if (actionsEl) actionsEl.style.display = "flex";
+        if (shareBtn) shareBtn.style.display = "none";
+    } else if (done) {
+        if (badge) {
+            badge.style.color = "var(--accent-bright)";
+            badge.innerHTML = '<i class="fa-solid fa-circle-check"></i> Download complete';
+        }
+        if (titleEl) titleEl.textContent = "Saved to Downloads";
+        if (subEl) subEl.textContent = title || "Your file is ready.";
+        if (actionsEl) actionsEl.style.display = "flex";
+        if (shareBtn) {
+            const canNativeShare = Boolean(currentDownloadedLocalUri && window.ClipzAppBridge && typeof window.ClipzAppBridge.shareLocalUri === "function");
+            shareBtn.style.display = canNativeShare ? "inline-flex" : "none";
+        }
+    } else {
+        if (badge) {
+            badge.style.color = "var(--accent-bright)";
+            badge.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving video';
+        }
+        if (titleEl) titleEl.textContent = title || "Preparing download...";
+        if (subEl) subEl.textContent = stage || "Resolving media stream...";
+        if (actionsEl) actionsEl.style.display = "none";
+    }
+    modal.classList.add("open");
+}
+
+function closeDownloadModal() {
+    document.getElementById("dl-progress-modal")?.classList.remove("open");
+}
+
+async function shareDownloadedMedia() {
+    if (!currentDownloadedLocalUri || !window.ClipzAppBridge || typeof window.ClipzAppBridge.shareLocalUri !== "function") return;
+    try {
+        await window.ClipzAppBridge.shareLocalUri(currentDownloadedLocalUri, currentDownloadedFilename || "clipz_video.mp4", "");
+    } catch (err) {
+        showStatus(err.message || "Could not open share menu.", true);
+    }
+}
+
 async function downloadMediaOption(qualityId, btnEl) {
     if (!currentInspectedMedia) return;
     const origHtml = btnEl ? btnEl.innerHTML : "";
     if (btnEl) {
         btnEl.disabled = true;
-        btnEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Preparing...';
+        btnEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
     }
-    showStatus("Preparing your download on the server...", false, true);
+    currentDownloadedLocalUri = "";
+    currentDownloadedFilename = "";
+    const mediaTitle = currentInspectedMedia.title || "Video";
+    openDownloadModal({
+        title: mediaTitle,
+        stage: "Resolving video stream...",
+        pct: 6,
+    });
 
     try {
         const targetUrl = currentInspectedMedia.url || currentInspectedMedia.webpage_url;
         if (window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && window.ClipzAppBridge.isSupportedOnDeviceUrl(targetUrl)) {
-            showStatus("Downloading video directly on your phone...", false, true);
-            const res = await window.ClipzAppBridge.downloadYouTube(targetUrl, qualityId, (_pct, msg) => {
-                if (msg) showStatus(msg, false, true);
+            let highestPct = 6;
+            const res = await window.ClipzAppBridge.downloadYouTube(targetUrl, qualityId, (pct, msg) => {
+                if (typeof pct === "number" && pct > highestPct) highestPct = pct;
+                openDownloadModal({
+                    title: mediaTitle,
+                    stage: msg || `Downloading (${highestPct}%)...`,
+                    pct: highestPct,
+                });
             });
-            showStatus(`Saved to phone: ${res.saved_to || res.filename}`, false, false);
+            const savedLoc = res.saved_to || res.filename || "Downloads/Clipz";
+            openDownloadModal({
+                title: `Saved to ${savedLoc}`,
+                stage: "Complete",
+                pct: 100,
+                done: true,
+                localUri: res.local_uri || "",
+                filename: res.filename || "clipz_video.mp4",
+            });
+            showStatus(`Saved to phone: ${savedLoc}`, false, false);
             return;
         }
+        openDownloadModal({ title: mediaTitle, stage: "Fetching file on server...", pct: 35 });
         const res = await fetch(`${MODAL_BASE_URL}/api/downloader/fetch`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -332,8 +423,15 @@ async function downloadMediaOption(qualityId, btnEl) {
         if (!dlUrl) throw new Error("Server did not return a download link.");
 
         triggerBrowserDownload(dlUrl, data.filename || "clipz_video.mp4");
+        openDownloadModal({
+            title: `${data.filename || "Video"} (${formatBytes(data.size_bytes)})`,
+            stage: "Download started in your browser",
+            pct: 100,
+            done: true,
+        });
         showStatus(`Download started: ${data.filename} (${formatBytes(data.size_bytes)})`, false, false);
     } catch (err) {
+        openDownloadModal({ title: err.message || "Could not save download.", stage: "Error", pct: 0, error: true });
         showStatus(err.message || "Could not prepare download.", true);
     } finally {
         if (btnEl) {
@@ -396,9 +494,18 @@ function clearDownloadHistory() {
     renderDownloadHistory();
 }
 
+function toggleDownloadHistory() {
+    const section = document.getElementById("dl-history-section");
+    const toggle = document.getElementById("dl-history-toggle");
+    if (!section) return;
+    const nowCollapsed = section.classList.toggle("collapsed");
+    if (toggle) toggle.setAttribute("aria-expanded", String(!nowCollapsed));
+}
+
 function renderDownloadHistory() {
     const section = document.getElementById("dl-history-section");
     const list = document.getElementById("dl-history-list");
+    const countEl = document.getElementById("dl-history-count");
     if (!section || !list) return;
     const items = loadHistory();
     if (!items.length) {
@@ -406,6 +513,7 @@ function renderDownloadHistory() {
         return;
     }
     section.style.display = "block";
+    if (countEl) countEl.textContent = String(items.length);
     list.innerHTML = "";
     items.forEach((item) => {
         const row = document.createElement("div");
@@ -415,7 +523,7 @@ function renderDownloadHistory() {
                 <div class="dl-history-title">${escapeHtml(item.title)}</div>
                 <div class="dl-history-sub">${escapeHtml(item.platform)} • ${escapeHtml(item.url)}</div>
             </div>
-            <div style="display: flex; gap: 6px; flex-shrink: 0;">
+            <div class="dl-history-actions">
                 <button type="button" class="dl-paste-btn" data-action="load">Load</button>
                 <a class="dl-paste-btn" href="/studio.html?url=${encodeURIComponent(item.url)}" style="text-decoration: none;">Clip</a>
             </div>

@@ -1,15 +1,22 @@
 package com.example
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.MediaStore
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import android.widget.Toast
+import androidx.core.content.FileProvider
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -22,10 +29,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class ClipzNativeBridge(
     private val context: Context,
@@ -37,7 +49,8 @@ class ClipzNativeBridge(
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(300, TimeUnit.SECONDS)
-        .readTimeout(180, TimeUnit.SECONDS)
+        .readTimeout(240, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     @Volatile
@@ -46,7 +59,7 @@ class ClipzNativeBridge(
     @Volatile
     private var initError: String? = null
 
-    // Released once the yt-dlp self-update attempt has finished (success or failure).
+    // Released once the yt-dlp self-update check finishes (instant when cached < 12h).
     private val updateLatch = CountDownLatch(1)
 
     @Volatile
@@ -59,9 +72,10 @@ class ClipzNativeBridge(
                 FFmpeg.getInstance().init(context.applicationContext)
                 ytdlReady = true
                 Log.i(TAG, "youtubedl-android + FFmpeg initialized on device")
-                updateYtdlp()
+                maybeUpdateYtdlp()
             } catch (e: Exception) {
                 initError = e.message ?: "Failed to initialize on-device extractor"
+                updateLatch.countDown()
                 Log.e(TAG, "youtubedl-android init failed", e)
             }
         }
@@ -79,7 +93,7 @@ class ClipzNativeBridge(
     @JavascriptInterface
     fun getClipboardText(): String {
         return try {
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val clip = cm?.primaryClip
             if (clip != null && clip.itemCount > 0) {
                 clip.getItemAt(0).coerceToText(context)?.toString().orEmpty()
@@ -95,7 +109,7 @@ class ClipzNativeBridge(
     fun isReady(): Boolean = ytdlReady
 
     private fun detectPlatform(url: String): String {
-        val u = url.lowercase()
+        val u = url.lowercase(Locale.US)
         return when {
             u.contains("youtube.com") || u.contains("youtu.be") -> "YouTube"
             u.contains("tiktok.com") -> "TikTok"
@@ -110,7 +124,12 @@ class ClipzNativeBridge(
 
     private fun isYouTube(url: String): Boolean = detectPlatform(url) == "YouTube"
 
-    private fun applyCommonOptions(req: YoutubeDLRequest, url: String, useAltClient: Boolean = false) {
+    private fun applyCommonOptions(
+        req: YoutubeDLRequest,
+        url: String,
+        useAltClient: Boolean = false,
+        includeRemoteEjs: Boolean = true,
+    ) {
         req.addOption("--no-playlist")
         req.addOption("--no-warnings")
         req.addOption("--no-update")
@@ -126,20 +145,89 @@ class ClipzNativeBridge(
         // youtubedl-android 0.18.1 already injects --js-runtimes quickjs:<binDir>/libqjs.so
         // inside YoutubeDL.executeImpl(); enable remote EJS solver scripts for YouTube.
         if (isYouTube(url)) {
-            req.addOption("--remote-components", "ejs:github")
+            if (includeRemoteEjs) {
+                req.addOption("--remote-components", "ejs:github")
+            }
             if (useAltClient) {
                 req.addOption("--extractor-args", "youtube:player_client=android_vr,android,ios,mweb,web")
             }
         }
     }
 
+    private fun isTransientNetworkError(e: Throwable?): Boolean {
+        val text = listOfNotNull(e?.message, e?.cause?.message, e?.javaClass?.simpleName).joinToString(" ").lowercase(Locale.US)
+        return text.contains("eai_nodata") ||
+            text.contains("android_getaddrinfo") ||
+            text.contains("unable to resolve host") ||
+            text.contains("timed out") ||
+            text.contains("connection reset") ||
+            text.contains("broken pipe")
+    }
+
     private fun <T> runWithYouTubeFallback(url: String, block: (useAltClient: Boolean) -> T): T {
         return try {
             block(false)
         } catch (first: Exception) {
+            if (isTransientNetworkError(first)) {
+                Log.w(TAG, "Transient network/DNS failure, waiting 2s before retry: ${cleanYtdlpError(first)}")
+                try { Thread.sleep(2000) } catch (_: InterruptedException) {}
+                return block(isYouTube(url))
+            }
             if (!isYouTube(url)) throw first
             Log.w(TAG, "Primary YouTube extraction failed (${cleanYtdlpError(first)}); retrying with alt player_client", first)
             block(true)
+        }
+    }
+
+    private fun buildQualityOptionsArray(): JSONArray {
+        return JSONArray().apply {
+            put(JSONObject().apply {
+                put("id", "best_mp4")
+                put("label", "Full HD MP4 (1080p)")
+                put("sublabel", "On-device H.264 + AAC · No server proxy")
+                put("ext", "mp4")
+            })
+            put(JSONObject().apply {
+                put("id", "720p_mp4")
+                put("label", "HD MP4 (720p)")
+                put("sublabel", "Fast mobile download · Universal MP4")
+                put("ext", "mp4")
+            })
+            put(JSONObject().apply {
+                put("id", "480p_mp4")
+                put("label", "Data Saver MP4 (480p)")
+                put("sublabel", "Smaller file size")
+                put("ext", "mp4")
+            })
+            put(JSONObject().apply {
+                put("id", "audio_mp3")
+                put("label", "Audio Only (MP3)")
+                put("sublabel", "High quality audio extract")
+                put("ext", "mp3")
+            })
+        }
+    }
+
+    /** Fast YouTube metadata lookup via YouTube oEmbed (~300ms instead of 60-120s Python dump-json). */
+    private fun fetchYouTubeOEmbedFast(url: String): JSONObject? {
+        return try {
+            val encoded = URLEncoder.encode(url, "UTF-8")
+            val fastClient = httpClient.newBuilder()
+                .connectTimeout(4, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .build()
+            val req = Request.Builder()
+                .url("https://www.youtube.com/oembed?url=$encoded&format=json")
+                .header("User-Agent", "Mozilla/5.0")
+                .build()
+            fastClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val raw = resp.body?.string().orEmpty()
+                if (raw.isBlank()) return null
+                JSONObject(raw)
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -147,41 +235,33 @@ class ClipzNativeBridge(
     fun inspectYouTube(callbackId: String, url: String) {
         executor.execute {
             try {
+                val platformName = detectPlatform(url)
+                if (isYouTube(url)) {
+                    val oembed = fetchYouTubeOEmbedFast(url)
+                    if (oembed != null && oembed.optString("title").isNotBlank()) {
+                        val payload = JSONObject().apply {
+                            put("ok", true)
+                            put("native", true)
+                            put("url", url)
+                            put("platform", "$platformName (On-Device)")
+                            put("title", oembed.optString("title", "YouTube Video"))
+                            put("uploader", oembed.optString("author_name", ""))
+                            put("duration", 0)
+                            put("thumbnail", oembed.optString("thumbnail_url", ""))
+                            put("options", buildQualityOptionsArray())
+                        }
+                        resolveJs(callbackId, payload)
+                        return@execute
+                    }
+                }
+
                 ensureReady()
                 awaitFreshExtractor(url)
                 val info = runWithYouTubeFallback(url) { useAltClient ->
                     val req = YoutubeDLRequest(url)
-                    applyCommonOptions(req, url, useAltClient)
+                    applyCommonOptions(req, url, useAltClient, includeRemoteEjs = false)
                     req.addOption("--skip-download")
                     YoutubeDL.getInstance().getInfo(req)
-                }
-                val platformName = detectPlatform(url)
-
-                val options = JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("id", "best_mp4")
-                        put("label", "Full HD MP4 (1080p)")
-                        put("sublabel", "On-device H.264 + AAC · No server proxy")
-                        put("ext", "mp4")
-                    })
-                    put(JSONObject().apply {
-                        put("id", "720p_mp4")
-                        put("label", "HD MP4 (720p)")
-                        put("sublabel", "Fast mobile download · Universal MP4")
-                        put("ext", "mp4")
-                    })
-                    put(JSONObject().apply {
-                        put("id", "480p_mp4")
-                        put("label", "Data Saver MP4 (480p)")
-                        put("sublabel", "Smaller file size")
-                        put("ext", "mp4")
-                    })
-                    put(JSONObject().apply {
-                        put("id", "audio_mp3")
-                        put("label", "Audio Only (MP3)")
-                        put("sublabel", "High quality audio extract")
-                        put("ext", "mp3")
-                    })
                 }
 
                 val payload = JSONObject().apply {
@@ -193,7 +273,7 @@ class ClipzNativeBridge(
                     put("uploader", info.uploader ?: "")
                     put("duration", info.duration)
                     put("thumbnail", info.thumbnail ?: "")
-                    put("options", options)
+                    put("options", buildQualityOptionsArray())
                 }
                 resolveJs(callbackId, payload)
             } catch (e: Exception) {
@@ -203,68 +283,259 @@ class ClipzNativeBridge(
         }
     }
 
+    private fun withWakeLock(tagSuffix: String, block: () -> Unit) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val wakeLock = try {
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Clipz:$tagSuffix")?.apply {
+                setReferenceCounted(false)
+                acquire(20 * 60 * 1000L)
+            }
+        } catch (_: Exception) {
+            null
+        }
+        try {
+            block()
+        } finally {
+            try {
+                if (wakeLock?.isHeld == true) wakeLock.release()
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun emitMonotonicProgress(maxTracker: AtomicInteger, percent: Int, message: String) {
+        val clamped = percent.coerceIn(0, 100)
+        val monotonic = maxTracker.updateAndGet { prev -> if (clamped > prev) clamped else prev }
+        emitProgress(monotonic, message)
+    }
+
     @JavascriptInterface
     fun downloadYouTube(callbackId: String, url: String, quality: String) {
         executor.execute {
             val workDir = File(context.cacheDir, "clipz_dl_${UUID.randomUUID().toString().take(8)}")
             workDir.mkdirs()
+            val maxProgress = AtomicInteger(0)
             try {
-                ensureReady()
-                awaitFreshExtractor(url)
-                emitProgress(10, "Resolving video stream on your phone...")
-                val isAudio = quality == "audio_mp3"
-                val outTemplate = File(workDir, "%(title).60s.%(ext)s").absolutePath
+                withWakeLock("DownloadJob") {
+                    ensureReady()
+                    awaitFreshExtractor(url)
+                    emitMonotonicProgress(maxProgress, 5, "Resolving video stream on your phone...")
+                    val isAudio = quality == "audio_mp3"
+                    val outTemplate = File(workDir, "%(title).60s.%(ext)s").absolutePath
 
-                runWithYouTubeFallback(url) { useAltClient ->
-                    workDir.listFiles()?.forEach { it.deleteRecursively() }
-                    if (useAltClient) {
-                        emitProgress(12, "Retrying with mobile YouTube client...")
-                    }
-                    val req = YoutubeDLRequest(url)
-                    applyCommonOptions(req, url, useAltClient)
-                    req.addOption("-o", outTemplate)
+                    runWithYouTubeFallback(url) { useAltClient ->
+                        workDir.listFiles()?.forEach { it.deleteRecursively() }
+                        val req = YoutubeDLRequest(url)
+                        applyCommonOptions(req, url, useAltClient)
+                        req.addOption("-o", outTemplate)
 
-                    if (isAudio) {
-                        req.addOption("-f", "bestaudio/best")
-                        req.addOption("-x")
-                        req.addOption("--audio-format", "mp3")
-                        req.addOption("--audio-quality", "192K")
-                    } else {
-                        val fmt = when (quality) {
-                            "480p_mp4" -> "bestvideo[height<=480][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=480][ext=mp4]/best[height<=480]/best"
-                            "720p_mp4" -> "bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720][ext=mp4]/best[height<=720]/best"
-                            else -> "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=1080][ext=mp4]/best[height<=1080]/best"
+                        if (isAudio) {
+                            req.addOption("-f", "bestaudio/best")
+                            req.addOption("-x")
+                            req.addOption("--audio-format", "mp3")
+                            req.addOption("--audio-quality", "192K")
+                        } else {
+                            // Prefer single-container MP4 streams first so progress stays linear and remuxing cannot break on HLS/TS streams.
+                            val fmt = when (quality) {
+                                "480p_mp4" -> "best[height<=480][ext=mp4]/bestvideo[height<=480][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=480]/best"
+                                "720p_mp4" -> "best[height<=720][ext=mp4]/bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720]/best"
+                                else -> "best[height<=1080][ext=mp4]/bestvideo[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=1080]/best"
+                            }
+                            req.addOption("-f", fmt)
+                            if (isYouTube(url)) {
+                                req.addOption("--merge-output-format", "mp4")
+                            }
                         }
-                        req.addOption("-f", fmt)
-                        req.addOption("--merge-output-format", "mp4")
-                    }
 
-                    YoutubeDL.getInstance().execute(req) { progress, _, _ ->
-                        if (progress >= 0f) {
-                            emitProgress(10 + (progress * 0.8f).toInt(), "Downloading on phone (${progress.toInt()}%)...")
+                        var streamPhase = 0
+                        var lastRawPct = -1f
+                        YoutubeDL.getInstance().execute(req) { progress, _, _ ->
+                            if (progress >= 0f) {
+                                if (lastRawPct > 85f && progress < 15f) {
+                                    streamPhase = 1
+                                }
+                                lastRawPct = progress
+                                val mapped = if (streamPhase == 0) {
+                                    10 + (progress * 0.72f).toInt()
+                                } else {
+                                    82 + (progress * 0.10f).toInt()
+                                }
+                                emitMonotonicProgress(maxProgress, mapped, "Downloading on phone (${mapped.coerceIn(10, 92)}%)...")
+                            }
                         }
                     }
+
+                    val produced = workDir.listFiles()?.firstOrNull { it.isFile && it.length() > 5_000 }
+                        ?: throw IllegalStateException("Download completed without producing a media file.")
+
+                    emitMonotonicProgress(maxProgress, 95, "Saving to Downloads/Clipz...")
+                    val ext = produced.extension.lowercase(Locale.US)
+                    val mime = when {
+                        isAudio || ext == "mp3" -> "audio/mpeg"
+                        ext == "mkv" -> "video/x-matroska"
+                        ext == "webm" -> "video/webm"
+                        else -> "video/mp4"
+                    }
+                    val (savedName, savedUriStr) = saveToDownloads(produced, mime)
+                    emitMonotonicProgress(maxProgress, 100, "Saved to Downloads/Clipz/$savedName")
+
+                    resolveJs(callbackId, JSONObject().apply {
+                        put("ok", true)
+                        put("filename", savedName)
+                        put("saved_to", "Downloads/Clipz/$savedName")
+                        put("local_uri", savedUriStr ?: "")
+                    })
                 }
-
-                val produced = workDir.listFiles()?.firstOrNull { it.isFile && it.length() > 10_000 }
-                    ?: throw IllegalStateException("Download completed without producing a media file.")
-
-                emitProgress(95, "Saving to Downloads/Clipz...")
-                val mime = if (isAudio) "audio/mpeg" else "video/mp4"
-                val savedName = saveToDownloads(produced, mime)
-                emitProgress(100, "Saved to Downloads/Clipz/$savedName")
-
-                resolveJs(callbackId, JSONObject().apply {
-                    put("ok", true)
-                    put("filename", savedName)
-                    put("saved_to", "Downloads/Clipz/$savedName")
-                })
             } catch (e: Exception) {
                 Log.e(TAG, "downloadYouTube failed (update=$updateStatus)", e)
                 rejectJs(callbackId, cleanYtdlpError(e))
             } finally {
                 workDir.deleteRecursively()
             }
+        }
+    }
+
+    private fun tryFastYouTubeAudioThenSections(
+        url: String,
+        workDir: File,
+        numClips: Int,
+        clipDuration: String,
+        captionStyle: String,
+        aspectRatio: String,
+        trackingMode: String,
+        burnCaptions: Boolean,
+        authToken: String,
+        maxProgress: AtomicInteger,
+    ): JSONObject? {
+        return try {
+            // Phase 1: Compact audio-only fetch (~5-18 MB even for a 45-min video!)
+            emitMonotonicProgress(maxProgress, 5, "Fetching compact audio track for fast AI analysis...")
+            val audioStem = File(workDir, "audio_only.%(ext)s").absolutePath
+            runWithYouTubeFallback(url) { useAltClient ->
+                workDir.listFiles()?.filter { it.name.startsWith("audio_only") }?.forEach { it.delete() }
+                val audioReq = YoutubeDLRequest(url)
+                applyCommonOptions(audioReq, url, useAltClient)
+                audioReq.addOption("-f", "bestaudio[abr<=96][ext=m4a]/bestaudio[ext=m4a]/bestaudio/worst")
+                audioReq.addOption("-o", audioStem)
+                YoutubeDL.getInstance().execute(audioReq) { progress, _, _ ->
+                    if (progress >= 0f) {
+                        val pct = 6 + (progress * 0.16f).toInt()
+                        emitMonotonicProgress(maxProgress, pct, "Fetching audio track (${progress.toInt()}%)...")
+                    }
+                }
+            }
+
+            val audioFile = workDir.listFiles()
+                ?.firstOrNull { it.isFile && it.name.startsWith("audio_only") && it.length() > 8_000 }
+                ?: return null
+
+            // Phase 2: Analyze compact audio on Modal (Groq Whisper + LLM picks exact N clip windows!)
+            val audioMb = String.format(Locale.US, "%.1f", audioFile.length() / (1024f * 1024f))
+            emitMonotonicProgress(maxProgress, 24, "Transcribing audio & finding viral moments ($audioMb MB)...")
+            val analyzeBody = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("file", audioFile.name, audioFile.asRequestBody("audio/mp4".toMediaType()))
+                .addFormDataPart("num_clips", numClips.coerceIn(1, 20).toString())
+                .addFormDataPart("clip_duration", clipDuration.ifBlank { "auto" })
+                .build()
+            val analyzeReqBuilder = Request.Builder()
+                .url("$MODAL_BASE_URL/api/jobs/analyze-audio")
+                .post(analyzeBody)
+            if (authToken.isNotBlank()) {
+                analyzeReqBuilder.addHeader("Authorization", "Bearer $authToken")
+            }
+
+            val analyzedClips: JSONArray = httpClient.newCall(analyzeReqBuilder.build()).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    Log.w(TAG, "analyze-audio returned ${resp.code}: ${raw.take(180)}")
+                    return null
+                }
+                val j = JSONObject(raw)
+                j.optJSONArray("clips") ?: return null
+            }
+            audioFile.delete()
+            if (analyzedClips.length() == 0) return null
+
+            // Phase 3: Download ONLY the selected 30-60s video windows instead of the full 45-min video!
+            val totalClips = analyzedClips.length()
+            emitMonotonicProgress(maxProgress, 44, "Selected $totalClips clips! Fetching selected video scenes...")
+            val sectionFiles = mutableListOf<File>()
+            val offsetsArr = JSONArray()
+
+            for (i in 0 until totalClips) {
+                val clipObj = analyzedClips.getJSONObject(i)
+                val cStart = clipObj.optDouble("startSec", 0.0)
+                val cEnd = clipObj.optDouble("endSec", cStart + 30.0)
+                val padStart = maxOf(0.0, cStart - 1.5)
+                val padEnd = maxOf(padStart + 4.0, cEnd + 1.5)
+                val trimOffset = maxOf(0.0, cStart - padStart)
+                offsetsArr.put(trimOffset)
+
+                val secFile = File(workDir, "section_$i.mp4")
+                val rangeArg = String.format(Locale.US, "*%.2f-%.2f", padStart, padEnd)
+                runWithYouTubeFallback(url) { useAltClient ->
+                    if (secFile.exists()) secFile.delete()
+                    val secReq = YoutubeDLRequest(url)
+                    applyCommonOptions(secReq, url, useAltClient)
+                    secReq.addOption(
+                        "-f",
+                        "best[height<=720][ext=mp4]/bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720]/best",
+                    )
+                    secReq.addOption("--download-sections", rangeArg)
+                    secReq.addOption("--merge-output-format", "mp4")
+                    secReq.addOption("-o", secFile.absolutePath)
+                    YoutubeDL.getInstance().execute(secReq, null)
+                }
+
+                val produced = if (secFile.exists() && secFile.length() > 20_000) {
+                    secFile
+                } else {
+                    workDir.listFiles()?.firstOrNull { it.isFile && it.name.startsWith("section_$i") && it.length() > 20_000 }
+                        ?: return null
+                }
+                sectionFiles.add(produced)
+                val stepPct = 44 + (((i + 1) * 26) / totalClips)
+                emitMonotonicProgress(maxProgress, stepPct, "Fetched clip ${i + 1} of $totalClips on phone...")
+            }
+
+            // Phase 4: Upload ONLY those tiny clip cuts to /api/jobs/render-sections (~8-20 MB instead of 288 MB!)
+            val totalSecMb = String.format(Locale.US, "%.1f", sectionFiles.sumOf { it.length() } / (1024f * 1024f))
+            emitMonotonicProgress(maxProgress, 72, "Sending $totalSecMb MB of selected clips to AI Studio...")
+
+            val multiBuilder = MultipartBody.Builder().setType(MultipartBody.FORM)
+            sectionFiles.forEachIndexed { idx, f ->
+                multiBuilder.addFormDataPart("files", "section_$idx.${f.extension.ifBlank { "mp4" }}", f.asRequestBody("video/mp4".toMediaType()))
+            }
+            multiBuilder
+                .addFormDataPart("clips_json", analyzedClips.toString())
+                .addFormDataPart("offsets_json", offsetsArr.toString())
+                .addFormDataPart("caption_style", captionStyle.ifBlank { "neon" })
+                .addFormDataPart("aspect_ratio", aspectRatio.ifBlank { "9:16" })
+                .addFormDataPart("tracking_mode", trackingMode.ifBlank { "smart" })
+                .addFormDataPart("burn_captions", burnCaptions.toString())
+
+            val renderReqBuilder = Request.Builder()
+                .url("$MODAL_BASE_URL/api/jobs/render-sections")
+                .post(multiBuilder.build())
+            if (authToken.isNotBlank()) {
+                renderReqBuilder.addHeader("Authorization", "Bearer $authToken")
+            }
+
+            httpClient.newCall(renderReqBuilder.build()).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    Log.w(TAG, "render-sections failed (${resp.code}): ${raw.take(180)}")
+                    return null
+                }
+                val json = JSONObject(raw)
+                json.put("ok", true)
+                json.put("fast_sections", true)
+                emitMonotonicProgress(maxProgress, 76, "Rendering captioned vertical clips...")
+                json
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Audio-first section pipeline fell back to full upload: ${e.message}")
+            null
         }
     }
 
@@ -283,73 +554,95 @@ class ClipzNativeBridge(
         executor.execute {
             val workDir = File(context.cacheDir, "clipz_studio_${UUID.randomUUID().toString().take(8)}")
             workDir.mkdirs()
+            val maxProgress = AtomicInteger(0)
             try {
-                ensureReady()
-                awaitFreshExtractor(url)
-                emitProgress(6, "Fetching video on your phone (zero server blocks)...")
+                withWakeLock("ClipJob") {
+                    ensureReady()
+                    awaitFreshExtractor(url)
 
-                val outFile = File(workDir, "youtube_source.mp4")
-                runWithYouTubeFallback(url) { useAltClient ->
-                    workDir.listFiles()?.forEach { it.deleteRecursively() }
-                    if (useAltClient) {
-                        emitProgress(8, "Retrying with mobile YouTube client...")
+                    if (isYouTube(url)) {
+                        val fastResult = tryFastYouTubeAudioThenSections(
+                            url, workDir, numClips, clipDuration, captionStyle,
+                            aspectRatio, trackingMode, burnCaptions, authToken, maxProgress,
+                        )
+                        if (fastResult != null) {
+                            resolveJs(callbackId, fastResult)
+                            return@withWakeLock
+                        }
+                        // Reset cleanly to monotonic full-video fallback phase if section cut was unavailable
+                        workDir.listFiles()?.forEach { it.deleteRecursively() }
                     }
-                    val req = YoutubeDLRequest(url)
-                    applyCommonOptions(req, url, useAltClient)
-                    req.addOption(
-                        "-f",
-                        "bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720][ext=mp4]/best[height<=720]/best",
-                    )
-                    req.addOption("--merge-output-format", "mp4")
-                    req.addOption("-o", outFile.absolutePath)
 
-                    YoutubeDL.getInstance().execute(req) { progress, _, _ ->
-                        if (progress >= 0f) {
-                            val pct = 6 + (progress * 0.28f).toInt()
-                            emitProgress(pct, "Downloading on phone (${progress.toInt()}%)...")
+                    emitMonotonicProgress(maxProgress, 6, "Importing video stream on your phone...")
+                    val outFile = File(workDir, "video_source.%(ext)s")
+                    runWithYouTubeFallback(url) { useAltClient ->
+                        workDir.listFiles()?.forEach { it.deleteRecursively() }
+                        val req = YoutubeDLRequest(url)
+                        applyCommonOptions(req, url, useAltClient)
+                        // Prefer pre-muxed single-stream MP4 first (zero ffmpeg merge overhead + monotonic progress);
+                        // omit strict --merge-output-format on non-YouTube so Twitch HLS streams never fail postprocessing.
+                        req.addOption(
+                            "-f",
+                            "best[height<=720][ext=mp4]/best[height<=480][ext=mp4]/bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720]/best",
+                        )
+                        if (isYouTube(url)) {
+                            req.addOption("--merge-output-format", "mp4")
+                        }
+                        req.addOption("-o", outFile.absolutePath)
+
+                        var streamPhase = 0
+                        var lastRawPct = -1f
+                        YoutubeDL.getInstance().execute(req) { progress, _, _ ->
+                            if (progress >= 0f) {
+                                if (lastRawPct > 85f && progress < 15f) {
+                                    streamPhase = 1
+                                }
+                                lastRawPct = progress
+                                val pct = if (streamPhase == 0) {
+                                    6 + (progress * 0.22f).toInt()
+                                } else {
+                                    28 + (progress * 0.06f).toInt()
+                                }
+                                emitMonotonicProgress(maxProgress, pct, "Downloading video on phone (${progress.toInt()}%)...")
+                            }
                         }
                     }
-                }
 
-                val mediaFile = if (outFile.exists() && outFile.length() > 20_000) {
-                    outFile
-                } else {
-                    workDir.listFiles()?.firstOrNull { it.isFile && it.length() > 20_000 }
-                        ?: throw IllegalStateException("Could not download YouTube source on device.")
-                }
+                    val mediaFile = workDir.listFiles()?.firstOrNull { it.isFile && it.length() > 20_000 }
+                        ?: throw IllegalStateException("Could not download video source on device.")
 
-                emitProgress(36, "Uploading to Clipz AI studio (${mediaFile.length() / (1024 * 1024)} MB)...")
+                    val mb = String.format(Locale.US, "%.1f", mediaFile.length() / (1024f * 1024f))
+                    emitMonotonicProgress(maxProgress, 36, "Uploading to Clipz AI studio ($mb MB)...")
 
-                val multipart = MultipartBody.Builder()
-                    .setType(MultipartBody.FORM)
-                    .addFormDataPart(
-                        "file",
-                        mediaFile.name,
-                        mediaFile.asRequestBody("video/mp4".toMediaType()),
-                    )
-                    .addFormDataPart("num_clips", numClips.coerceIn(1, 20).toString())
-                    .addFormDataPart("clip_duration", clipDuration.ifBlank { "auto" })
-                    .addFormDataPart("caption_style", captionStyle.ifBlank { "neon" })
-                    .addFormDataPart("aspect_ratio", aspectRatio.ifBlank { "9:16" })
-                    .addFormDataPart("tracking_mode", trackingMode.ifBlank { "smart" })
-                    .addFormDataPart("burn_captions", burnCaptions.toString())
-                    .build()
+                    val ext = mediaFile.extension.lowercase(Locale.US).ifBlank { "mp4" }
+                    val uploadName = "source.$ext"
+                    val multipart = MultipartBody.Builder()
+                        .setType(MultipartBody.FORM)
+                        .addFormDataPart("file", uploadName, mediaFile.asRequestBody("video/$ext".toMediaType()))
+                        .addFormDataPart("num_clips", numClips.coerceIn(1, 20).toString())
+                        .addFormDataPart("clip_duration", clipDuration.ifBlank { "auto" })
+                        .addFormDataPart("caption_style", captionStyle.ifBlank { "neon" })
+                        .addFormDataPart("aspect_ratio", aspectRatio.ifBlank { "9:16" })
+                        .addFormDataPart("tracking_mode", trackingMode.ifBlank { "smart" })
+                        .addFormDataPart("burn_captions", burnCaptions.toString())
+                        .build()
 
-                val reqBuilder = Request.Builder()
-                    .url("$MODAL_BASE_URL/api/upload")
-                    .post(multipart)
-                if (authToken.isNotBlank()) {
-                    reqBuilder.addHeader("Authorization", "Bearer $authToken")
-                }
-
-                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                    val bodyStr = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) {
-                        throw IllegalStateException("Upload to Clipz server failed (${resp.code}): ${bodyStr.take(180)}")
+                    val reqBuilder = Request.Builder()
+                        .url("$MODAL_BASE_URL/api/upload")
+                        .post(multipart)
+                    if (authToken.isNotBlank()) {
+                        reqBuilder.addHeader("Authorization", "Bearer $authToken")
                     }
-                    val json = JSONObject(bodyStr)
-                    json.put("ok", true)
-                    resolveJs(callbackId, json)
+
+                    httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                        val bodyStr = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            throw IllegalStateException("Upload to Clipz server failed (${resp.code}): ${bodyStr.take(180)}")
+                        }
+                        val json = JSONObject(bodyStr)
+                        json.put("ok", true)
+                        resolveJs(callbackId, json)
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "clipYouTubeOnDevice failed (update=$updateStatus)", e)
@@ -360,13 +653,143 @@ class ClipzNativeBridge(
         }
     }
 
-    private fun updateYtdlp() {
+    /** Download (with local cache) and launch Android native FileProvider Share sheet so actual MP4 opens in TikTok, X, Shorts, WhatsApp, etc. */
+    @JavascriptInterface
+    fun shareVideoFile(callbackId: String, videoUrl: String, title: String, caption: String, targetApp: String) {
+        executor.execute {
+            try {
+                if (videoUrl.isBlank()) throw IllegalArgumentException("Missing clip URL.")
+                val shareDir = File(context.cacheDir, "shared_clips").apply { mkdirs() }
+                // Keep cache lean: remove shared clips older than 2 hours
+                val cutoff = System.currentTimeMillis() - 2 * 3600 * 1000L
+                shareDir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+
+                val urlHash = sha256Short(videoUrl)
+                val safeName = title.replace(Regex("[^a-zA-Z0-9_-]+"), "_").trim('_').take(40).ifBlank { "clipz_video" }
+                val cachedFile = File(shareDir, "${safeName}_$urlHash.mp4")
+
+                if (!cachedFile.exists() || cachedFile.length() < 10_000) {
+                    emitProgress(20, "Preparing MP4 file for sharing...")
+                    val tmpFile = File(shareDir, "tmp_$urlHash.mp4")
+                    val dlReq = Request.Builder().url(videoUrl).build()
+                    httpClient.newCall(dlReq).execute().use { resp ->
+                        if (!resp.isSuccessful) throw IllegalStateException("Could not fetch video (${resp.code}).")
+                        val body = resp.body ?: throw IllegalStateException("Empty video response.")
+                        body.byteStream().use { input ->
+                            FileOutputStream(tmpFile).use { output ->
+                                val buf = ByteArray(64 * 1024)
+                                var read: Int
+                                while (input.read(buf).also { read = it } != -1) {
+                                    output.write(buf, 0, read)
+                                }
+                            }
+                        }
+                    }
+                    if (cachedFile.exists()) cachedFile.delete()
+                    tmpFile.renameTo(cachedFile)
+                }
+
+                val shareUri = FileProvider.getUriForFile(context, "${BuildConfig.APPLICATION_ID}.fileprovider", cachedFile)
+                launchAndroidShareIntent(shareUri, "video/mp4", title, caption, targetApp)
+                resolveJs(callbackId, JSONObject().apply { put("ok", true) })
+            } catch (e: Exception) {
+                Log.e(TAG, "shareVideoFile failed", e)
+                rejectJs(callbackId, cleanYtdlpError(e))
+            }
+        }
+    }
+
+    /** Share a video just saved into MediaStore Downloads/Clipz cleanly via native Android share sheet. */
+    @JavascriptInterface
+    fun shareLocalUri(callbackId: String, uriStr: String, title: String, targetApp: String) {
+        executor.execute {
+            try {
+                if (uriStr.isBlank()) throw IllegalArgumentException("No saved file path available.")
+                val uri = if (uriStr.startsWith("content://")) {
+                    Uri.parse(uriStr)
+                } else {
+                    val f = File(uriStr)
+                    if (!f.exists()) throw IllegalStateException("Saved file could not be found.")
+                    FileProvider.getUriForFile(context, "${BuildConfig.APPLICATION_ID}.fileprovider", f)
+                }
+                val mime = if (title.endsWith(".mp3", ignoreCase = true)) "audio/mpeg" else "video/mp4"
+                launchAndroidShareIntent(uri, mime, title, title, targetApp)
+                resolveJs(callbackId, JSONObject().apply { put("ok", true) })
+            } catch (e: Exception) {
+                Log.e(TAG, "shareLocalUri failed", e)
+                rejectJs(callbackId, cleanYtdlpError(e))
+            }
+        }
+    }
+
+    private fun launchAndroidShareIntent(uri: Uri, mimeType: String, title: String, caption: String, targetApp: String) {
+        val shareText = caption.ifBlank { title }
+        mainHandler.post {
+            try {
+                if (shareText.isNotBlank()) {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("Clipz caption", shareText))
+                }
+
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = mimeType
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    if (shareText.isNotBlank()) {
+                        putExtra(Intent.EXTRA_TEXT, shareText)
+                        putExtra(Intent.EXTRA_SUBJECT, title)
+                    }
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+
+                val targetPackages = when (targetApp.lowercase(Locale.US)) {
+                    "tiktok" -> listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill")
+                    "x", "twitter" -> listOf("com.twitter.android")
+                    "youtube", "shorts" -> listOf("com.google.android.youtube")
+                    else -> emptyList()
+                }
+                val pm = context.packageManager
+                val matchedPkg = targetPackages.firstOrNull { pkg ->
+                    val probe = Intent(sendIntent).setPackage(pkg)
+                    probe.resolveActivity(pm) != null
+                }
+
+                if (shareText.isNotBlank()) {
+                    Toast.makeText(context, "Caption copied — ready to paste when posting!", Toast.LENGTH_SHORT).show()
+                }
+
+                if (matchedPkg != null) {
+                    sendIntent.setPackage(matchedPkg)
+                    sendIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(sendIntent)
+                } else {
+                    val chooser = Intent.createChooser(sendIntent, "Share MP4 via").apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(chooser)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "launchAndroidShareIntent failed", e)
+                Toast.makeText(context, "Could not open phone share menu.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun maybeUpdateYtdlp() {
         val app = context.applicationContext
+        val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val lastCheckMs = prefs.getLong(KEY_LAST_YTDLP_CHECK, 0L)
+        val now = System.currentTimeMillis()
+        if (now - lastCheckMs < 12 * 3600 * 1000L) {
+            updateStatus = "cached"
+            updateLatch.countDown()
+            return
+        }
         try {
             for (channel in listOf(YoutubeDL.UpdateChannel.NIGHTLY, YoutubeDL.UpdateChannel.STABLE)) {
                 try {
                     val status = YoutubeDL.getInstance().updateYoutubeDL(app, channel)
                     updateStatus = "$channel:$status"
+                    prefs.edit().putLong(KEY_LAST_YTDLP_CHECK, System.currentTimeMillis()).apply()
                     Log.i(TAG, "yt-dlp update via $channel -> $status, version ${YoutubeDL.getInstance().version(app)}")
                     break
                 } catch (e: Exception) {
@@ -379,10 +802,10 @@ class ClipzNativeBridge(
         }
     }
 
-    /** YouTube breaks often, so wait (bounded) for the self-update before using the extractor on it. */
+    /** YouTube breaks often, so wait (bounded) for the self-update only when cache expired. */
     private fun awaitFreshExtractor(url: String) {
         if (isYouTube(url)) {
-            updateLatch.await(30, TimeUnit.SECONDS)
+            updateLatch.await(15, TimeUnit.SECONDS)
         }
     }
 
@@ -405,12 +828,16 @@ class ClipzNativeBridge(
         val line = (errorLine ?: otherLine)?.takeIf { it.isNotBlank() }
             ?: when (error) {
                 is java.net.SocketTimeoutException -> "Connection timed out while loading the video. Check your internet and retry."
-                is java.net.UnknownHostException -> "No internet connection or could not reach the video host."
+                is java.net.UnknownHostException -> "Could not reach the network. Check your internet connection and retry."
                 is javax.net.ssl.SSLException -> "Secure connection failed. Check your network/date and retry."
                 else -> "On-device extraction failed (${error?.javaClass?.simpleName ?: "unknown"}). Try again or upload the file."
             }
 
         return when {
+            line.contains("android_getaddrinfo", true) || line.contains("EAI_NODATA", true) || line.contains("Unable to resolve host", true) ->
+                "Network DNS error (screen lock or Wi-Fi switch). Keep your connection steady and tap Retry."
+            line.contains("Postprocessing: Conversion failed", true) ->
+                "Could not convert this stream format on the phone. Try another link or upload the video file directly."
             line.contains("Sign in to confirm", true) || line.contains("not a bot", true) ->
                 "YouTube asked for verification on this video. Try again later or upload the file."
             line.contains("JavaScript runtime", true) || line.contains("challenge", true) || line.contains("n challenge", true) ->
@@ -440,7 +867,7 @@ class ClipzNativeBridge(
         }
     }
 
-    private fun saveToDownloads(source: File, mimeType: String): String {
+    private fun saveToDownloads(source: File, mimeType: String): Pair<String, String?> {
         val cleanName = source.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
@@ -458,15 +885,20 @@ class ClipzNativeBridge(
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
-            return cleanName
+            return Pair(cleanName, uri.toString())
         } else {
             @Suppress("DEPRECATION")
             val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Clipz")
             dir.mkdirs()
             val dest = File(dir, cleanName)
             source.copyTo(dest, overwrite = true)
-            return cleanName
+            return Pair(cleanName, dest.absolutePath)
         }
+    }
+
+    private fun sha256Short(text: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
+        return bytes.take(6).joinToString("") { "%02x".format(it) }
     }
 
     private fun emitProgress(percent: Int, message: String) {
@@ -504,5 +936,7 @@ class ClipzNativeBridge(
     companion object {
         private const val TAG = "ClipzNativeBridge"
         private const val MODAL_BASE_URL = "https://ibeekay1993--clipz-stream-fastapi-app.modal.run"
+        private const val PREFS_NAME = "clipz_ytdl_prefs"
+        private const val KEY_LAST_YTDLP_CHECK = "last_ytdlp_check_ms"
     }
 }

@@ -24,7 +24,12 @@
             <div class="hero-copy">
                 <p class="hero-kicker"><span class="tally-dot" aria-hidden="true"></span>Ad-free video studio</p>
                 <h1>Clip, download, and publish video in one workspace</h1>
-                <p class="hero-sub">Turn long videos into captioned 9:16 clips, save clean HD MP4 or MP3 links with zero ads, and post directly to X, TikTok, and Shorts.</p>
+                <p class="hero-sub">Drop a video link or upload an MP4 to cut speaker-tracked vertical clips with synced captions, save HD video cleanly, or post straight to social channels.</p>
+                <form class="hero-launcher" id="hero-quick-form">
+                    <input type="url" id="hero-quick-url" placeholder="Paste a TikTok, YouTube, Instagram, or X link" autocomplete="off" aria-label="Paste a video link">
+                    <button type="submit" class="hero-launcher-btn">Clip</button>
+                    <button type="button" class="hero-launcher-btn alt" id="hero-quick-save">Save MP4</button>
+                </form>
                 <div class="hero-actions">
                     <a class="btn-primary" href="/studio.html">Open Clipz Studio</a>
                     <a class="btn-secondary" href="/downloader.html">Download a video</a>
@@ -39,7 +44,27 @@
                     <span>Twitch</span>
                     <span>Kick</span>
                 </div>
-                <script>if (window.ClipzNative) { var b = document.getElementById('hero-apk-btn'); if (b) b.style.display = 'none'; }</script>
+                <script>
+                    if (window.ClipzNative) { var b = document.getElementById('hero-apk-btn'); if (b) b.style.display = 'none'; }
+                    (function () {
+                        var form = document.getElementById('hero-quick-form');
+                        var input = document.getElementById('hero-quick-url');
+                        var saveBtn = document.getElementById('hero-quick-save');
+                        if (form && input) {
+                            form.addEventListener('submit', function (e) {
+                                e.preventDefault();
+                                var u = input.value.trim();
+                                window.location.href = u ? '/studio.html?url=' + encodeURIComponent(u) : '/studio.html';
+                            });
+                        }
+                        if (saveBtn && input) {
+                            saveBtn.addEventListener('click', function () {
+                                var u = input.value.trim();
+                                window.location.href = u ? '/downloader.html?url=' + encodeURIComponent(u) : '/downloader.html';
+                            });
+                        }
+                    })();
+                </script>
             </div>
 
             <!-- The Moment: a tactile NLE timeline + real 9:16 vertical studio monitor -->

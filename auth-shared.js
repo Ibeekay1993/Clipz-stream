@@ -72,7 +72,7 @@
             .cua-card{width:min(400px,100%);background:#161c24;border:1px solid rgba(235,242,250,.12);border-radius:16px;padding:24px;color:#f0f4f8;position:relative}
             .cua-close{position:absolute;top:16px;right:16px;background:transparent;border:1px solid rgba(235,242,250,.08);color:#76889c;width:32px;height:32px;border-radius:8px;cursor:pointer;font-size:16px;display:grid;place-items:center}
             .cua-close:hover{color:#f0f4f8;background:#1e2631}
-            .cua-eyebrow{font-size:12px;font-weight:500;color:#82e619;margin:0 0 8px}
+            .cua-eyebrow{font-size:12px;font-weight:500;color:#5ec285;margin:0 0 8px}
             .cua-card h2{margin:0 0 8px;font-size:20px;font-weight:500;letter-spacing:-.01em}
             .cua-sub{margin:0 0 20px;font-size:13px;color:#9fb0c3;line-height:1.5}
             .cua-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;border-radius:10px;background:#10141a;border:1px solid rgba(235,242,250,.08);margin-bottom:16px}
@@ -85,16 +85,16 @@
             .cua-pw-toggle{position:absolute;right:8px;height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:#76889c;font:inherit;font-size:12px;cursor:pointer}
             .cua-pw-toggle:hover{color:#f0f4f8;background:#1e2631}
             .cua-hint{margin:-6px 0 12px;font-size:11.5px;color:#76889c}
-            .cua-field input:focus{border-color:#82e619}
+            .cua-field input:focus{border-color:#5ec285}
             .cua-btn{width:100%;height:40px;padding:0 16px;border-radius:8px;border:0;font:inherit;font-weight:600;font-size:14px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;transition:background-color 150ms cubic-bezier(.22,1,.36,1),border-color 150ms cubic-bezier(.22,1,.36,1)}
-            .cua-btn-primary{background:#82e619;color:#091403}
-            .cua-btn-primary:hover{background:#9bf23b}
+            .cua-btn-primary{background:#3fa668;color:#07140c}
+            .cua-btn-primary:hover{background:#5ec285}
             .cua-btn-google{margin-top:8px;background:#1e2631;color:#f0f4f8;border:1px solid rgba(235,242,250,.1)}
             .cua-btn-google:hover{border-color:rgba(235,242,250,.18);background:#253040}
             .cua-msg{margin:0 0 12px;padding:0;font-size:12.5px;line-height:1.45;min-height:0;color:#9fb0c3;display:none}
             .cua-msg.show{display:block}
             .cua-msg.err{padding:9px 12px;border-radius:8px;background:rgba(229,72,77,.12);border:1px solid rgba(229,72,77,.35);color:#ff9ba0}
-            .cua-msg.ok{padding:9px 12px;border-radius:8px;background:rgba(110,201,50,.12);border:1px solid rgba(110,201,50,.35);color:#9bf23b}
+            .cua-msg.ok{padding:9px 12px;border-radius:8px;background:rgba(63,166,104,.12);border:1px solid rgba(94,194,133,.32);color:#5ec285}
             .cua-btn:disabled{opacity:.65;cursor:wait}
             .cua-guest-note{margin-top:16px;padding-top:12px;border-top:1px solid rgba(235,242,250,.08);text-align:center;font-size:12px;color:#76889c}
             .cua-guest-note button{background:none;border:0;color:#9bf23b;font-weight:500;cursor:pointer;font:inherit;text-decoration:underline;text-underline-offset:3px}
