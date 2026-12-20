@@ -1121,7 +1121,7 @@ function renderResults(resultData) {
                     <button type="button" class="btn btn-primary clip-btn-main" onclick="directDownloadClip('${safeClipUrl}', '${escapeHtml(clipTitle)}', this)">
                         <i class="fa-solid fa-download"></i> Download
                     </button>
-                    <button type="button" class="btn btn-secondary" onclick="shareClip('${escapeHtml(clipTitle)}', '${safeClipUrl}')">
+                    <button type="button" class="btn btn-secondary" onclick="shareClip('${escapeHtml(clipTitle)}', '${safeClipUrl}', ${index})">
                         <i class="fa-solid fa-share-nodes"></i> Share
                     </button>
                     <button type="button" class="btn btn-secondary" title="Copy link" onclick="copyClipUrl('${safeClipUrl}', this)">
@@ -1130,6 +1130,7 @@ function renderResults(resultData) {
                 </div>
                 <div class="clip-tools">
                     ${clipTranscriptText ? `<button type="button" class="clip-tool" onclick="copyClipTranscript(${index}, this)">Copy text</button>` : ''}
+                    <button type="button" class="clip-tool" onclick="copyClipSocialCaption(${index}, this)">Copy post</button>
                     ${clipTranscriptText ? `<button type="button" class="clip-tool" onclick="downloadClipSrt(${index})">SRT</button>` : ''}
                     <button type="button" class="clip-tool" onclick="sendClipToWorkspace(${index})">Draft</button>
                     <button type="button" class="clip-tool clip-tool-accent" onclick="openClipSocialExport(${index})">Export MP4</button>
@@ -1217,16 +1218,38 @@ function downloadClipSrt(clipIndex) {
     setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(blobUrl); }, 1000);
 }
 
+function formatClipSocialPost(clip, index) {
+    if (!clip) return '';
+    const hashtags = Array.isArray(clip.hashtags) && clip.hashtags.length ? clip.hashtags.join(' ') : '';
+    const social = String(clip.socialCaption || '').trim();
+    if (social) return hashtags ? `${social}\n\n${hashtags}` : social;
+    const transcript = (clip.captions || []).map(c => c.word).join(' ').trim();
+    const base = transcript ? `${clip.title || ''}\n\n${transcript}`.trim() : (clip.title || clip.viralReason || `Clip ${index + 1}`);
+    return hashtags ? `${base}\n\n${hashtags}` : base;
+}
+
+function copyClipSocialCaption(clipIndex, btnEl) {
+    const clip = (window.currentClips || [])[clipIndex];
+    const postText = formatClipSocialPost(clip, clipIndex);
+    if (!postText) return;
+    navigator.clipboard.writeText(postText).then(() => {
+        if (btnEl) {
+            const orig = btnEl.textContent;
+            btnEl.textContent = 'Copied';
+            setTimeout(() => { btnEl.textContent = orig; }, 1500);
+        }
+    }).catch(() => {});
+}
+
 function sendClipToWorkspace(clipIndex) {
     const clip = (window.currentClips || [])[clipIndex];
     if (!clip) return;
     const rawUrl = clip.clipUrl || clip.clip_url || '';
     const fullUrl = rawUrl.startsWith('/') ? `${MODAL_BASE_URL}${rawUrl}` : rawUrl;
-    const transcript = (clip.captions || []).map(c => c.word).join(' ').trim();
     const params = new URLSearchParams({
         view: 'drafts',
         captureTitle: clip.title || `Clip ${clipIndex + 1}`,
-        captureText: transcript || clip.viralReason || '',
+        captureText: formatClipSocialPost(clip, clipIndex),
         captureUrl: fullUrl
     });
     window.location.href = `/workspace/?${params.toString()}`;
@@ -1238,8 +1261,7 @@ function openClipSocialExport(clipIndex) {
     const rawUrl = clip.clipUrl || clip.clip_url || '';
     const fullUrl = rawUrl.startsWith('/') ? `${MODAL_BASE_URL}${rawUrl}` : rawUrl;
     if (!fullUrl) return;
-    const transcript = (clip.captions || []).map(c => c.word).join(' ').trim();
-    const caption = transcript ? `${clip.title || ''}\n\n${transcript}`.trim() : (clip.title || 'New clip from Clipz');
+    const caption = formatClipSocialPost(clip, clipIndex);
     if (window.ClipzPublish && typeof window.ClipzPublish.openExportModal === 'function') {
         window.ClipzPublish.openExportModal({
             videoUrl: fullUrl,
@@ -1473,11 +1495,14 @@ async function downloadClip() {
 let currentShareFile = null;
 let currentShareTitle = '';
 let currentShareUrl = '';
+let currentShareCaption = '';
 
-async function shareClip(title, url) {
+async function shareClip(title, url, clipIndex) {
     currentShareFile = null;
     currentShareTitle = title || 'Clip';
     currentShareUrl = url || '';
+    const clip = typeof clipIndex === 'number' ? (window.currentClips || [])[clipIndex] : null;
+    currentShareCaption = clip ? formatClipSocialPost(clip, clipIndex) : (title || 'New clip from Clipz');
     openPublishModal();
 
     const status = document.getElementById('share-video-status');
@@ -1545,12 +1570,13 @@ function directShareToPlatform(platform) {
     if (!currentShareUrl) return;
     const url = currentShareUrl;
     const title = currentShareTitle || 'New clip from Clipz';
+    const caption = currentShareCaption || title;
     closePublishModalForce();
     if (window.ClipzPublish && typeof window.ClipzPublish.openExportModal === 'function') {
         window.ClipzPublish.openExportModal({
             videoUrl: url,
             title,
-            caption: title,
+            caption,
             platform: platform || 'x',
         });
     } else {

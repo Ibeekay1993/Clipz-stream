@@ -376,6 +376,37 @@ class YouTubeFallbackTests(unittest.TestCase):
         self.assertFalse(_is_safe_public_https_url("https://127.0.0.1/v.mp4"))
         self.assertFalse(_is_safe_public_https_url("https://169.254.169.254/latest/meta-data/"))
 
+    def test_fallback_cap_defaults_to_1gb(self):
+        from backend.youtube_fallback import MAX_FALLBACK_MB, MAX_FALLBACK_BYTES
+        self.assertGreaterEqual(MAX_FALLBACK_MB, 1024)
+        self.assertEqual(MAX_FALLBACK_BYTES, MAX_FALLBACK_MB * 1024 * 1024)
+
+    def test_social_caption_and_hashtags_uses_llm_or_heuristic(self):
+        from backend.main import build_social_caption_and_hashtags
+
+        c_llm = Chunk(
+            start=0.0, end=20.0, text="How founders price SaaS products without leaving revenue on the table.",
+            words=[{"word": "Pricing", "startMs": 0, "endMs": 400}],
+            hook="Money",
+            reasons=["Clear pricing insight"],
+            social_caption="Stop undercharging for your software.",
+            hashtags=["#SaaS", "Pricing!", "Founders"],
+        )
+        cap, tags = build_social_caption_and_hashtags("Stop Undercharging", c_llm)
+        self.assertEqual(cap, "Stop undercharging for your software.")
+        self.assertEqual(tags, ["#saas", "#pricing", "#founders"])
+
+        c_auto = Chunk(
+            start=0.0, end=20.0, text="Simple microphone positioning improves podcast clarity immediately.",
+            words=[{"word": "Simple", "startMs": 0, "endMs": 400}],
+            hook="Tutorial",
+            reasons=["Practical audio fix"],
+        )
+        cap2, tags2 = build_social_caption_and_hashtags("Better Podcast Audio", c_auto)
+        self.assertIn("Better Podcast Audio", cap2)
+        self.assertIn("#tutorial", tags2)
+        self.assertTrue(all(t.startswith("#") for t in tags2))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,7 +31,8 @@ DEFAULT_PIPED_INSTANCES = [
     "https://pipedapi.adminforge.de",
     "https://api.piped.private.coffee",
 ]
-MAX_FALLBACK_BYTES = 250 * 1024 * 1024  # 250 MB safety cap
+MAX_FALLBACK_MB = max(50, int(os.getenv("MAX_FALLBACK_DOWNLOAD_MB", "1024")))
+MAX_FALLBACK_BYTES = MAX_FALLBACK_MB * 1024 * 1024  # 1 GB default (configurable via MAX_FALLBACK_DOWNLOAD_MB)
 
 
 def active_fallback_provider() -> str:
@@ -81,7 +82,7 @@ def _stream_download_to_file(media_url: str, dest_path: str, timeout: int = 90) 
                     continue
                 total += len(chunk)
                 if total > MAX_FALLBACK_BYTES:
-                    raise ValueError("Fallback media exceeds the 250 MB safety limit.")
+                    raise ValueError(f"Fallback media exceeds the {MAX_FALLBACK_MB} MB safety limit.")
                 f.write(chunk)
     if total < 10_000:
         raise ValueError("Fallback download returned an empty or invalid media file.")

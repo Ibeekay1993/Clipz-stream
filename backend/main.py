@@ -71,7 +71,7 @@ _LAST_BUCKET_SWEEP_TS = 0.0
 _LAST_STORAGE_SWEEP_TS = 0.0
 _STORAGE_SWEEP_LOCK = threading.Lock()
 ALLOWED_UPLOAD_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov", ".m4v"}
-MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "500")) * 1024 * 1024
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "1024")) * 1024 * 1024
 GUEST_DAILY_CLIP_LIMIT = int(os.getenv("GUEST_DAILY_CLIP_LIMIT", "5"))
 USER_DAILY_CLIP_LIMIT = int(os.getenv("USER_DAILY_CLIP_LIMIT", "25"))
 GUEST_DAILY_DOWNLOAD_LIMIT = int(os.getenv("GUEST_DAILY_DOWNLOAD_LIMIT", "25"))
@@ -1111,6 +1111,8 @@ class Chunk:
     start: float; end: float; text: str; words: List[dict]; score: int = 0
     hook: str = "General"; reasons: List[str] = field(default_factory=list); viable: bool = False
     broll_query: str = ""
+    social_caption: str = ""
+    hashtags: List[str] = field(default_factory=list)
     @property
     def duration(self): return self.end - self.start
     def title(self) -> str:
@@ -2067,6 +2069,8 @@ Return ONLY a JSON object with key "clips". Each clip must have:
 - "hookType": str (one of: Secret, Revelation, Story, Contrarian, Tutorial, Curiosity, Emotional, Warning)
 - "viralReason": str (1 crisp sentence explaining why this clip will perform well)
 - "brollQuery": str (A highly visual search query for a background image/video that perfectly matches the context of the speech. e.g. "falling money", "dark hacker room", "peaceful forest")
+- "socialCaption": str (1-2 punchy sentences ready to post on TikTok/Reels/Shorts/X, no hashtags)
+- "hashtags": list of 3-5 short lowercase hashtag strings without #
 """
     try:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}"
@@ -2148,7 +2152,7 @@ TRANSCRIPT CHUNKS:
 {json.dumps(payload_chunks, indent=2)}
 
 Return ONLY valid JSON:
-{{"clips": [{{"chunk_id": int, "title": "crisp 4-7 word title", "viralScore": int (75-99), "hookType": "Secret|Revelation|Story|Contrarian|Tutorial|Curiosity|Emotional|Warning", "viralReason": "1 concise sentence explaining why this moment holds retention"}}]}}
+{{"clips": [{{"chunk_id": int, "title": "crisp 4-7 word title", "viralScore": int (75-99), "hookType": "Secret|Revelation|Story|Contrarian|Tutorial|Curiosity|Emotional|Warning", "viralReason": "1 concise sentence explaining why this moment holds retention", "socialCaption": "1-2 punchy sentences ready to post, no hashtags", "hashtags": ["tag1", "tag2", "tag3"]}}]}}
 """
     for model_name in _resolve_groq_chat_models(client)[:4]:
         try:
@@ -2290,6 +2294,55 @@ def push_job_update(job_id: str, progress: int, current_step: str, status: str =
         except Exception as e:
             logger.warning(f"Failed to persist job status in Supabase Postgres ({job_id}): {e}")
 
+_STOPWORDS_FOR_TAGS = {
+    "about", "after", "again", "against", "because", "before", "being", "between",
+    "could", "during", "every", "first", "found", "going", "great", "having",
+    "heres", "inside", "might", "never", "other", "people", "really", "right",
+    "should", "since", "still", "their", "there", "these", "thing", "things",
+    "think", "those", "through", "today", "under", "using", "wanted", "where",
+    "which", "while", "without", "would", "years", "youre", "clipz",
+}
+
+
+def build_social_caption_and_hashtags(title_text: str, chunk: Chunk) -> Tuple[str, List[str]]:
+    """Return ready-to-post social caption & normalized hashtags (AutoClip-inspired, zero extra LLM calls)."""
+    raw_tags = getattr(chunk, "hashtags", None) or []
+    clean_tags: List[str] = []
+    for t in raw_tags:
+        tag = re.sub(r"[^a-zA-Z0-9_]", "", str(t or "")).lower().lstrip("#")
+        if 2 <= len(tag) <= 24 and tag not in clean_tags:
+            clean_tags.append(tag)
+        if len(clean_tags) >= 5:
+            break
+
+    if not clean_tags:
+        hook_tag = re.sub(r"[^a-zA-Z0-9]", "", str(chunk.hook or "")).lower()
+        if hook_tag and hook_tag not in ("general",):
+            clean_tags.append(hook_tag)
+        candidates = re.findall(r"[a-zA-Z]{5,}", f"{title_text} {chunk.text[:240]}")
+        for word in candidates:
+            lw = word.lower()
+            if lw in _STOPWORDS_FOR_TAGS or lw in clean_tags:
+                continue
+            clean_tags.append(lw)
+            if len(clean_tags) >= 4:
+                break
+        if "shorts" not in clean_tags and len(clean_tags) < 5:
+            clean_tags.append("shorts")
+
+    caption = str(getattr(chunk, "social_caption", "") or "").strip()
+    if not caption:
+        reason = (chunk.reasons[0] if chunk.reasons else "").strip().rstrip(".")
+        clean_title = str(title_text or "").strip().rstrip(".")
+        if clean_title and reason and reason.lower() != "high-engagement clip":
+            caption = f"{clean_title}. {reason}."
+        elif clean_title:
+            caption = f"{clean_title}."
+        else:
+            caption = " ".join(w["word"] for w in chunk.words[:24]).strip()
+    return caption[:400], [f"#{t}" for t in clean_tags]
+
+
 async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: str = None, burn_captions: bool = True, user_id: str = None, access_token: str = None, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart") -> dict:
     def update_job(prog: int, step: str):
         if job_id:
@@ -2345,6 +2398,9 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
                 c.hook = str(la.get("hookType") or "General")
                 c.reasons = [str(la.get("viralReason") or "High-engagement viral hook")]
                 c.broll_query = str(la.get("brollQuery") or "")
+                c.social_caption = str(la.get("socialCaption") or "").strip()
+                raw_ht = la.get("hashtags")
+                c.hashtags = [str(x).strip() for x in raw_ht] if isinstance(raw_ht, list) else []
                 chosen_title = str(la.get("title") or c.title()).strip() or c.title()
                 chosen_chunks.append((c, chosen_title))
 
@@ -2373,6 +2429,7 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
                 clip_url = f"{base}{clip_url}"
 
             captions = response_captions_for_chunk(chunk)
+            social_caption, hashtags = build_social_caption_and_hashtags(title_text, chunk)
             return i, {
                 "id": i,
                 "title": title_text,
@@ -2381,6 +2438,8 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
                 "viralScore": chunk.score or 85,
                 "viralReason": chunk.reasons[0] if chunk.reasons else "High-engagement clip",
                 "captions": captions,
+                "socialCaption": social_caption,
+                "hashtags": hashtags,
                 "hookType": chunk.hook,
                 "durationSec": round(chunk.duration, 1),
                 "clipUrl": clip_url,
@@ -2438,12 +2497,16 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
                 if clip_url.startswith("/clips/"):
                     clip_url = f"{base}{clip_url}"
                 captions = response_captions_for_chunk(chunk)
+                social_caption, hashtags = build_social_caption_and_hashtags(title_text, chunk)
                 clips_out[idx] = {
                     "id": idx, "title": title_text,
                     "startSec": int(chunk.start), "endSec": int(chunk.end),
                     "viralScore": chunk.score or 80,
                     "viralReason": chunk.reasons[0] if chunk.reasons else "High-engagement clip",
-                    "captions": captions, "hookType": chunk.hook,
+                    "captions": captions,
+                    "socialCaption": social_caption,
+                    "hashtags": hashtags,
+                    "hookType": chunk.hook,
                     "durationSec": round(chunk.duration, 1),
                     "clipUrl": clip_url, "clip_url": clip_url,
                     "brollQuery": getattr(chunk, "broll_query", ""),
