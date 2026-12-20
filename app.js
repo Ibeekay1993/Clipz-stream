@@ -365,8 +365,17 @@ function goToWizardStep(stepNum) {
         header.style.display = 'block';
     }
 
-    const clipper = document.getElementById('clipper');
-    if (clipper && stepNum < 3) clipper.scrollIntoView({ behavior: 'smooth' });
+    if (stepNum === 3) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+        const clipper = document.getElementById('clipper');
+        if (clipper) {
+            const rect = clipper.getBoundingClientRect();
+            if (rect.top < 0 || rect.top > 180) {
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+        }
+    }
 }
 
 function submitWizardJob() {
@@ -591,11 +600,28 @@ function hideProgress() {
     setProcessingState(false);
 }
 
-function showError(msg) {
+function showError(msg, opts) {
     hideProgress();
     setProcessingState(false);
+    const raw = String(msg || '').trim();
+    const friendly = normalizeErrorMessage(raw);
     document.getElementById('error-card').style.display = 'flex';
-    document.getElementById('error-message').innerText = normalizeErrorMessage(msg);
+    document.getElementById('error-message').innerText = friendly;
+
+    // Keep the real technical reason one tap away so catch-all errors are never a dead end
+    const details = document.getElementById('error-details');
+    const detailsText = document.getElementById('error-details-text');
+    if (details && detailsText) {
+        const showDetails = Boolean(raw && raw !== friendly);
+        details.style.display = showDetails ? 'block' : 'none';
+        details.open = false;
+        detailsText.textContent = showDetails ? raw.replace(/\s+/g, ' ').slice(0, 800) : '';
+    }
+    if (raw) console.warn('[Clipz] error:', raw);
+
+    const retryBtn = document.getElementById('error-retry-btn');
+    if (retryBtn) retryBtn.style.display = (opts && opts.hideRetry) ? 'none' : '';
+    window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 function setProcessingState(active) {
@@ -659,7 +685,7 @@ function normalizeErrorMessage(msg) {
     const text = String(msg || "");
     const lower = text.toLowerCase();
     if (text.includes("Sign in to confirm") || lower.includes("bot check") || lower.includes("ytdlp_cookies") || lower.includes("youtube blocked this server")) {
-        return "YouTube restricted direct cloud import on this link. Upload the video file directly for reliable clipping, or try another link.";
+        return "YouTube blocked the cloud import for this link. Try again, use the Clipz Android app (downloads on your phone), or upload the video file.";
     }
     if (
         lower.includes("no clips could be rendered") ||
@@ -676,6 +702,9 @@ function normalizeErrorMessage(msg) {
     return text;
 }
 
+// true = browser still attempts cloud import for YouTube links; false = prompt users to use Android app or upload file
+const WEB_YOUTUBE_CLOUD_IMPORT = true;
+
 // YouTube submit
 async function handleYoutubeSubmit(event) {
     if (event && event.preventDefault) event.preventDefault();
@@ -688,9 +717,14 @@ async function handleYoutubeSubmit(event) {
     const clipDuration = document.getElementById('clip-duration') ? document.getElementById('clip-duration').value : 'auto';
     const aspectRatio = document.getElementById('aspect-ratio') ? document.getElementById('aspect-ratio').value : '9:16';
     const trackingMode = document.getElementById('tracking-mode') ? document.getElementById('tracking-mode').value : 'smart';
+    const onDevice = window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && window.ClipzAppBridge.isSupportedOnDeviceUrl(url);
+    if (!onDevice && !WEB_YOUTUBE_CLOUD_IMPORT && /(?:youtube\.com|youtu\.be)\//i.test(url)) {
+        showError("YouTube links work in the Clipz Android app, which downloads on your phone. In the browser, upload the video file instead, or paste a TikTok, X, Instagram or Facebook link.", { hideRetry: true });
+        return;
+    }
     showProgress("Preparing your video...", 5);
     try {
-        if (window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && window.ClipzAppBridge.isSupportedOnDeviceUrl(url)) {
+        if (onDevice) {
             const authHeader = (getAuthHeaders().Authorization || '').replace(/^Bearer\s+/i, '');
             const nativeData = await window.ClipzAppBridge.clipYouTubeOnDevice(
                 {
@@ -866,7 +900,7 @@ function pollJobStatus(jobId) {
             }
             if (job.status === 'failed') {
                 setProcessingState(false);
-                showError(normalizeErrorMessage(job.error) || "Job processing failed.");
+                showError(job.error || "Job processing failed.");
                 return;
             }
             showProgress(job.current_step || "Processing...", job.progress || 10);

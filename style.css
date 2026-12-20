@@ -2020,3 +2020,11 @@ select.form-input {
     .settings-compact-grid .settings-field-group { padding: 10px; }
     .settings-compact-grid .form-input { font-size: 0.8rem; padding: 8px; }
 }
+
+.error-details { margin-top: 10px; font-size: 0.8rem; color: var(--text-secondary); }
+.error-details summary { cursor: pointer; opacity: 0.85; user-select: none; }
+.error-details pre {
+    margin: 8px 0 0; padding: 10px; border-radius: 8px; max-height: 9em; overflow: auto;
+    white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.75rem; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.3); border: 1px solid var(--border-subtle);
+}

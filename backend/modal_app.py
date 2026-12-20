@@ -6,6 +6,8 @@ import os
 image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("ffmpeg", "curl", "unzip", "git")
+    # Deno is the JavaScript runtime yt-dlp needs to solve YouTube challenges when using a proxy.
+    .run_commands("curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh")
     .pip_install(
         "groq",
         "openai",
@@ -23,7 +25,7 @@ image = (
         "boto3"
     )
     .env({
-        "BUILD_ID": "20261219_v21",
+        "BUILD_ID": "20261220_v22",
         "SUPABASE_URL": "https://tmfpcjbskawwqjsxeoqs.supabase.co",
         "SUPABASE_KEY": "sb_publishable_jIPY8GPLnjhrJVqdmmDvlg_gbVrRxj6",
         "GROQ_API_KEY": os.getenv("GROQ_API_KEY", ""),

@@ -246,6 +246,10 @@
                 <div class="error-content">
                     <div class="error-title">Something went wrong</div>
                     <div class="error-message" id="error-message">Unable to process video.</div>
+                    <details class="error-details" id="error-details" style="display:none">
+                        <summary>Technical details</summary>
+                        <pre id="error-details-text"></pre>
+                    </details>
                     <div class="error-actions">
                         <button type="button" class="btn btn-primary" id="error-retry-btn" onclick="retryFailedAction()">Retry</button>
                         <button type="button" class="btn btn-secondary" onclick="backToUpload()">Back to upload</button>

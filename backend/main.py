@@ -212,7 +212,7 @@ def make_clip_poster(mp4_path: str) -> Optional[str]:
         jpg_path = os.path.splitext(mp4_path)[0] + ".jpg"
         if os.path.exists(jpg_path):
             return jpg_path
-        ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
+        ffmpeg_bin = resolve_media_binary("FFMPEG_BINARY", "ffmpeg")
         subprocess.run(
             [ffmpeg_bin, "-y", "-ss", "0.7", "-i", mp4_path, "-frames:v", "1",
              "-vf", "scale=540:-2", "-q:v", "4", jpg_path],
@@ -754,8 +754,9 @@ def _yt_dlp_base_opts(is_youtube: bool = False, use_cookies: bool = True) -> dic
         if os.path.exists("/usr/local/bin/deno"):
             opts["js_runtimes"] = {"deno": {"path": "/usr/local/bin/deno"}}
         opts["remote_components"] = ["ejs:github"]
+    # Paid residential proxies bill per GB, so only YouTube (which blocks datacenter IPs) uses it.
     proxy = (os.getenv("YTDLP_PROXY") or "").strip()
-    if proxy and proxy.lower() != "dummy":
+    if is_youtube and proxy and proxy.lower() != "dummy":
         opts["proxy"] = proxy
     return opts
 
@@ -2063,8 +2064,46 @@ Return ONLY a JSON object with key "clips". Each clip must have:
         logger.error(f"Gemini Flash analysis error: {e}")
         return []
 
+_GROQ_CHAT_MODELS_CACHE: List[str] = []
+
+
+def _resolve_groq_chat_models(client: Any) -> List[str]:
+    """Return preferred Groq chat models, falling back to live models listed by client.models.list()."""
+    global _GROQ_CHAT_MODELS_CACHE
+    env_model = (os.getenv("CLIPZ_SELECTOR_MODEL") or "").strip()
+    preferred = [
+        m for m in [
+            env_model,
+            "llama-3.3-70b-versatile",
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "qwen/qwen3-32b",
+            "llama-3.1-8b-instant",
+        ] if m
+    ]
+    if _GROQ_CHAT_MODELS_CACHE:
+        return list(dict.fromkeys(preferred + _GROQ_CHAT_MODELS_CACHE))
+    try:
+        listed = client.models.list()
+        live_ids = [
+            m.id for m in (getattr(listed, "data", None) or [])
+            if getattr(m, "id", None)
+            and not any(skip in m.id.lower() for skip in ("whisper", "tts", "guard", "embed", "playai", "orpheus"))
+        ]
+        _GROQ_CHAT_MODELS_CACHE = live_ids
+        # Prefer models that actually exist on this Groq account first!
+        matched_preferred = [m for m in preferred if m in live_ids]
+        remaining = [m for m in live_ids if m not in matched_preferred]
+        if matched_preferred or remaining:
+            return matched_preferred + remaining
+    except Exception as le:
+        logger.warning(f"Could not list Groq models: {le}")
+    return list(dict.fromkeys(preferred))
+
+
 def llama_analyze_chunks(chunks: List[Chunk], n: int) -> List[dict]:
-    """Call Groq Llama-3.3-70B (with fast 8B fallback) to select the strongest standalone clips."""
+    """Call Groq's best available chat model to select the strongest standalone clips."""
     client = Groq(api_key=os.getenv("GROQ_API_KEY"))
     # For long videos (e.g. 1-2h podcasts), pre-rank to top 40 candidates so prompt stays fast & inside context limits
     indexed = list(enumerate(chunks))
@@ -2091,8 +2130,7 @@ TRANSCRIPT CHUNKS:
 Return ONLY valid JSON:
 {{"clips": [{{"chunk_id": int, "title": "crisp 4-7 word title", "viralScore": int (75-99), "hookType": "Secret|Revelation|Story|Contrarian|Tutorial|Curiosity|Emotional|Warning", "viralReason": "1 concise sentence explaining why this moment holds retention"}}]}}
 """
-    primary_model = os.getenv("CLIPZ_SELECTOR_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile"
-    for model_name in (primary_model, "llama-3.1-8b-instant"):
+    for model_name in _resolve_groq_chat_models(client)[:4]:
         try:
             resp = client.chat.completions.create(
                 model=model_name,
@@ -2103,6 +2141,7 @@ Return ONLY valid JSON:
             data = json.loads(resp.choices[0].message.content)
             clips = data.get("clips", [])
             if clips:
+                logger.info(f"AI clip selector succeeded using Groq model: {model_name}")
                 return clips
         except Exception as e:
             logger.warning(f"Groq {model_name} clip analysis error: {e}")
@@ -2161,12 +2200,15 @@ def _save_jobs_to_disk():
     except Exception as e:
         logger.warning(f"Could not persist jobs to disk: {e}")
 
-def _load_jobs_from_disk():
+def _load_jobs_from_disk(force_reload: bool = False):
     global JOBS
-    if modal_volume:
+    # Only reload the Modal Volume when explicitly asked (e.g., job_id missing from memory).
+    # Calling volume.reload() on every status poll races with active /api/upload and ffmpeg writes
+    # and can wipe uncommitted files inside /root/storage mid-job.
+    if force_reload and modal_volume:
         try:
             modal_volume.reload()
-        except Exception as ve:
+        except Exception:
             pass
     if os.path.exists(JOBS_FILE):
         try:
@@ -2870,8 +2912,10 @@ async def create_job_api(body: ProcessRequest, background_tasks: BackgroundTasks
 async def get_job_status(job_id: str, request: Request):
     # Job IDs are not authorization tokens. Verify the caller before returning
     # any account-owned result, including rendered media URLs.
-    _load_jobs_from_disk()
     record = JOBS.get(job_id)
+    if record is None:
+        _load_jobs_from_disk(force_reload=True)
+        record = JOBS.get(job_id)
     if record is None and supabase:
         try:
             res = supabase.table("jobs").select("*").eq("job_id", job_id).limit(1).execute()
@@ -2919,6 +2963,13 @@ async def upload_video_api(request: Request, background_tasks: BackgroundTasks, 
 
         if uploaded_bytes == 0:
             raise HTTPException(status_code=400, detail="The uploaded file is empty. Please choose a video and try again.")
+
+        # Commit the uploaded file immediately so it persists safely across Modal Volume reloads/containers
+        if modal_volume:
+            try:
+                modal_volume.commit()
+            except Exception as ve:
+                logger.warning(f"Modal volume commit note after upload: {ve}")
 
         logger.info("Upload received: job=%s filename=%s bytes=%s", job_id, file.filename, uploaded_bytes)
 
