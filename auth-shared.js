@@ -91,8 +91,11 @@
             .cua-btn-primary:hover{background:#9bf23b}
             .cua-btn-google{margin-top:8px;background:#1e2631;color:#f0f4f8;border:1px solid rgba(235,242,250,.1)}
             .cua-btn-google:hover{border-color:rgba(235,242,250,.18);background:#253040}
-            .cua-msg{margin:12px 0 0;font-size:12px;min-height:16px;color:#9fb0c3}
-            .cua-msg.err{color:#e5484d}
+            .cua-msg{margin:0 0 12px;padding:0;font-size:12.5px;line-height:1.45;min-height:0;color:#9fb0c3;display:none}
+            .cua-msg.show{display:block}
+            .cua-msg.err{padding:9px 12px;border-radius:8px;background:rgba(229,72,77,.12);border:1px solid rgba(229,72,77,.35);color:#ff9ba0}
+            .cua-msg.ok{padding:9px 12px;border-radius:8px;background:rgba(110,201,50,.12);border:1px solid rgba(110,201,50,.35);color:#9bf23b}
+            .cua-btn:disabled{opacity:.65;cursor:wait}
             .cua-guest-note{margin-top:16px;padding-top:12px;border-top:1px solid rgba(235,242,250,.08);text-align:center;font-size:12px;color:#76889c}
             .cua-guest-note button{background:none;border:0;color:#9bf23b;font-weight:500;cursor:pointer;font:inherit;text-decoration:underline;text-underline-offset:3px}
             .cua-nav-auth{display:inline-flex;align-items:center;gap:8px}
@@ -117,7 +120,7 @@
                     <button type="button" class="cua-tab active" id="cua-tab-signin" role="tab" aria-selected="true">Sign in</button>
                     <button type="button" class="cua-tab" id="cua-tab-signup" role="tab" aria-selected="false">Create account</button>
                 </div>
-                <form id="cua-form">
+                <form id="cua-form" novalidate>
                     <label class="cua-field">Email<input type="email" id="cua-email" autocomplete="email" placeholder="you@example.com" required></label>
                     <label class="cua-field">Password
                         <span class="cua-pw-wrap">
@@ -129,16 +132,23 @@
                     <label class="cua-field" id="cua-confirm-wrap" style="display:none;">Confirm password
                         <input type="password" id="cua-password-confirm" autocomplete="new-password" placeholder="Re-enter your password" minlength="8" maxlength="128">
                     </label>
+                    <p class="cua-msg" id="cua-msg" role="status" aria-live="polite"></p>
                     <button type="submit" class="cua-btn cua-btn-primary" id="cua-submit">Sign in</button>
                 </form>
                 <button type="button" class="cua-btn cua-btn-google" id="cua-google">Continue with Google</button>
-                <p class="cua-msg" id="cua-msg" role="status"></p>
                 <div class="cua-guest-note">
                     <button type="button" id="cua-guest-close">Continue as guest (no account needed)</button>
                 </div>
             </div>
         `;
         document.body.appendChild(modal);
+
+        const setMsg = (text, kind = "") => {
+            const msg = document.getElementById("cua-msg");
+            if (!msg) return;
+            msg.textContent = text || "";
+            msg.className = text ? `cua-msg show ${kind}`.trim() : "cua-msg";
+        };
 
         const updateModeUi = (signupFlag) => {
             isSignUpMode = Boolean(signupFlag);
@@ -152,10 +162,13 @@
             document.getElementById("cua-tab-signup").classList.toggle("active", isSignUpMode);
             document.getElementById("cua-tab-signin").setAttribute("aria-selected", String(!isSignUpMode));
             document.getElementById("cua-tab-signup").setAttribute("aria-selected", String(isSignUpMode));
-            const msg = document.getElementById("cua-msg");
-            if (msg) { msg.textContent = ""; msg.className = "cua-msg"; }
+            setMsg("");
         };
         modal._setMode = updateModeUi;
+
+        ["cua-email", "cua-password", "cua-password-confirm"].forEach((id) => {
+            document.getElementById(id)?.addEventListener("input", () => setMsg(""));
+        });
 
         document.getElementById("cua-tab-signin").addEventListener("click", () => updateModeUi(false));
         document.getElementById("cua-tab-signup").addEventListener("click", () => updateModeUi(true));
@@ -185,45 +198,71 @@
             const password = document.getElementById("cua-password").value;
             const confirmPassword = document.getElementById("cua-password-confirm").value;
             const btn = document.getElementById("cua-submit");
-            const msg = document.getElementById("cua-msg");
-            msg.className = "cua-msg";
+            const defaultLabel = isSignUpMode ? "Create account" : "Sign in";
+
+            if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+                setMsg("Please enter a valid email address.", "err");
+                return;
+            }
+            if (!password || password.length < 8) {
+                setMsg("Password must be at least 8 characters.", "err");
+                return;
+            }
 
             if (isSignUpMode) {
                 if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
-                    msg.className = "cua-msg err";
-                    msg.textContent = "Password must include at least one letter and one number.";
+                    setMsg("Password must include at least one letter and one number.", "err");
                     return;
                 }
                 if (password !== confirmPassword) {
-                    msg.className = "cua-msg err";
-                    msg.textContent = "Passwords do not match.";
+                    setMsg("Passwords do not match.", "err");
                     return;
                 }
             }
 
-            msg.textContent = isSignUpMode ? "Creating account..." : "Signing in...";
+            setMsg(isSignUpMode ? "Creating your account..." : "Signing you in...");
             btn.disabled = true;
+            btn.textContent = isSignUpMode ? "Creating account..." : "Signing in...";
+            let succeeded = false;
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 25000);
             try {
                 const endpoint = isSignUpMode ? "/api/auth/signup" : "/api/auth/login";
                 const res = await fetch(`${MODAL_BASE_URL}${endpoint}`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ email, password }),
+                    signal: controller.signal,
                 });
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok) throw new Error(data.detail || data.message || "Authentication failed.");
                 if (data.access_token) {
+                    succeeded = true;
                     setSession(data);
-                    msg.textContent = isSignUpMode ? "Account created! You're signed in." : "Signed in across all Clipz tools.";
-                    setTimeout(closeModal, 450);
+                    btn.textContent = isSignUpMode ? "Account created!" : "Signed in!";
+                    setMsg(isSignUpMode ? "Account created! You're now signed in." : "Signed in across all Clipz tools.", "ok");
+                    setTimeout(() => {
+                        btn.disabled = false;
+                        btn.textContent = defaultLabel;
+                        closeModal();
+                    }, 700);
                 } else {
-                    msg.textContent = data.message || "Account created. Check your email or sign in now.";
+                    succeeded = true;
+                    btn.textContent = "Account created";
+                    setMsg(data.message || "Account created. Switch to Sign in to continue.", "ok");
+                    setTimeout(() => { btn.disabled = false; btn.textContent = defaultLabel; }, 1200);
                 }
             } catch (err) {
-                msg.className = "cua-msg err";
-                msg.textContent = err.message || "Could not authenticate.";
+                const msgText = err && err.name === "AbortError"
+                    ? "Request timed out. Check your connection and try again."
+                    : (err.message || "Could not authenticate. Please try again.");
+                setMsg(msgText, "err");
             } finally {
-                btn.disabled = false;
+                clearTimeout(timer);
+                if (!succeeded) {
+                    btn.disabled = false;
+                    btn.textContent = defaultLabel;
+                }
             }
         });
     }

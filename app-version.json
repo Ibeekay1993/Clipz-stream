@@ -1,6 +1,6 @@
 {
-  "versionCode": 6,
-  "versionName": "1.5",
+  "versionCode": 7,
+  "versionName": "1.6",
   "apkUrl": "https://studio.claimspilot.online/clipz-android.apk",
-  "notes": "Physical status bar spacer fixes top clock/Wi-Fi overlap on all Android phones, adds in-app update banner + native clipboard auto-detect + onResume update checks."
+  "notes": "Fixes blank on-device YouTube error handling, caches YouTube EJS challenge scripts, adds remote-components ejs:github, and adds automatic player_client fallback retries (android_vr/android/ios/mweb/web)."
 }

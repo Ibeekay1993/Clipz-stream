@@ -36,8 +36,8 @@ class ClipzNativeBridge(
     private val executor = Executors.newCachedThreadPool()
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(180, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(300, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
         .build()
 
     @Volatile
@@ -108,18 +108,53 @@ class ClipzNativeBridge(
         }
     }
 
+    private fun isYouTube(url: String): Boolean = detectPlatform(url) == "YouTube"
+
+    private fun applyCommonOptions(req: YoutubeDLRequest, url: String, useAltClient: Boolean = false) {
+        req.addOption("--no-playlist")
+        req.addOption("--no-warnings")
+        req.addOption("--no-update")
+        req.addOption("--socket-timeout", "25")
+        req.addOption("--retries", "3")
+
+        val ytdlpCacheDir = File(context.cacheDir, "ytdlp_cache")
+        if (!ytdlpCacheDir.exists()) {
+            ytdlpCacheDir.mkdirs()
+        }
+        req.addOption("--cache-dir", ytdlpCacheDir.absolutePath)
+
+        // youtubedl-android 0.18.1 already injects --js-runtimes quickjs:<binDir>/libqjs.so
+        // inside YoutubeDL.executeImpl(); enable remote EJS solver scripts for YouTube.
+        if (isYouTube(url)) {
+            req.addOption("--remote-components", "ejs:github")
+            if (useAltClient) {
+                req.addOption("--extractor-args", "youtube:player_client=android_vr,android,ios,mweb,web")
+            }
+        }
+    }
+
+    private fun <T> runWithYouTubeFallback(url: String, block: (useAltClient: Boolean) -> T): T {
+        return try {
+            block(false)
+        } catch (first: Exception) {
+            if (!isYouTube(url)) throw first
+            Log.w(TAG, "Primary YouTube extraction failed (${cleanYtdlpError(first)}); retrying with alt player_client", first)
+            block(true)
+        }
+    }
+
     @JavascriptInterface
     fun inspectYouTube(callbackId: String, url: String) {
         executor.execute {
             try {
                 ensureReady()
                 awaitFreshExtractor(url)
-                val req = YoutubeDLRequest(url)
-                req.addOption("--no-playlist")
-                req.addOption("--skip-download")
-                req.addOption("--no-warnings")
-                req.addOption("--no-update")
-                val info = YoutubeDL.getInstance().getInfo(req)
+                val info = runWithYouTubeFallback(url) { useAltClient ->
+                    val req = YoutubeDLRequest(url)
+                    applyCommonOptions(req, url, useAltClient)
+                    req.addOption("--skip-download")
+                    YoutubeDL.getInstance().getInfo(req)
+                }
                 val platformName = detectPlatform(url)
 
                 val options = JSONArray().apply {
@@ -162,8 +197,8 @@ class ClipzNativeBridge(
                 }
                 resolveJs(callbackId, payload)
             } catch (e: Exception) {
-                Log.e(TAG, "inspectYouTube failed", e)
-                rejectJs(callbackId, cleanYtdlpError(e.message))
+                Log.e(TAG, "inspectYouTube failed (update=$updateStatus)", e)
+                rejectJs(callbackId, cleanYtdlpError(e))
             }
         }
     }
@@ -177,32 +212,37 @@ class ClipzNativeBridge(
                 ensureReady()
                 awaitFreshExtractor(url)
                 emitProgress(10, "Resolving video stream on your phone...")
-                val req = YoutubeDLRequest(url)
-                req.addOption("--no-playlist")
-                req.addOption("--no-warnings")
-                req.addOption("--no-update")
                 val isAudio = quality == "audio_mp3"
                 val outTemplate = File(workDir, "%(title).60s.%(ext)s").absolutePath
-                req.addOption("-o", outTemplate)
 
-                if (isAudio) {
-                    req.addOption("-f", "bestaudio/best")
-                    req.addOption("-x")
-                    req.addOption("--audio-format", "mp3")
-                    req.addOption("--audio-quality", "192K")
-                } else {
-                    val fmt = when (quality) {
-                        "480p_mp4" -> "bestvideo[height<=480][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=480][ext=mp4]/best[height<=480]/best"
-                        "720p_mp4" -> "bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720][ext=mp4]/best[height<=720]/best"
-                        else -> "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=1080][ext=mp4]/best[height<=1080]/best"
+                runWithYouTubeFallback(url) { useAltClient ->
+                    workDir.listFiles()?.forEach { it.deleteRecursively() }
+                    if (useAltClient) {
+                        emitProgress(12, "Retrying with mobile YouTube client...")
                     }
-                    req.addOption("-f", fmt)
-                    req.addOption("--merge-output-format", "mp4")
-                }
+                    val req = YoutubeDLRequest(url)
+                    applyCommonOptions(req, url, useAltClient)
+                    req.addOption("-o", outTemplate)
 
-                YoutubeDL.getInstance().execute(req) { progress, _, _ ->
-                    if (progress >= 0f) {
-                        emitProgress(10 + (progress * 0.8f).toInt(), "Downloading on phone (${progress.toInt()}%)...")
+                    if (isAudio) {
+                        req.addOption("-f", "bestaudio/best")
+                        req.addOption("-x")
+                        req.addOption("--audio-format", "mp3")
+                        req.addOption("--audio-quality", "192K")
+                    } else {
+                        val fmt = when (quality) {
+                            "480p_mp4" -> "bestvideo[height<=480][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=480][ext=mp4]/best[height<=480]/best"
+                            "720p_mp4" -> "bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720][ext=mp4]/best[height<=720]/best"
+                            else -> "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=1080][ext=mp4]/best[height<=1080]/best"
+                        }
+                        req.addOption("-f", fmt)
+                        req.addOption("--merge-output-format", "mp4")
+                    }
+
+                    YoutubeDL.getInstance().execute(req) { progress, _, _ ->
+                        if (progress >= 0f) {
+                            emitProgress(10 + (progress * 0.8f).toInt(), "Downloading on phone (${progress.toInt()}%)...")
+                        }
                     }
                 }
 
@@ -220,8 +260,8 @@ class ClipzNativeBridge(
                     put("saved_to", "Downloads/Clipz/$savedName")
                 })
             } catch (e: Exception) {
-                Log.e(TAG, "downloadYouTube failed", e)
-                rejectJs(callbackId, cleanYtdlpError(e.message))
+                Log.e(TAG, "downloadYouTube failed (update=$updateStatus)", e)
+                rejectJs(callbackId, cleanYtdlpError(e))
             } finally {
                 workDir.deleteRecursively()
             }
@@ -246,24 +286,28 @@ class ClipzNativeBridge(
             try {
                 ensureReady()
                 awaitFreshExtractor(url)
-                emitProgress(6, "Fetching YouTube video on your phone (zero server blocks)...")
+                emitProgress(6, "Fetching video on your phone (zero server blocks)...")
 
                 val outFile = File(workDir, "youtube_source.mp4")
-                val req = YoutubeDLRequest(url)
-                req.addOption("--no-playlist")
-                req.addOption("--no-warnings")
-                req.addOption("--no-update")
-                req.addOption(
-                    "-f",
-                    "bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720][ext=mp4]/best[height<=720]/best",
-                )
-                req.addOption("--merge-output-format", "mp4")
-                req.addOption("-o", outFile.absolutePath)
+                runWithYouTubeFallback(url) { useAltClient ->
+                    workDir.listFiles()?.forEach { it.deleteRecursively() }
+                    if (useAltClient) {
+                        emitProgress(8, "Retrying with mobile YouTube client...")
+                    }
+                    val req = YoutubeDLRequest(url)
+                    applyCommonOptions(req, url, useAltClient)
+                    req.addOption(
+                        "-f",
+                        "bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720][ext=mp4]/best[height<=720]/best",
+                    )
+                    req.addOption("--merge-output-format", "mp4")
+                    req.addOption("-o", outFile.absolutePath)
 
-                YoutubeDL.getInstance().execute(req) { progress, _, _ ->
-                    if (progress >= 0f) {
-                        val pct = 6 + (progress * 0.28f).toInt()
-                        emitProgress(pct, "Downloading YouTube on phone (${progress.toInt()}%)...")
+                    YoutubeDL.getInstance().execute(req) { progress, _, _ ->
+                        if (progress >= 0f) {
+                            val pct = 6 + (progress * 0.28f).toInt()
+                            emitProgress(pct, "Downloading on phone (${progress.toInt()}%)...")
+                        }
                     }
                 }
 
@@ -308,8 +352,8 @@ class ClipzNativeBridge(
                     resolveJs(callbackId, json)
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "clipYouTubeOnDevice failed", e)
-                rejectJs(callbackId, cleanYtdlpError(e.message))
+                Log.e(TAG, "clipYouTubeOnDevice failed (update=$updateStatus)", e)
+                rejectJs(callbackId, cleanYtdlpError(e))
             } finally {
                 workDir.deleteRecursively()
             }
@@ -326,7 +370,7 @@ class ClipzNativeBridge(
                     Log.i(TAG, "yt-dlp update via $channel -> $status, version ${YoutubeDL.getInstance().version(app)}")
                     break
                 } catch (e: Exception) {
-                    updateStatus = "failed:${e.message}"
+                    updateStatus = "failed:${e.message ?: e.javaClass.simpleName}"
                     Log.w(TAG, "yt-dlp update via $channel failed", e)
                 }
             }
@@ -337,25 +381,51 @@ class ClipzNativeBridge(
 
     /** YouTube breaks often, so wait (bounded) for the self-update before using the extractor on it. */
     private fun awaitFreshExtractor(url: String) {
-        if (detectPlatform(url) == "YouTube") {
+        if (isYouTube(url)) {
             updateLatch.await(30, TimeUnit.SECONDS)
         }
     }
 
-    /** yt-dlp prints warnings and the real failure together; keep only the line the user needs. */
-    private fun cleanYtdlpError(raw: String?): String {
-        val lines = (raw ?: "").lines().map { it.trim() }
-        val line = lines.lastOrNull { it.startsWith("ERROR:") }?.removePrefix("ERROR:")?.trim()
-            ?: lines.lastOrNull { it.isNotBlank() && !it.startsWith("WARNING:") }
-            ?: "Download failed."
+    /** yt-dlp prints warnings and the real failure together; never return blank so the UI always sees the real cause. */
+    private fun cleanYtdlpError(error: Throwable?): String {
+        val rawParts = listOfNotNull(error?.message, error?.cause?.message)
+        val lines = rawParts
+            .flatMap { it.lines() }
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+
+        val errorLine = lines
+            .filter { it.startsWith("ERROR:") }
+            .map { it.removePrefix("ERROR:").trim() }
+            .lastOrNull { it.isNotBlank() }
+
+        val otherLine = lines
+            .lastOrNull { !it.startsWith("WARNING:") && !it.equals("ERROR:", ignoreCase = true) }
+
+        val line = (errorLine ?: otherLine)?.takeIf { it.isNotBlank() }
+            ?: when (error) {
+                is java.net.SocketTimeoutException -> "Connection timed out while loading the video. Check your internet and retry."
+                is java.net.UnknownHostException -> "No internet connection or could not reach the video host."
+                is javax.net.ssl.SSLException -> "Secure connection failed. Check your network/date and retry."
+                else -> "On-device extraction failed (${error?.javaClass?.simpleName ?: "unknown"}). Try again or upload the file."
+            }
+
         return when {
             line.contains("Sign in to confirm", true) || line.contains("not a bot", true) ->
                 "YouTube asked for verification on this video. Try again later or upload the file."
-            line.contains("JavaScript runtime", true) || line.contains("challenge", true) ->
-                "YouTube links need an engine update. Update Clipz or upload the file."
+            line.contains("JavaScript runtime", true) || line.contains("challenge", true) || line.contains("n challenge", true) ->
+                "YouTube JS challenge failed. Check your internet so Clipz can refresh yt-dlp, then retry."
+            line.contains("Requested format is not available", true) ->
+                "No compatible video format was found for this link. Try another quality or upload the file."
             line.contains("Private video", true) || line.contains("login", true) ->
                 "This video is private or needs login."
-            else -> line.take(160)
+            line.contains("No space left", true) ->
+                "Your phone is low on storage space. Free some space and try again."
+            line.contains("HTTP Error 403", true) || line.contains("Forbidden", true) ->
+                "YouTube temporarily rejected this stream (403). Retry in a moment or upload the file."
+            line.contains("HTTP Error 429", true) || line.contains("Too Many Requests", true) ->
+                "Too many requests to YouTube right now. Wait a minute and retry."
+            else -> line.take(180)
         }
     }
 

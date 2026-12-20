@@ -154,6 +154,24 @@
         checkNativeAppVersion(mainCol);
     }
 
+    let updateDismissedVersion = 0;
+
+    window.__clipzUpdateProgress = (percent, label) => {
+        const fill = document.getElementById("clipz-update-progress-fill");
+        const wrap = document.getElementById("clipz-update-progress-wrap");
+        const text = document.getElementById("clipz-update-progress-label");
+        const btn = document.getElementById("clipz-update-popup-btn");
+        if (wrap) wrap.classList.add("show");
+        if (fill && typeof percent === "number") {
+            fill.style.width = `${Math.max(2, Math.min(100, percent))}%`;
+        }
+        if (text && label) text.textContent = label;
+        if (btn && percent >= 100) {
+            btn.disabled = false;
+            btn.textContent = "Open installer";
+        }
+    };
+
     function checkNativeAppVersion(mainCol) {
         const checkToken = ++appVersionCheckToken;
         mainCol.querySelectorAll(".clipz-update-banner").forEach((banner) => banner.remove());
@@ -187,40 +205,96 @@
             .then((meta) => {
                 if (checkToken !== appVersionCheckToken) return;
                 if (!meta || !meta.versionCode) return;
-                if (Number(meta.versionCode) > localCode) {
-                    const banner = document.createElement("div");
-                    banner.className = "clipz-update-banner";
-                    banner.setAttribute("role", "alert");
-                    const updateUrl = new URL(meta.apkUrl || "/clipz-android.apk", window.location.href);
-                    updateUrl.searchParams.set("t", String(Date.now()));
-                    banner.innerHTML = `
-                        <div class="clipz-update-copy">
-                            <strong>Clipz v${meta.versionName} available</strong>
-                            <span>You're on v${localName}. Download the update; Android will ask you to confirm installation.</span>
-                        </div>
-                        <button class="clipz-update-btn" type="button">Update now</button>
-                    `;
-                    mainCol.insertBefore(banner, mainCol.children[1] || null);
-                    const updateButton = banner.querySelector(".clipz-update-btn");
-                    updateButton.addEventListener("click", () => {
-                        const native = window.ClipzNative;
-                        if (!native || typeof native.downloadAndInstallUpdate !== "function") {
-                            window.location.assign(updateUrl.toString());
-                            return;
-                        }
+                const remoteCode = Number(meta.versionCode);
+                if (remoteCode <= localCode) {
+                    document.getElementById("clipz-update-overlay")?.remove();
+                    return;
+                }
 
-                        let started = false;
-                        try {
-                            started = native.downloadAndInstallUpdate(updateUrl.toString());
-                        } catch (error) {
-                            console.error("Could not start the Android update:", error);
+                const updateUrl = new URL(meta.apkUrl || "/clipz-android.apk", window.location.href);
+                updateUrl.searchParams.set("t", String(Date.now()));
+                const startUpdate = (btnEl, noteEl, wrapEl, fillEl) => {
+                    const native = window.ClipzNative;
+                    if (!native || typeof native.downloadAndInstallUpdate !== "function") {
+                        window.location.assign(updateUrl.toString());
+                        return;
+                    }
+                    let started = false;
+                    try {
+                        started = native.downloadAndInstallUpdate(updateUrl.toString());
+                    } catch (error) {
+                        console.error("Could not start the Android update:", error);
+                    }
+                    if (started) {
+                        if (btnEl) {
+                            btnEl.disabled = true;
+                            btnEl.textContent = "Updating...";
                         }
-                        if (started) {
-                            updateButton.disabled = true;
-                            updateButton.textContent = "Downloading...";
-                            banner.querySelector(".clipz-update-copy span").textContent =
-                                "The installer will open when the download finishes. Confirm the installation to complete the update.";
+                        if (wrapEl) wrapEl.classList.add("show");
+                        if (fillEl) fillEl.style.width = "10%";
+                        if (noteEl) {
+                            noteEl.textContent = "Downloading in the background. Android will open the installer when ready.";
                         }
+                    }
+                };
+
+                // Always keep the compact top banner as a fallback
+                const banner = document.createElement("div");
+                banner.className = "clipz-update-banner";
+                banner.setAttribute("role", "alert");
+                banner.innerHTML = `
+                    <div class="clipz-update-copy">
+                        <strong>Clipz v${meta.versionName} available</strong>
+                        <span>You're on v${localName}. Tap to download and install the update.</span>
+                    </div>
+                    <button class="clipz-update-btn" type="button">Update now</button>
+                `;
+                mainCol.insertBefore(banner, mainCol.children[1] || null);
+                const bannerBtn = banner.querySelector(".clipz-update-btn");
+                bannerBtn.addEventListener("click", () => {
+                    startUpdate(
+                        bannerBtn,
+                        banner.querySelector(".clipz-update-copy span"),
+                        document.getElementById("clipz-update-progress-wrap"),
+                        document.getElementById("clipz-update-progress-fill"),
+                    );
+                });
+
+                // Show a clear centered update pop-up once per remote version
+                if (updateDismissedVersion !== remoteCode && !document.getElementById("clipz-update-overlay")) {
+                    const overlay = document.createElement("div");
+                    overlay.id = "clipz-update-overlay";
+                    overlay.className = "clipz-update-overlay";
+                    overlay.innerHTML = `
+                        <div class="clipz-update-dialog" role="alertdialog" aria-modal="true" aria-labelledby="clipz-update-dialog-title">
+                            <p class="clipz-update-dialog-eyebrow">Update available</p>
+                            <h3 id="clipz-update-dialog-title">Clipz v${meta.versionName} is ready</h3>
+                            <p id="clipz-update-dialog-notes">You're currently on v${localName}. ${meta.notes || "Update now for the latest YouTube and app fixes."}</p>
+                            <div class="clipz-update-progress-wrap" id="clipz-update-progress-wrap">
+                                <div class="clipz-update-progress-track">
+                                    <div class="clipz-update-progress-fill" id="clipz-update-progress-fill"></div>
+                                </div>
+                                <div class="clipz-update-progress-label" id="clipz-update-progress-label">Preparing background download...</div>
+                            </div>
+                            <div class="clipz-update-dialog-actions">
+                                <button type="button" class="clipz-update-btn-secondary" id="clipz-update-later-btn">Later</button>
+                                <button type="button" class="clipz-update-btn" id="clipz-update-popup-btn">Update now</button>
+                            </div>
+                        </div>
+                    `;
+                    document.body.appendChild(overlay);
+                    document.getElementById("clipz-update-later-btn")?.addEventListener("click", () => {
+                        updateDismissedVersion = remoteCode;
+                        overlay.remove();
+                    });
+                    const popupBtn = document.getElementById("clipz-update-popup-btn");
+                    popupBtn?.addEventListener("click", () => {
+                        startUpdate(
+                            popupBtn,
+                            document.getElementById("clipz-update-progress-label"),
+                            document.getElementById("clipz-update-progress-wrap"),
+                            document.getElementById("clipz-update-progress-fill"),
+                        );
                     });
                 }
             })

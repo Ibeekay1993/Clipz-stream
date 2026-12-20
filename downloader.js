@@ -96,6 +96,7 @@ function showStatus(message, isError = false, loading = false) {
     const icon = document.getElementById("dl-status-icon");
     const text = document.getElementById("dl-status-text");
     if (!box || !icon || !text) return;
+    document.getElementById("dl-apk-cta")?.remove();
     box.style.display = "flex";
     box.classList.toggle("error", isError);
     if (loading) {
@@ -152,10 +153,37 @@ async function handleInspectSubmit(event) {
     await inspectVideoUrl(url);
 }
 
+function showYouTubeAppNotice() {
+    const box = document.getElementById("dl-status-box");
+    const icon = document.getElementById("dl-status-icon");
+    const text = document.getElementById("dl-status-text");
+    if (!box || !icon || !text) return;
+    document.getElementById("dl-apk-cta")?.remove();
+    box.style.display = "flex";
+    box.classList.remove("error");
+    icon.className = "fa-solid fa-mobile-screen-button";
+    icon.style.color = "var(--accent, #6ec932)";
+    text.textContent = "YouTube downloads run free inside the Clipz Android app (using your phone's connection instead of paid proxy servers). TikTok, Instagram, X, Facebook, Twitch, and Kick links work directly here on the web.";
+    const cta = document.createElement("a");
+    cta.id = "dl-apk-cta";
+    cta.href = "/clipz-android.apk";
+    cta.download = "Clipz-Android.apk";
+    cta.className = "btn btn-primary";
+    cta.style.cssText = "margin-top:10px;display:inline-flex;align-items:center;gap:8px;padding:10px 16px;border-radius:8px;font-weight:600;text-decoration:none;";
+    cta.innerHTML = '<i class="fa-solid fa-download"></i> Download Clipz Android App (.apk)';
+    box.insertAdjacentElement("afterend", cta);
+}
+
 async function inspectVideoUrl(url) {
     const btn = document.getElementById("dl-inspect-btn");
     const previewCard = document.getElementById("dl-preview-card");
     if (previewCard) previewCard.style.display = "none";
+    const isYt = /(?:youtube\.com|youtu\.be)\//i.test(url);
+    const hasNative = window.ClipzAppBridge && window.ClipzAppBridge.isAvailable();
+    if (isYt && !hasNative) {
+        showYouTubeAppNotice();
+        return;
+    }
     if (btn) {
         btn.disabled = true;
         btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Checking...';

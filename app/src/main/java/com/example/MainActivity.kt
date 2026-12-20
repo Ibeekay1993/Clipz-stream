@@ -12,6 +12,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -24,6 +26,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -48,6 +52,12 @@ class MainActivity : ComponentActivity() {
     private var pendingUpdateInstallUri: Uri? = null
     private var awaitingInstallPermissionSettings = false
     private var updateReceiverRegistered = false
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var updateProgressDialog: AlertDialog? = null
+    private var updateProgressBar: ProgressBar? = null
+    private var updateProgressText: TextView? = null
+    private var updatePollRunnable: Runnable? = null
 
     private val updateDownloadReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -252,6 +262,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        stopUpdateProgressPolling()
+        dismissUpdateProgressDialog()
         if (updateReceiverRegistered) {
             unregisterReceiver(updateDownloadReceiver)
             updateReceiverRegistered = false
@@ -286,9 +298,9 @@ class MainActivity : ComponentActivity() {
                         runOnUiThread {
                             if (isFinishing || isDestroyed || updateDialogShowing) return@runOnUiThread
                             updateDialogShowing = true
-                            AlertDialog.Builder(this)
+                            AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                                 .setTitle("Clipz v$remoteName Available")
-                                .setMessage("You're on v${BuildConfig.VERSION_NAME}.\n\n$notes")
+                                .setMessage("You're on v${BuildConfig.VERSION_NAME}.\n\n$notes\n\nTap Update Now to download in the background and install.")
                                 .setPositiveButton("Update Now") { _, _ ->
                                     updateDialogShowing = false
                                     downloadAndInstallUpdate(apkUrl)
@@ -346,8 +358,10 @@ class MainActivity : ComponentActivity() {
                 )
             }
             val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-            updateDownloadId = manager.enqueue(request)
-            showUpdateToast("Downloading update. The installer will open when it is ready.", Toast.LENGTH_LONG)
+            val dlId = manager.enqueue(request)
+            updateDownloadId = dlId
+            showUpdateProgressDialog()
+            startUpdateProgressPolling(dlId)
             true
         } catch (e: Exception) {
             android.util.Log.e(TAG, "Could not start app update download", e)
@@ -356,7 +370,100 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun showUpdateProgressDialog() {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            dismissUpdateProgressDialog()
+            val padPx = (20 * resources.displayMetrics.density).toInt()
+            val container = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(padPx, padPx / 2, padPx, padPx / 2)
+            }
+            val statusText = TextView(this).apply {
+                text = "Starting background download..."
+                setTextColor(Color.parseColor("#e6edf3"))
+                textSize = 14f
+                setPadding(0, 0, 0, padPx / 2)
+            }
+            val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                isIndeterminate = false
+                max = 100
+                progress = 4
+            }
+            container.addView(statusText)
+            container.addView(bar)
+            updateProgressBar = bar
+            updateProgressText = statusText
+            updateProgressDialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Updating Clipz...")
+                .setView(container)
+                .setNegativeButton("Hide") { d, _ -> d.dismiss() }
+                .setCancelable(true)
+                .create()
+                .also { it.show() }
+        }
+    }
+
+    private fun dismissUpdateProgressDialog() {
+        updateProgressDialog?.let {
+            try { if (it.isShowing) it.dismiss() } catch (_: Exception) {}
+        }
+        updateProgressDialog = null
+        updateProgressBar = null
+        updateProgressText = null
+    }
+
+    private fun stopUpdateProgressPolling() {
+        updatePollRunnable?.let { mainHandler.removeCallbacks(it) }
+        updatePollRunnable = null
+    }
+
+    private fun emitWebUpdateProgress(percent: Int, label: String) {
+        if (!::webView.isInitialized || isFinishing || isDestroyed) return
+        val safeLabel = JSONObject.quote(label)
+        webView.evaluateJavascript(
+            "window.__clipzUpdateProgress && window.__clipzUpdateProgress($percent, $safeLabel);",
+            null,
+        )
+    }
+
+    private fun startUpdateProgressPolling(downloadId: Long) {
+        stopUpdateProgressPolling()
+        val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+        val runnable = object : Runnable {
+            override fun run() {
+                if (updateDownloadId != downloadId || isFinishing || isDestroyed) return
+                try {
+                    manager.query(DownloadManager.Query().setFilterById(downloadId)).use { c ->
+                        if (c.moveToFirst()) {
+                            val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                            val bytesSoFar = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                            val bytesTotal = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                            if (bytesTotal > 0L) {
+                                val pct = ((bytesSoFar * 100L) / bytesTotal).toInt().coerceIn(0, 100)
+                                val mbSoFar = String.format("%.1f", bytesSoFar / (1024f * 1024f))
+                                val mbTotal = String.format("%.1f", bytesTotal / (1024f * 1024f))
+                                val label = "Downloading update: $pct% ($mbSoFar / $mbTotal MB)"
+                                updateProgressBar?.progress = pct
+                                updateProgressText?.text = label
+                                emitWebUpdateProgress(pct, label)
+                            }
+                            if (status == DownloadManager.STATUS_SUCCESSFUL || status == DownloadManager.STATUS_FAILED) {
+                                stopUpdateProgressPolling()
+                                return
+                            }
+                        }
+                    }
+                } catch (_: Exception) {}
+                mainHandler.postDelayed(this, 500L)
+            }
+        }
+        updatePollRunnable = runnable
+        mainHandler.postDelayed(runnable, 350L)
+    }
+
     private fun handleUpdateDownloadComplete(downloadId: Long) {
+        stopUpdateProgressPolling()
         val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
         val cursor = manager.query(DownloadManager.Query().setFilterById(downloadId))
         val status = cursor.use {
@@ -373,6 +480,10 @@ class MainActivity : ComponentActivity() {
         if (pendingUpdateInstallUri == null) {
             showUpdateDownloadError("The downloaded update could not be opened.")
             return
+        }
+        runOnUiThread {
+            dismissUpdateProgressDialog()
+            emitWebUpdateProgress(100, "Download complete! Opening installer...")
         }
         launchPendingUpdateInstaller()
     }
@@ -399,9 +510,9 @@ class MainActivity : ComponentActivity() {
         }
 
         try {
-            val installIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(apkUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             startActivity(installIntent)
             awaitingInstallPermissionSettings = false
@@ -413,6 +524,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showUpdateDownloadError(message: String) {
+        stopUpdateProgressPolling()
+        runOnUiThread { dismissUpdateProgressDialog() }
         updateDownloadId = null
         pendingUpdateInstallUri = null
         awaitingInstallPermissionSettings = false

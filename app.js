@@ -608,6 +608,16 @@ function showError(msg, opts) {
     setProcessingState(false);
     const raw = String(msg || '').trim();
     const friendly = normalizeErrorMessage(raw);
+    const titleEl = document.querySelector('#error-card .error-title');
+    if (titleEl) {
+        titleEl.textContent = (opts && opts.title) ? opts.title : 'Something went wrong';
+    }
+    const iconEl = document.querySelector('#error-card .error-icon i');
+    if (iconEl) {
+        iconEl.className = (opts && opts.showApk && !window.ClipzNative)
+            ? 'fa-solid fa-mobile-screen-button'
+            : 'fa-solid fa-triangle-exclamation';
+    }
     document.getElementById('error-card').style.display = 'flex';
     document.getElementById('error-message').innerText = friendly;
 
@@ -726,8 +736,8 @@ async function handleYoutubeSubmit(event) {
     const isYt = /(?:youtube\.com|youtu\.be)\//i.test(url);
     if (!onDevice && isYt && (!WEB_YOUTUBE_CLOUD_IMPORT || !clipzYoutubeServerEnabled)) {
         showError(
-            "YouTube links work free in the Clipz Android app (it downloads on your phone's IP with no proxy needed). In the browser, upload the video file directly or paste a TikTok, Instagram, X, Facebook, Twitch, or Kick link.",
-            { hideRetry: true, showApk: true }
+            "Commercial tools like Vizard and OpusClip pay for rotating proxies out of paid monthly plans. To keep Clipz 100% free, YouTube links run on your phone inside the Clipz Android app. On the web, upload the video file directly or paste a TikTok, Instagram, X, Facebook, Twitch, or Kick link.",
+            { title: "Use the Clipz Android App for YouTube", hideRetry: true, showApk: true }
         );
         return;
     }
