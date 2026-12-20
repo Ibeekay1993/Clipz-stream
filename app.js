@@ -262,11 +262,14 @@ function getCurrentUserId() {
 }
 
 // Backend capabilities
+let clipzYoutubeServerEnabled = false;
+
 async function loadBackendCapabilities() {
     try {
         const response = await fetch(`${MODAL_BASE_URL}/api/capabilities`, { cache: "no-store" });
         if (!response.ok) return;
         const capabilities = await response.json();
+        clipzYoutubeServerEnabled = Boolean(capabilities.youtube_server_enabled);
         const note = document.getElementById('youtube-capability-note');
         const ytButton = document.getElementById('tab-youtube-btn');
         if (capabilities.youtube_link_import_enabled === false) {
@@ -621,6 +624,8 @@ function showError(msg, opts) {
 
     const retryBtn = document.getElementById('error-retry-btn');
     if (retryBtn) retryBtn.style.display = (opts && opts.hideRetry) ? 'none' : '';
+    const apkBtn = document.getElementById('error-apk-btn');
+    if (apkBtn) apkBtn.style.display = (opts && opts.showApk && !window.ClipzNative) ? 'inline-flex' : 'none';
     window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -702,7 +707,7 @@ function normalizeErrorMessage(msg) {
     return text;
 }
 
-// true = browser still attempts cloud import for YouTube links; false = prompt users to use Android app or upload file
+// true = let browser attempt cloud YouTube import when a proxy/fallback is enabled on Modal.
 const WEB_YOUTUBE_CLOUD_IMPORT = true;
 
 // YouTube submit
@@ -718,8 +723,12 @@ async function handleYoutubeSubmit(event) {
     const aspectRatio = document.getElementById('aspect-ratio') ? document.getElementById('aspect-ratio').value : '9:16';
     const trackingMode = document.getElementById('tracking-mode') ? document.getElementById('tracking-mode').value : 'smart';
     const onDevice = window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && window.ClipzAppBridge.isSupportedOnDeviceUrl(url);
-    if (!onDevice && !WEB_YOUTUBE_CLOUD_IMPORT && /(?:youtube\.com|youtu\.be)\//i.test(url)) {
-        showError("YouTube links work in the Clipz Android app, which downloads on your phone. In the browser, upload the video file instead, or paste a TikTok, X, Instagram or Facebook link.", { hideRetry: true });
+    const isYt = /(?:youtube\.com|youtu\.be)\//i.test(url);
+    if (!onDevice && isYt && (!WEB_YOUTUBE_CLOUD_IMPORT || !clipzYoutubeServerEnabled)) {
+        showError(
+            "YouTube links work free in the Clipz Android app (it downloads on your phone's IP with no proxy needed). In the browser, upload the video file directly or paste a TikTok, Instagram, X, Facebook, Twitch, or Kick link.",
+            { hideRetry: true, showApk: true }
+        );
         return;
     }
     showProgress("Preparing your video...", 5);

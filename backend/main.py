@@ -787,6 +787,12 @@ def _run_yt_dlp_with_fallback(extra_opts: dict, is_youtube: bool, runner):
         raise
 
 
+try:
+    from backend.youtube_fallback import active_fallback_provider, download_via_fallback
+except ImportError:
+    from youtube_fallback import active_fallback_provider, download_via_fallback
+
+
 def download_video_ingest(url: str, out_dir: str, job_id: str = None) -> str:
     """Download a source video using yt-dlp across YouTube, TikTok, Instagram, Twitch, Kick, and web links."""
     if is_youtube_url(url):
@@ -817,9 +823,15 @@ def download_video_ingest(url: str, out_dir: str, job_id: str = None) -> str:
         return out_file
     except Exception as exc:
         logger.exception("yt-dlp ingestion failed")
+        if is_youtube:
+            fb_path = download_via_fallback(url, out_dir, video_id=extract_youtube_id(url), audio_only=False)
+            if fb_path:
+                if job_id:
+                    push_job_update(job_id, progress=20, current_step="Video imported via fallback provider.")
+                return fb_path
         message = str(exc)
         if is_youtube and ("Sign in to confirm" in message or "bot" in message.lower() or "403" in message):
-            raise IngestionBlockedError("YouTube blocked this server request. Configure a valid YTDLP_COOKIES_CONTENT or YTDLP_COOKIES_FILE in the backend secret settings, then retry. You can also upload the video file directly.") from exc
+            raise IngestionBlockedError("YouTube blocked this server request. Open Clipz on Android for free on-device YouTube import, or upload the video file directly.") from exc
         raise RuntimeError(f"Could not import this video: {message}. Try another source or upload the video file.") from exc
 
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be", "youtube-nocookie.com", "www.youtube-nocookie.com"}
@@ -991,7 +1003,15 @@ def download_audio_only_ingest(url: str, out_dir: str, job_id: str = None) -> st
         "format": "bestaudio[abr<=128][ext=m4a]/bestaudio[ext=m4a]/bestaudio/worst",
         "outtmpl": stem + ".%(ext)s",
     }
-    _run_yt_dlp_with_fallback(extra_opts, is_youtube_url(url), lambda ydl: ydl.download([url]))
+    is_yt = is_youtube_url(url)
+    try:
+        _run_yt_dlp_with_fallback(extra_opts, is_yt, lambda ydl: ydl.download([url]))
+    except Exception:
+        if is_yt:
+            fb_audio = download_via_fallback(url, out_dir, video_id=extract_youtube_id(url), audio_only=True)
+            if fb_audio:
+                return fb_audio
+        raise
     found = _find_downloaded_media_file(stem + ".m4a", min_bytes=5_000)
     if not found:
         raise RuntimeError("Audio-only fast download did not produce a readable audio file.")
@@ -3395,13 +3415,22 @@ async def serve_downloaded_media(file_id: str, name: Optional[str] = None):
 async def capabilities():
     cookie_file = os.getenv("YTDLP_COOKIES_FILE")
     has_cookie_file = bool(cookie_file and os.path.exists(cookie_file))
-    youtube_auth_configured = bool(os.getenv("YTDLP_COOKIES_CONTENT") or os.getenv("YTDLP_PROXY") or has_cookie_file)
+    proxy_configured = bool((os.getenv("YTDLP_PROXY") or "").strip() and (os.getenv("YTDLP_PROXY") or "").strip().lower() != "dummy")
+    fb_provider = active_fallback_provider()
+    youtube_auth_configured = bool(os.getenv("YTDLP_COOKIES_CONTENT") or proxy_configured or has_cookie_file or fb_provider != "none")
+    youtube_server_enabled = bool(proxy_configured or fb_provider != "none")
     return {
         "upload_enabled": True,
-        # yt-dlp is part of the backend image; missing optional cookies must not hide URL import.
         "youtube_link_import_enabled": True,
         "youtube_auth_configured": youtube_auth_configured,
-        "youtube_message": "YouTube URL import is enabled. Some restricted or age-gated videos may require valid YouTube cookies."
+        "youtube_server_enabled": youtube_server_enabled,
+        "youtube_fallback_provider": fb_provider,
+        "android_app_url": "https://studio.claimspilot.online/clipz-android.apk",
+        "youtube_message": (
+            "YouTube links work directly on the server and in the Android app."
+            if youtube_server_enabled
+            else "YouTube links run free in the Clipz Android app (on your phone's IP). On the web, upload the video file or paste TikTok, Instagram, X, Facebook, Twitch, or Kick links."
+        ),
     }
 @app.get("/health")
 def health():
@@ -3416,6 +3445,8 @@ def health():
         "r2_enabled": bool(R2_ENDPOINT_URL and R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY and R2_PUBLIC_BASE_URL),
         "supabase_enabled": bool(supabase),
         "groq_enabled": bool((os.getenv("GROQ_API_KEY") or "").strip()),
+        "youtube_fallback_provider": active_fallback_provider(),
+        "youtube_proxy_configured": bool((os.getenv("YTDLP_PROXY") or "").strip() and (os.getenv("YTDLP_PROXY") or "").strip().lower() != "dummy"),
         "pot_provider_enabled": _pot_server_alive(),
         "disk_free_mb": disk_free_mb,
         "quotas": {

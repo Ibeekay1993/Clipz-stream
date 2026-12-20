@@ -25,7 +25,7 @@ image = (
         "boto3"
     )
     .env({
-        "BUILD_ID": "20261220_v22",
+        "BUILD_ID": "20261220_v23",
         "SUPABASE_URL": "https://tmfpcjbskawwqjsxeoqs.supabase.co",
         "SUPABASE_KEY": "sb_publishable_jIPY8GPLnjhrJVqdmmDvlg_gbVrRxj6",
         "GROQ_API_KEY": os.getenv("GROQ_API_KEY", ""),

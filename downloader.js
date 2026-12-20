@@ -167,9 +167,14 @@ async function inspectVideoUrl(url) {
             showStatus("Inspecting video directly on your phone (zero server blocks)...", false, true);
             const data = await window.ClipzAppBridge.inspectYouTube(url);
             currentInspectedMedia = data;
-            saveToDownloadHistory(data);
-            renderMediaPreview(data);
-            showStatus("Ready on your device! Choose MP4 or MP3 below.", false, false);
+            hideStatus();
+            renderInspectedPreview(data);
+            saveToHistory({
+                url: data.webpage_url || data.url || url,
+                title: data.title || "Video",
+                platform: data.platform || "On-Device",
+                savedAt: Date.now()
+            });
             return;
         }
         const res = await fetch(`${MODAL_BASE_URL}/api/downloader/inspect`, {
@@ -179,6 +184,10 @@ async function inspectVideoUrl(url) {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
+            const isYt = /(?:youtube\.com|youtu\.be)\//i.test(url);
+            if (isYt && !window.ClipzNative) {
+                throw new Error("YouTube links work free in the Clipz Android app (tap 'Get Android App' in the sidebar). On the web, TikTok, Instagram, X, Facebook, Twitch, and Kick links work directly.");
+            }
             throw new Error(data.detail || "Could not fetch video details. Check that the link is public.");
         }
         currentInspectedMedia = data;

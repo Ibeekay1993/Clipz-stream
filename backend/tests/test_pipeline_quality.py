@@ -342,5 +342,40 @@ class AuthSecurityTests(unittest.TestCase):
                 os.environ["TRUSTED_PROXY_HOPS"] = old
 
 
+class YouTubeFallbackTests(unittest.TestCase):
+    def test_fallback_disabled_by_default_and_without_keys(self):
+        import os
+        from backend.youtube_fallback import active_fallback_provider
+
+        saved = {k: os.environ.pop(k, None) for k in ("YT_FALLBACK_PROVIDER", "RAPIDAPI_KEY", "RAPIDAPI_YT_HOST", "APIFY_API_TOKEN")}
+        try:
+            self.assertEqual(active_fallback_provider(), "none")
+            os.environ["YT_FALLBACK_PROVIDER"] = "rapidapi"
+            self.assertEqual(active_fallback_provider(), "none")
+            os.environ["RAPIDAPI_KEY"] = "test-key"
+            os.environ["RAPIDAPI_YT_HOST"] = "example.p.rapidapi.com"
+            self.assertEqual(active_fallback_provider(), "rapidapi")
+            os.environ["YT_FALLBACK_PROVIDER"] = "apify"
+            self.assertEqual(active_fallback_provider(), "none")
+            os.environ["APIFY_API_TOKEN"] = "apify-test"
+            self.assertEqual(active_fallback_provider(), "apify")
+            os.environ["YT_FALLBACK_PROVIDER"] = "piped"
+            self.assertEqual(active_fallback_provider(), "piped")
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_fallback_blocks_http_and_private_media_urls(self):
+        from backend.youtube_fallback import _is_safe_public_https_url
+
+        self.assertFalse(_is_safe_public_https_url("http://example.com/v.mp4"))
+        self.assertFalse(_is_safe_public_https_url("https://localhost/v.mp4"))
+        self.assertFalse(_is_safe_public_https_url("https://127.0.0.1/v.mp4"))
+        self.assertFalse(_is_safe_public_https_url("https://169.254.169.254/latest/meta-data/"))
+
+
 if __name__ == "__main__":
     unittest.main()
