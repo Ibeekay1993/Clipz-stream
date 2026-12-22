@@ -1955,7 +1955,7 @@ select.form-input {
     max-width: 100%;
 }
 .clip-chip i { font-size: 0.7rem; opacity: .75; }
-.clip-chip.is-on { color: var(--accent-hover); border-color: rgba(110, 201, 50, 0.34); }
+.clip-chip.is-on { color: var(--accent-hover); border-color: rgba(94, 194, 133, 0.34); }
 .clip-chip-reason { text-transform: capitalize; }
 
 .clip-card .clip-actions {
@@ -1972,7 +1972,7 @@ select.form-input {
     background: transparent; border: 1px solid var(--border-subtle);
 }
 .clip-tool:hover { color: var(--text-primary); border-color: var(--border-strong); }
-.clip-tool-accent { color: var(--accent-hover); border-color: rgba(110, 201, 50, 0.34); }
+.clip-tool-accent { color: var(--accent-hover); border-color: rgba(94, 194, 133, 0.34); }
 
 /* Compact side-by-side Step 2 clip settings */
 .settings-compact-grid {
@@ -2034,4 +2034,76 @@ select.form-input {
     margin: 8px 0 0; padding: 10px; border-radius: 8px; max-height: 9em; overflow: auto;
     white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.75rem; line-height: 1.4;
     background: rgba(0, 0, 0, 0.3); border: 1px solid var(--border-subtle);
+}
+
+/* Layer 1 Monid YouTube Discovery Search Drawer */
+.yt-search-toggle-btn {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(94, 194, 133, 0.32);
+    background: var(--accent-muted);
+    color: var(--accent-hover);
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+.yt-search-toggle-btn:hover { background: rgba(63, 166, 104, 0.22); }
+.yt-search-drawer {
+    margin-top: 12px;
+    padding: 12px;
+    border-radius: 10px;
+    background: var(--bg-inset);
+    border: 1px solid var(--border-subtle);
+}
+.yt-search-results {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    max-height: 290px;
+    overflow-y: auto;
+}
+.yt-search-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px;
+    border-radius: 8px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    cursor: pointer;
+    text-align: left;
+    width: 100%;
+    transition: border-color 140ms ease, background 140ms ease;
+}
+.yt-search-item:hover {
+    border-color: var(--accent);
+    background: var(--bg-elevated);
+}
+.yt-search-thumb {
+    width: 72px;
+    height: 44px;
+    border-radius: 6px;
+    object-fit: cover;
+    background: var(--bg-base);
+    flex-shrink: 0;
+}
+.yt-search-meta { min-width: 0; flex: 1; }
+.yt-search-title {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.yt-search-sub {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }

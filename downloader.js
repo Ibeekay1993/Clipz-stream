@@ -3,9 +3,34 @@ const MODAL_BASE_URL = "https://ibeekay1993--clipz-stream-fastapi-app.modal.run"
 const DL_HISTORY_KEY = "clipz_downloader_history_v1";
 
 let currentInspectedMedia = null;
+let downloaderYtServerEnabled = false;
+let downloaderAutoInspectTimer = null;
+
+async function loadDownloaderCapabilities() {
+    try {
+        const resp = await fetch(`${MODAL_BASE_URL}/api/capabilities`, { cache: "no-store" });
+        if (!resp.ok) return;
+        const caps = await resp.json();
+        downloaderYtServerEnabled = Boolean(caps.youtube_server_enabled || caps.pot_provider_enabled);
+    } catch (_e) {}
+}
 
 document.addEventListener("DOMContentLoaded", () => {
     renderDownloadHistory();
+    loadDownloaderCapabilities();
+    const inputEl = document.getElementById("dl-url-input");
+    if (inputEl) {
+        inputEl.addEventListener("paste", () => {
+            clearTimeout(downloaderAutoInspectTimer);
+            downloaderAutoInspectTimer = setTimeout(() => {
+                const val = inputEl.value.trim();
+                onDlUrlChange();
+                if (/^https?:\/\/[^\s]+$/i.test(val)) {
+                    inspectVideoUrl(val);
+                }
+            }, 60);
+        });
+    }
     const params = new URLSearchParams(window.location.search);
     const rawUrl = (params.get("url") || "").trim();
     const rawText = (params.get("text") || "").trim();
@@ -180,7 +205,7 @@ async function inspectVideoUrl(url) {
     if (previewCard) previewCard.style.display = "none";
     const isYt = /(?:youtube\.com|youtu\.be)\//i.test(url);
     const hasNative = window.ClipzAppBridge && window.ClipzAppBridge.isAvailable();
-    if (isYt && !hasNative) {
+    if (isYt && !hasNative && !downloaderYtServerEnabled) {
         showYouTubeAppNotice();
         return;
     }
@@ -242,6 +267,8 @@ function renderInspectedPreview(media) {
     const thumb = document.getElementById("dl-thumb");
     const dur = document.getElementById("dl-duration");
     const platformBadge = document.getElementById("dl-platform-badge");
+    const liveBadge = document.getElementById("dl-live-badge");
+    const liveBar = document.getElementById("dl-live-bar");
     const noWmBadge = document.getElementById("dl-nowatermark-badge");
     const titleEl = document.getElementById("dl-video-title");
     const authorEl = document.getElementById("dl-video-author");
@@ -257,10 +284,16 @@ function renderInspectedPreview(media) {
         }
     }
     if (dur) {
-        dur.textContent = media.duration ? formatDuration(media.duration) : "Video";
+        dur.textContent = media.is_live ? "LIVE" : (media.duration ? formatDuration(media.duration) : "Video");
     }
     if (platformBadge) {
         platformBadge.innerHTML = `<i class="fa-solid fa-video"></i> ${escapeHtml(media.platform || "Web")}`;
+    }
+    if (liveBadge) {
+        liveBadge.style.display = media.is_live ? "inline-flex" : "none";
+    }
+    if (liveBar) {
+        liveBar.style.display = media.is_live ? "flex" : "none";
     }
     if (noWmBadge) {
         noWmBadge.style.display = media.no_watermark ? "inline-flex" : "none";
@@ -293,14 +326,57 @@ function renderInspectedPreview(media) {
 
     if (card) {
         card.style.display = "block";
-        card.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
 }
 
 let currentDownloadedLocalUri = "";
 let currentDownloadedFilename = "";
+let currentDownloadedRemoteUrl = "";
 
-function openDownloadModal({ title, stage, pct = 5, done = false, error = false, localUri = "", filename = "" }) {
+async function generateDownloadedAiCaption(force = false) {
+    const box = document.getElementById("dl-ai-caption-box");
+    const textarea = document.getElementById("dl-ai-caption-text");
+    if (!box || !textarea || !currentInspectedMedia) return;
+    box.style.display = "grid";
+    if (!force && textarea.value.trim()) return;
+    textarea.value = "Writing AI caption...";
+    try {
+        const resp = await fetch(`${MODAL_BASE_URL}/api/downloader/caption`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                title: currentInspectedMedia.title || "Video",
+                uploader: currentInspectedMedia.uploader || "",
+                platform: currentInspectedMedia.platform || "",
+                url: currentInspectedMedia.webpage_url || currentInspectedMedia.url || "",
+            }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data.text) {
+            textarea.value = data.text;
+        } else {
+            textarea.value = currentInspectedMedia.title || "";
+        }
+    } catch (_err) {
+        textarea.value = currentInspectedMedia.title || "";
+    }
+}
+
+function copyDownloadedAiCaption() {
+    const textarea = document.getElementById("dl-ai-caption-text");
+    const btn = document.getElementById("dl-copy-caption-btn");
+    const text = textarea ? textarea.value.trim() : "";
+    if (!text) return;
+    navigator.clipboard.writeText(text).then(() => {
+        if (btn) {
+            const orig = btn.textContent;
+            btn.textContent = "Copied";
+            setTimeout(() => { btn.textContent = orig; }, 1400);
+        }
+    }).catch(() => {});
+}
+
+function openDownloadModal({ title, stage, pct = 5, done = false, error = false, localUri = "", filename = "", remoteUrl = "" }) {
     const modal = document.getElementById("dl-progress-modal");
     if (!modal) return;
     const badge = document.getElementById("dl-modal-badge");
@@ -311,9 +387,13 @@ function openDownloadModal({ title, stage, pct = 5, done = false, error = false,
     const fillEl = document.getElementById("dl-modal-fill");
     const actionsEl = document.getElementById("dl-modal-actions");
     const shareBtn = document.getElementById("dl-modal-share-btn");
+    const ttBtn = document.getElementById("dl-modal-tiktok-btn");
+    const xBtn = document.getElementById("dl-modal-x-btn");
+    const aiBox = document.getElementById("dl-ai-caption-box");
 
     currentDownloadedLocalUri = localUri || currentDownloadedLocalUri;
     currentDownloadedFilename = filename || currentDownloadedFilename;
+    currentDownloadedRemoteUrl = remoteUrl || currentDownloadedRemoteUrl;
 
     const cleanPct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
     if (fillEl) fillEl.style.width = `${cleanPct}%`;
@@ -329,6 +409,9 @@ function openDownloadModal({ title, stage, pct = 5, done = false, error = false,
         if (subEl) subEl.textContent = title || "Please check your connection and try again.";
         if (actionsEl) actionsEl.style.display = "flex";
         if (shareBtn) shareBtn.style.display = "none";
+        if (ttBtn) ttBtn.style.display = "none";
+        if (xBtn) xBtn.style.display = "none";
+        if (aiBox) aiBox.style.display = "none";
     } else if (done) {
         if (badge) {
             badge.style.color = "var(--accent-bright)";
@@ -337,10 +420,12 @@ function openDownloadModal({ title, stage, pct = 5, done = false, error = false,
         if (titleEl) titleEl.textContent = "Saved to Downloads";
         if (subEl) subEl.textContent = title || "Your file is ready.";
         if (actionsEl) actionsEl.style.display = "flex";
-        if (shareBtn) {
-            const canNativeShare = Boolean(currentDownloadedLocalUri && window.ClipzAppBridge && typeof window.ClipzAppBridge.shareLocalUri === "function");
-            shareBtn.style.display = canNativeShare ? "inline-flex" : "none";
-        }
+        const canNativeShare = Boolean(currentDownloadedLocalUri && window.ClipzAppBridge && typeof window.ClipzAppBridge.shareLocalUri === "function");
+        const canWebShare = typeof navigator.share === "function" && Boolean(currentDownloadedRemoteUrl);
+        if (shareBtn) shareBtn.style.display = (canNativeShare || canWebShare) ? "inline-flex" : "none";
+        if (ttBtn) ttBtn.style.display = canNativeShare ? "inline-flex" : "none";
+        if (xBtn) xBtn.style.display = canNativeShare ? "inline-flex" : "none";
+        generateDownloadedAiCaption(false);
     } else {
         if (badge) {
             badge.style.color = "var(--accent-bright)";
@@ -349,6 +434,7 @@ function openDownloadModal({ title, stage, pct = 5, done = false, error = false,
         if (titleEl) titleEl.textContent = title || "Preparing download...";
         if (subEl) subEl.textContent = stage || "Resolving media stream...";
         if (actionsEl) actionsEl.style.display = "none";
+        if (aiBox) aiBox.style.display = "none";
     }
     modal.classList.add("open");
 }
@@ -357,12 +443,32 @@ function closeDownloadModal() {
     document.getElementById("dl-progress-modal")?.classList.remove("open");
 }
 
-async function shareDownloadedMedia() {
-    if (!currentDownloadedLocalUri || !window.ClipzAppBridge || typeof window.ClipzAppBridge.shareLocalUri !== "function") return;
-    try {
-        await window.ClipzAppBridge.shareLocalUri(currentDownloadedLocalUri, currentDownloadedFilename || "clipz_video.mp4", "");
-    } catch (err) {
-        showStatus(err.message || "Could not open share menu.", true);
+async function shareDownloadedMedia(targetApp = "") {
+    const caption = (document.getElementById("dl-ai-caption-text")?.value || "").trim();
+    if (currentDownloadedLocalUri && window.ClipzAppBridge && typeof window.ClipzAppBridge.shareLocalUri === "function") {
+        try {
+            await window.ClipzAppBridge.shareLocalUri(
+                currentDownloadedLocalUri,
+                currentDownloadedFilename || "clipz_video.mp4",
+                targetApp || "",
+                caption,
+            );
+            return;
+        } catch (err) {
+            showStatus(err.message || "Could not open share menu.", true);
+            return;
+        }
+    }
+    if (navigator.share && currentDownloadedRemoteUrl) {
+        try {
+            await navigator.share({
+                title: currentInspectedMedia?.title || "Clipz Video",
+                text: caption || currentInspectedMedia?.title || "",
+                url: currentDownloadedRemoteUrl,
+            });
+        } catch (err) {
+            if (err && err.name !== "AbortError") showStatus(err.message || "Share cancelled.", true);
+        }
     }
 }
 
@@ -375,10 +481,15 @@ async function downloadMediaOption(qualityId, btnEl) {
     }
     currentDownloadedLocalUri = "";
     currentDownloadedFilename = "";
+    currentDownloadedRemoteUrl = "";
+    const liveDurEl = document.getElementById("dl-live-duration");
+    const liveSec = Number(liveDurEl?.value || 120);
+    const captionTa = document.getElementById("dl-ai-caption-text");
+    if (captionTa) captionTa.value = "";
     const mediaTitle = currentInspectedMedia.title || "Video";
     openDownloadModal({
         title: mediaTitle,
-        stage: "Resolving video stream...",
+        stage: currentInspectedMedia.is_live ? `Capturing ${liveSec}s live stream...` : "Resolving video stream...",
         pct: 6,
     });
 
@@ -386,14 +497,19 @@ async function downloadMediaOption(qualityId, btnEl) {
         const targetUrl = currentInspectedMedia.url || currentInspectedMedia.webpage_url;
         if (window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && window.ClipzAppBridge.isSupportedOnDeviceUrl(targetUrl)) {
             let highestPct = 6;
-            const res = await window.ClipzAppBridge.downloadYouTube(targetUrl, qualityId, (pct, msg) => {
-                if (typeof pct === "number" && pct > highestPct) highestPct = pct;
-                openDownloadModal({
-                    title: mediaTitle,
-                    stage: msg || `Downloading (${highestPct}%)...`,
-                    pct: highestPct,
-                });
-            });
+            const res = await window.ClipzAppBridge.downloadYouTube(
+                targetUrl,
+                qualityId,
+                (pct, msg) => {
+                    if (typeof pct === "number" && pct > highestPct) highestPct = pct;
+                    openDownloadModal({
+                        title: mediaTitle,
+                        stage: msg || `Downloading (${highestPct}%)...`,
+                        pct: highestPct,
+                    });
+                },
+                liveSec,
+            );
             const savedLoc = res.saved_to || res.filename || "Downloads/Clipz";
             openDownloadModal({
                 title: `Saved to ${savedLoc}`,
@@ -406,13 +522,18 @@ async function downloadMediaOption(qualityId, btnEl) {
             showStatus(`Saved to phone: ${savedLoc}`, false, false);
             return;
         }
-        openDownloadModal({ title: mediaTitle, stage: "Fetching file on server...", pct: 35 });
+        openDownloadModal({
+            title: mediaTitle,
+            stage: currentInspectedMedia.is_live ? `Recording ${liveSec}s live window on server...` : "Fetching file on server...",
+            pct: 35,
+        });
         const res = await fetch(`${MODAL_BASE_URL}/api/downloader/fetch`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 url: currentInspectedMedia.url || currentInspectedMedia.webpage_url,
-                quality: qualityId
+                quality: qualityId,
+                live_duration_sec: liveSec,
             })
         });
         const data = await res.json().catch(() => ({}));
@@ -428,6 +549,7 @@ async function downloadMediaOption(qualityId, btnEl) {
             stage: "Download started in your browser",
             pct: 100,
             done: true,
+            remoteUrl: dlUrl,
         });
         showStatus(`Download started: ${data.filename} (${formatBytes(data.size_bytes)})`, false, false);
     } catch (err) {

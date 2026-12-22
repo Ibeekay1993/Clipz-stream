@@ -88,7 +88,7 @@ class MainActivity : ComponentActivity() {
         val fallbackNavPx = getSystemBarHeightPx("navigation_bar_height")
 
         val statusBarSpacer = android.view.View(this).apply {
-            setBackgroundColor(Color.parseColor("#0b0c0e"))
+            setBackgroundColor(Color.parseColor("#0b0e12"))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 fallbackStatusPx,
@@ -96,7 +96,7 @@ class MainActivity : ComponentActivity() {
         }
 
         webView = WebView(this).apply {
-            setBackgroundColor(Color.parseColor("#111316"))
+            setBackgroundColor(Color.parseColor("#0f1318"))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
@@ -105,7 +105,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val navBarSpacer = android.view.View(this).apply {
-            setBackgroundColor(Color.parseColor("#0b0c0e"))
+            setBackgroundColor(Color.parseColor("#0b0e12"))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 fallbackNavPx,
@@ -114,7 +114,7 @@ class MainActivity : ComponentActivity() {
 
         val rootContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0b0c0e"))
+            setBackgroundColor(Color.parseColor("#0b0e12"))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,

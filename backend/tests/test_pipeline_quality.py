@@ -445,5 +445,92 @@ class YouTubeFallbackTests(unittest.TestCase):
         self.assertGreater(first["endSec"], first["startSec"])
 
 
+class SsrfAndLiveCaptureTests(unittest.TestCase):
+    def test_ssrf_guard_blocks_non_public_ips_and_socket_rebinding(self):
+        import socket
+        from backend.ssrf_guard import is_public_ip, validate_public_http_url, socket_guard_scope
+
+        self.assertTrue(is_public_ip("8.8.8.8"))
+        self.assertFalse(is_public_ip("127.0.0.1"))
+        self.assertFalse(is_public_ip("10.0.0.1"))
+        self.assertFalse(is_public_ip("169.254.169.254"))
+        self.assertFalse(is_public_ip("::ffff:127.0.0.1"))
+
+        for bad in [
+            "http://127.0.0.1/a.mp4",
+            "http://localhost:8000/a.mp4",
+            "http://169.254.169.254/latest",
+            "https://user:pass@example.com/a.mp4",
+            "file:///etc/passwd",
+        ]:
+            with self.assertRaises(ValueError):
+                validate_public_http_url(bad)
+
+        orig_getaddrinfo = socket.getaddrinfo
+        try:
+            with socket_guard_scope(enabled=True):
+                with self.assertRaises(OSError):
+                    socket.getaddrinfo("127.0.0.1", 80)
+                # Local bgutil port 4416 must remain allowed
+                infos = socket.getaddrinfo("127.0.0.1", 4416)
+                self.assertTrue(len(infos) >= 1)
+        finally:
+            self.assertEqual(socket.getaddrinfo, socket.getaddrinfo)
+            _ = orig_getaddrinfo
+
+    def test_live_stream_target_picker_and_friendly_errors(self):
+        from backend.main import _pick_live_stream_target, _friendly_platform_error
+
+        stream_url, hdrs = _pick_live_stream_target(
+            {
+                "formats": [
+                    {"url": "https://cdn.example/480.m3u8", "height": 480, "vcodec": "avc1", "protocol": "m3u8_native"},
+                    {"url": "https://cdn.example/1080.m3u8", "height": 1080, "vcodec": "avc1", "protocol": "m3u8_native", "http_headers": {"User-Agent": "ClipzTest"}},
+                    {"url": "https://cdn.example/audio.m4a", "vcodec": "none"},
+                ]
+            },
+            max_height=1080,
+        )
+        self.assertEqual(stream_url, "https://cdn.example/1080.m3u8")
+        self.assertEqual(hdrs.get("User-Agent"), "ClipzTest")
+
+        self.assertIn("offline", _friendly_platform_error("ERROR: [kick:live] xqc: The channel is not currently live").lower())
+        self.assertIn("age/audience-restricted", _friendly_platform_error("[TikTok] 123: This post may not be comfortable for some audiences. Log in for access."))
+
+    def test_monid_transcript_and_search_normalization(self):
+        import os
+        from unittest.mock import patch
+        from backend import monid_api
+
+        monid_api._RESULT_CACHE.clear()
+        old_key = os.environ.get("MONID_API_KEY")
+        os.environ["MONID_API_KEY"] = "monid_live_test"
+        try:
+            with patch.object(monid_api, "_inspect_input_schema", return_value={}):
+                with patch.object(
+                    monid_api,
+                    "run_monid_endpoint",
+                    return_value=[{"id": "jNQXAC9IVRw", "title": "Me at the zoo", "channelName": "jawed", "durationText": "0:19"}],
+                ):
+                    res = monid_api.search_youtube("zoo test", limit=5)
+                    self.assertEqual(len(res), 1)
+                    self.assertEqual(res[0]["url"], "https://www.youtube.com/watch?v=jNQXAC9IVRw")
+
+                with patch.object(
+                    monid_api,
+                    "run_monid_endpoint",
+                    return_value={"segments": [{"text": "Hello Clipz world", "start": 1.0, "duration": 1.5}]},
+                ):
+                    words = monid_api.get_transcript_words("jNQXAC9IVRw")
+                    self.assertEqual([w["word"] for w in words], ["Hello", "Clipz", "world"])
+                    self.assertEqual(words[0]["startMs"], 1000)
+        finally:
+            monid_api._RESULT_CACHE.clear()
+            if old_key is None:
+                os.environ.pop("MONID_API_KEY", None)
+            else:
+                os.environ["MONID_API_KEY"] = old_key
+
+
 if __name__ == "__main__":
     unittest.main()

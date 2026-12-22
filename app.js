@@ -371,7 +371,7 @@ function goToWizardStep(stepNum) {
             if (ytId) {
                 if (previewImage) { previewImage.src = 'https://img.youtube.com/vi/' + ytId + '/hqdefault.jpg'; previewImage.style.display = 'block'; }
                 document.getElementById('video-preview-title').innerText = "YouTube Video Stream";
-                document.getElementById('video-preview-author').innerText = "Waiting for cloud import";
+                document.getElementById('video-preview-author').innerText = "Waiting for import";
                 if (card) card.style.display = 'flex';
                 try { onUrlInputChange(url); } catch (e) {}
             } else {
@@ -380,6 +380,11 @@ function goToWizardStep(stepNum) {
                 document.getElementById('video-preview-title').innerText = `${platform} Video`;
                 document.getElementById('video-preview-author').innerText = parsedUrl.hostname;
                 if (card) card.style.display = 'flex';
+            }
+            const liveGroup = document.getElementById('live-window-group');
+            if (liveGroup) {
+                const isStreamHost = /(?:twitch\.tv|kick\.com)/i.test(parsedUrl.hostname);
+                liveGroup.style.display = isStreamHost ? 'flex' : 'none';
             }
         }
     }
@@ -769,6 +774,71 @@ function normalizeErrorMessage(msg) {
     return text;
 }
 
+// YouTube Discovery Search (Monid Layer 1 + metadata)
+function toggleYoutubeSearchDrawer() {
+    const drawer = document.getElementById('yt-search-drawer');
+    if (!drawer) return;
+    const opening = drawer.style.display === 'none' || !drawer.style.display;
+    drawer.style.display = opening ? 'block' : 'none';
+    if (opening) {
+        document.getElementById('yt-search-query')?.focus();
+    }
+}
+
+async function searchYouTubeMonid() {
+    const qInput = document.getElementById('yt-search-query');
+    const btn = document.getElementById('yt-search-submit-btn');
+    const status = document.getElementById('yt-search-status');
+    const list = document.getElementById('yt-search-results');
+    const q = (qInput?.value || '').trim();
+    if (q.length < 2) {
+        if (status) { status.style.display = 'block'; status.textContent = 'Enter at least 2 characters to search YouTube.'; }
+        return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = 'Searching...'; }
+    if (status) { status.style.display = 'block'; status.textContent = 'Searching YouTube videos...'; }
+    if (list) list.innerHTML = '';
+    try {
+        const resp = await fetch(`${MODAL_BASE_URL}/api/youtube/search?q=${encodeURIComponent(q)}&limit=8`);
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || 'Search unavailable.');
+        const items = data.results || [];
+        if (!items.length) {
+            if (status) status.textContent = data.message || 'No matching YouTube videos found.';
+            return;
+        }
+        if (status) status.style.display = 'none';
+        items.forEach((item) => {
+            const row = document.createElement('button');
+            row.type = 'button';
+            row.className = 'yt-search-item';
+            const metaLine = [item.channel, item.duration].filter(Boolean).join(' • ');
+            row.innerHTML = `
+                ${item.thumbnail ? `<img class="yt-search-thumb" src="${escapeHtml(item.thumbnail)}" alt="">` : ''}
+                <div class="yt-search-meta">
+                    <div class="yt-search-title">${escapeHtml(item.title || 'YouTube Video')}</div>
+                    <div class="yt-search-sub">${escapeHtml(metaLine || item.url)}</div>
+                </div>
+            `;
+            row.addEventListener('click', () => {
+                const urlInput = document.getElementById('yt-url-input');
+                if (urlInput) {
+                    urlInput.value = item.url;
+                    try { onUrlInputChange(item.url); } catch (_e) {}
+                }
+                const drawer = document.getElementById('yt-search-drawer');
+                if (drawer) drawer.style.display = 'none';
+                goToWizardStep(2);
+            });
+            list.appendChild(row);
+        });
+    } catch (err) {
+        if (status) { status.style.display = 'block'; status.textContent = err.message || 'YouTube search failed.'; }
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Search'; }
+    }
+}
+
 // true = let browser attempt cloud YouTube import when a proxy/fallback is enabled on Modal.
 const WEB_YOUTUBE_CLOUD_IMPORT = true;
 
@@ -784,6 +854,7 @@ async function handleYoutubeSubmit(event) {
     const clipDuration = document.getElementById('clip-duration') ? document.getElementById('clip-duration').value : 'auto';
     const aspectRatio = document.getElementById('aspect-ratio') ? document.getElementById('aspect-ratio').value : '9:16';
     const trackingMode = document.getElementById('tracking-mode') ? document.getElementById('tracking-mode').value : 'smart';
+    const liveDurationSec = parseInt(document.getElementById('live-duration-sec')?.value || '120', 10) || 120;
     const onDevice = window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && window.ClipzAppBridge.isSupportedOnDeviceUrl(url);
     const isYt = /(?:youtube\.com|youtu\.be)\//i.test(url);
     if (!onDevice && isYt && (!WEB_YOUTUBE_CLOUD_IMPORT || !clipzYoutubeServerEnabled)) {
@@ -809,8 +880,9 @@ async function handleYoutubeSubmit(event) {
                     trackingMode,
                     burnCaptions: burnCaptionsEnabled,
                     authToken: authHeader,
+                    liveDurationSec,
                 },
-                (pct, msg) => showProgress(msg || "Fetching YouTube on phone...", pct || 15),
+                (pct, msg) => showProgress(msg || "Fetching video on phone...", pct || 15),
             );
             const nativeJobId = nativeData.job_id;
             if (!nativeJobId) throw new Error("Invalid response from processing engine.");
@@ -820,7 +892,17 @@ async function handleYoutubeSubmit(event) {
         const response = await fetch(`${MODAL_BASE_URL}/api/jobs/create`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-            body: JSON.stringify({ url: url, num_clips: numClips, clip_duration: clipDuration, aspect_ratio: aspectRatio, tracking_mode: trackingMode, burn_captions: burnCaptionsEnabled, caption_style: selectedCaptionStyle, user_id: getCurrentUserId() })
+            body: JSON.stringify({
+                url: url,
+                num_clips: numClips,
+                clip_duration: clipDuration,
+                aspect_ratio: aspectRatio,
+                tracking_mode: trackingMode,
+                burn_captions: burnCaptionsEnabled,
+                caption_style: selectedCaptionStyle,
+                live_duration_sec: liveDurationSec,
+                user_id: getCurrentUserId()
+            })
         });
         if (!response.ok) {
             const errText = await response.text();

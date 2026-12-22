@@ -869,123 +869,178 @@ button:focus-visible {
 }
 
 @media (max-width: 680px) {
+    body[data-clipz-page="home"] .clipz-content {
+        padding: 10px 14px 24px;
+    }
     .page {
-        padding: 0 0 20px;
+        padding: 0 0 12px;
+    }
+    .clip-banner-slot {
+        margin-bottom: 10px;
     }
     .hero-split {
-        gap: 14px;
-        padding-bottom: 16px;
+        gap: 10px;
+        padding-bottom: 12px;
     }
     .hero-kicker {
-        margin-bottom: 6px;
-        font-size: 12px;
+        margin-bottom: 4px;
+        font-size: 11.5px;
     }
     .hero-copy h1 {
-        font-size: 24px;
-        line-height: 1.12;
-        margin-bottom: 8px;
+        font-size: 21px;
+        line-height: 1.14;
+        margin-bottom: 6px;
     }
     .hero-sub {
+        font-size: 12.5px;
+        line-height: 1.4;
+        margin-bottom: 10px;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+    }
+    .hero-launcher {
+        margin-bottom: 8px;
+        padding: 6px;
+    }
+    .hero-launcher input {
+        height: 34px;
         font-size: 13px;
-        line-height: 1.45;
-        margin-bottom: 12px;
+    }
+    .hero-launcher-btn {
+        height: 34px;
+        font-size: 12.5px;
     }
     .hero-actions {
         width: 100%;
-        gap: 8px;
+        gap: 6px;
     }
     .hero-actions a {
         flex: 1;
-        min-width: 128px;
-        height: 38px;
-        font-size: 13px;
-        padding: 0 12px;
+        min-width: 0;
+        height: 34px;
+        font-size: 12.5px;
+        padding: 0 10px;
     }
-    /* Keep the signature cutting-room hero visible on mobile, scaled down cleanly */
+    .hero-trust {
+        display: none;
+    }
     .hero-stage {
         display: grid;
-        padding: 10px;
-        gap: 8px;
-        border-radius: 12px;
+        padding: 8px;
+        gap: 6px;
+        border-radius: 10px;
     }
     .stage-bar {
-        padding-bottom: 6px;
-        font-size: 11px;
+        padding-bottom: 4px;
+        font-size: 10.5px;
     }
     .stage-body {
-        grid-template-columns: 92px minmax(0, 1fr);
+        grid-template-columns: 78px minmax(0, 1fr);
         gap: 8px;
     }
     .monitor-frame {
         display: flex;
-        padding: 4px;
-        gap: 4px;
+        padding: 3px;
+        gap: 3px;
     }
     .monitor-aspect {
-        min-height: 112px;
-        padding: 5px;
+        min-height: 88px;
+        padding: 4px;
     }
     .monitor-crop-guides,
     .monitor-footer {
         display: none;
     }
     .monitor-caption {
-        font-size: 9.5px;
-        padding: 4px;
+        font-size: 9px;
+        padding: 3px;
     }
+    .cut-row:nth-child(3),
     .cut-row:nth-child(4) {
         display: none;
     }
     .cut-row {
-        padding: 6px 8px;
-        gap: 8px;
+        padding: 5px 8px;
+        gap: 6px;
     }
     .cut-title {
-        font-size: 12px;
+        font-size: 11.5px;
     }
     .cut-time {
-        font-size: 11px;
+        font-size: 10.5px;
     }
     .timeline-strip {
-        padding-top: 6px;
-        gap: 4px;
+        padding-top: 4px;
+        gap: 3px;
+    }
+    .timeline-ruler {
+        display: none;
     }
     .timeline-track {
-        height: 18px;
+        height: 14px;
     }
     .tools-section {
-        padding-top: 16px;
+        padding-top: 12px;
     }
     .section-header {
-        margin-bottom: 10px;
+        margin-bottom: 8px;
     }
     .section-header h2 {
-        font-size: 16px;
+        font-size: 15px;
     }
     .section-meta {
         display: none;
     }
     .tools-grid {
-        gap: 10px;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+    }
+    .tool-card.primary-tool {
+        grid-column: 1 / -1;
     }
     .tool-card {
-        padding: 14px;
-        gap: 6px;
+        padding: 11px 12px;
+        gap: 5px;
         border-radius: 10px;
     }
+    .tool-head {
+        gap: 6px;
+    }
     .tool-icon {
-        width: 28px;
-        height: 28px;
+        width: 24px;
+        height: 24px;
+    }
+    .tool-icon svg {
+        width: 13px;
+        height: 13px;
+    }
+    .tool-code {
+        font-size: 10px;
     }
     .tool-card h3 {
-        font-size: 15px;
+        font-size: 14px;
+        margin: 0;
     }
     .tool-card p {
-        font-size: 12.5px;
-        line-height: 1.42;
+        font-size: 11.5px;
+        line-height: 1.35;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+    }
+    .tool-specs {
+        display: none;
     }
     .tool-link {
-        font-size: 12.5px;
+        font-size: 12px;
         padding-top: 2px;
+    }
+    .workflow-strip {
+        margin-top: 14px;
+        padding-top: 12px;
+        gap: 10px;
     }
 }

@@ -1,6 +1,6 @@
 {
-  "versionCode": 8,
-  "versionName": "1.7",
+  "versionCode": 9,
+  "versionName": "1.8",
   "apkUrl": "https://studio.claimspilot.online/clipz-android.apk",
-  "notes": "5x faster YouTube clipping (compact audio + selected scene cuts), <1s YouTube link inspect, native MP4 phone sharing to TikTok/X/Shorts, wake-lock during lock screen, monotonic progress, and DNS retry resilience."
+  "notes": "Live Twitch/Kick broadcast window capture, foreground background-lock protection (stops screen-lock DNS drops), AI share captions, matching emerald brand icon, and native clip download."
 }

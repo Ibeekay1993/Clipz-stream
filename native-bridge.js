@@ -72,20 +72,44 @@
         isYouTubeUrl,
         isSupportedOnDeviceUrl,
         inspectYouTube: (url) => callNative("inspectYouTube", [url]),
-        downloadYouTube: (url, quality, onProgress) => callNative("downloadYouTube", [url, quality], onProgress),
-        clipYouTubeOnDevice: (opts, onProgress) => callNative(
-            "clipYouTubeOnDevice",
-            [
-                opts.url,
-                Number(opts.numClips || 3),
-                String(opts.clipDuration || "auto"),
-                String(opts.captionStyle || "neon"),
-                String(opts.aspectRatio || "9:16"),
-                String(opts.trackingMode || "smart"),
-                Boolean(opts.burnCaptions !== false),
-                String(opts.authToken || ""),
-            ],
-            onProgress,
+        downloadYouTube: (url, quality, onProgress, liveDurationSec = 120) => (
+            typeof window.ClipzNative?.downloadMediaWithOptions === "function"
+                ? callNative("downloadMediaWithOptions", [url, quality, Number(liveDurationSec || 120)], onProgress)
+                : callNative("downloadYouTube", [url, quality], onProgress)
+        ),
+        clipYouTubeOnDevice: (opts, onProgress) => (
+            typeof window.ClipzNative?.clipMediaWithOptions === "function"
+                ? callNative(
+                    "clipMediaWithOptions",
+                    [
+                        opts.url,
+                        Number(opts.numClips || 3),
+                        String(opts.clipDuration || "auto"),
+                        String(opts.captionStyle || "neon"),
+                        String(opts.aspectRatio || "9:16"),
+                        String(opts.trackingMode || "smart"),
+                        Boolean(opts.burnCaptions !== false),
+                        String(opts.authToken || ""),
+                        Number(opts.liveDurationSec || 120),
+                        opts.startSec != null ? Number(opts.startSec) : -1,
+                        opts.endSec != null ? Number(opts.endSec) : -1,
+                    ],
+                    onProgress,
+                )
+                : callNative(
+                    "clipYouTubeOnDevice",
+                    [
+                        opts.url,
+                        Number(opts.numClips || 3),
+                        String(opts.clipDuration || "auto"),
+                        String(opts.captionStyle || "neon"),
+                        String(opts.aspectRatio || "9:16"),
+                        String(opts.trackingMode || "smart"),
+                        Boolean(opts.burnCaptions !== false),
+                        String(opts.authToken || ""),
+                    ],
+                    onProgress,
+                )
         ),
         shareVideoFile: (opts, onProgress) => callNative(
             "shareVideoFile",
@@ -97,13 +121,16 @@
             ],
             onProgress,
         ),
-        shareLocalUri: (uriStr, title, targetApp) => callNative(
-            "shareLocalUri",
-            [
-                String(uriStr || ""),
-                String(title || "Clipz Video"),
-                String(targetApp || ""),
-            ],
+        shareLocalUri: (uriStr, title, targetApp, caption = "") => (
+            caption && typeof window.ClipzNative?.shareLocalUriWithCaption === "function"
+                ? callNative(
+                    "shareLocalUriWithCaption",
+                    [String(uriStr || ""), String(title || "Clipz Video"), String(caption || ""), String(targetApp || "")],
+                )
+                : callNative(
+                    "shareLocalUri",
+                    [String(uriStr || ""), String(title || "Clipz Video"), String(targetApp || "")],
+                )
         ),
     };
 })();

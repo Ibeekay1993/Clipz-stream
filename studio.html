@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <link rel="icon" type="image/png" href="/clipz-logo.png">
     <link rel="manifest" href="/manifest.webmanifest">
+    <meta name="theme-color" content="#0f1318">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=5.0">
     <title>Clipz Studio — Video Clipper</title>
     <meta name="description" content="Turn long videos into short clips. Upload a video, choose settings, and generate ready-to-post vertical clips with captions.">
@@ -67,6 +68,20 @@
                         <span class="platform-chip">Twitch</span>
                         <span class="platform-chip">Kick</span>
                         <span class="platform-chip">Web links</span>
+                        <button type="button" class="yt-search-toggle-btn" id="yt-search-toggle-btn" onclick="toggleYoutubeSearchDrawer()">
+                            <i class="fa-solid fa-magnifying-glass"></i> Search YouTube
+                        </button>
+                    </div>
+                    <div class="yt-search-drawer" id="yt-search-drawer" style="display: none;">
+                        <div class="input-group" style="margin-bottom: 10px;">
+                            <i class="fa-solid fa-magnifying-glass input-icon"></i>
+                            <input type="text" id="yt-search-query" placeholder="Search podcasts, interviews, topics on YouTube..." autocomplete="off" onkeydown="if(event.key==='Enter'){searchYouTubeMonid();event.preventDefault();}">
+                            <button type="button" class="btn btn-secondary" id="yt-search-submit-btn" onclick="searchYouTubeMonid()" style="min-height: 36px; padding: 6px 12px;">
+                                Search
+                            </button>
+                        </div>
+                        <div id="yt-search-status" class="text-caption" style="display: none; margin-bottom: 8px;"></div>
+                        <div id="yt-search-results" class="yt-search-results"></div>
                     </div>
                     <div class="youtube-capability-note" id="youtube-capability-note" style="display: none; margin-top: 12px;">
                         <span>YouTube import is limited on this server. Upload an MP4 for reliable clipping.</span>
@@ -188,6 +203,15 @@
                             <option value="smart" selected>Smart Cut + Pan</option>
                             <option value="pan">Smooth Pan only</option>
                             <option value="center">Static Center</option>
+                        </select>
+                    </div>
+
+                    <div class="control-group settings-field-group" id="live-window-group" style="display: none; grid-column: 1 / -1;">
+                        <div class="control-label">Live broadcast capture window (Twitch / Kick live)</div>
+                        <select id="live-duration-sec" class="form-input">
+                            <option value="60">Last / Next 1 minute (fast)</option>
+                            <option value="120" selected>Last / Next 2 minutes (recommended)</option>
+                            <option value="300">Last / Next 5 minutes</option>
                         </select>
                     </div>
                 </div>

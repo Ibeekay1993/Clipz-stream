@@ -110,17 +110,17 @@
             .cp-close { width: 32px; height: 32px; border-radius: 8px; border: 1px solid rgba(240, 244, 248, 0.12); background: #1f242b; color: #f2f4f7; cursor: pointer; font-size: 16px; }
             .cp-platforms { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 6px; }
             .cp-plat-btn { border: 1px solid rgba(240, 244, 248, 0.12); background: #111316; color: #9aa4b2; border-radius: 10px; padding: 9px 8px; text-align: left; cursor: pointer; display: grid; gap: 3px; transition: border-color 140ms ease, background-color 140ms ease; }
-            .cp-plat-btn.active { border-color: rgba(110, 201, 50, 0.55); background: #1f242b; color: #f2f4f7; }
+            .cp-plat-btn.active { border-color: rgba(94, 194, 133, 0.55); background: #1f242b; color: #eef2f6; }
             .cp-plat-name { font-size: 12.5px; font-weight: 600; }
-            .cp-plat-badge { font-size: 10.5px; font-family: "Geist Mono", monospace; color: #6c7685; }
-            .cp-plat-badge.ok { color: #84db48; }
+            .cp-plat-badge { font-size: 10.5px; font-family: "Geist Mono", monospace; color: #8490a0; }
+            .cp-plat-badge.ok { color: #5ec285; }
             .cp-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
             .cp-field { display: grid; gap: 5px; }
             .cp-field label { font-size: 12px; color: #9aa4b2; display: flex; justify-content: space-between; }
             .cp-input, .cp-textarea, .cp-select { width: 100%; background: #111316; border: 1px solid rgba(240, 244, 248, 0.12); border-radius: 8px; padding: 8px 10px; color: #f2f4f7; font: inherit; font-size: 13px; }
             .cp-textarea { min-height: 76px; resize: vertical; }
             .cp-status { font-size: 12.5px; padding: 9px 11px; border-radius: 8px; background: #111316; border: 1px solid rgba(240, 244, 248, 0.1); color: #9aa4b2; }
-            .cp-status.ok { border-color: rgba(110, 201, 50, 0.45); color: #84db48; }
+            .cp-status.ok { border-color: rgba(94, 194, 133, 0.45); color: #5ec285; }
             .cp-status.err { border-color: rgba(229, 72, 77, 0.45); color: #ff8b8f; }
             .cp-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
             .cp-btn-primary { height: 38px; padding: 0 16px; border-radius: 8px; border: 0; background: #f2f4f7; color: #0b0c0e; font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer; }
@@ -335,7 +335,7 @@
                 statusEl.className = "cp-status ok";
                 statusEl.innerHTML = `${esc(res.message || "Video exported!")} ${
                     res.external_post_url
-                        ? `<a href="${esc(res.external_post_url)}" target="_blank" rel="noopener noreferrer" style="color:#9bf23b; text-decoration:underline; margin-left:6px;">View post -></a>`
+                        ? `<a href="${esc(res.external_post_url)}" target="_blank" rel="noopener noreferrer" style="color:#5ec285; text-decoration:underline; margin-left:6px;">View post -></a>`
                         : ""
                 }`;
                 submitBtn.textContent = "Exported";

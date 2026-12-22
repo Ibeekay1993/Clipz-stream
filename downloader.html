@@ -5,7 +5,7 @@
     <link rel="icon" type="image/png" href="/clipz-logo.png">
     <link rel="manifest" href="/manifest.webmanifest">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=5.0">
-    <meta name="theme-color" content="#141415">
+    <meta name="theme-color" content="#0f1318">
     <title>Clipz — Download video</title>
     <meta name="description" content="Download public videos from TikTok, YouTube, Instagram, Facebook, X, Pinterest, Twitch, and Kick in HD MP4 or MP3, or send them straight to Clipz Studio.">
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -375,6 +375,58 @@
         .dl-modal-progress-row { display: flex; justify-content: space-between; font-size: 12px; font-family: "Geist Mono", monospace; color: var(--text-secondary); margin-bottom: 6px; }
         .dl-modal-track { width: 100%; height: 7px; border-radius: 999px; background: var(--bg-deep); overflow: hidden; }
         .dl-modal-fill { width: 0%; height: 100%; border-radius: 999px; background: var(--accent); transition: width 180ms ease; }
+        .dl-live-bar {
+            display: none;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            flex-wrap: wrap;
+            margin-bottom: 14px;
+            padding: 10px 12px;
+            border-radius: 10px;
+            background: var(--bg);
+            border: 1px solid var(--accent-border);
+        }
+        .dl-live-bar label { font-size: 12.5px; font-weight: 500; color: var(--text); display: inline-flex; align-items: center; gap: 6px; }
+        .dl-live-select {
+            height: 32px;
+            border-radius: 8px;
+            background: var(--surface);
+            color: var(--text);
+            border: 1px solid var(--hairline-strong);
+            padding: 0 10px;
+            font-size: 12.5px;
+        }
+        .dl-ai-caption-box {
+            display: none;
+            background: var(--bg-deep);
+            border: 1px solid var(--hairline);
+            border-radius: 10px;
+            padding: 10px;
+            gap: 8px;
+        }
+        .dl-ai-caption-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            font-size: 12px;
+            color: var(--accent-bright);
+            font-weight: 500;
+        }
+        .dl-ai-caption-text {
+            width: 100%;
+            min-height: 62px;
+            background: var(--bg);
+            border: 1px solid var(--hairline);
+            border-radius: 8px;
+            color: var(--text);
+            padding: 8px;
+            font: inherit;
+            font-size: 12.5px;
+            line-height: 1.4;
+            resize: vertical;
+        }
         .dl-modal-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
         .dl-modal-actions .btn { flex: 1; min-width: 110px; height: 38px; }
 
@@ -420,6 +472,7 @@
                 <span class="platform-chip">X</span>
                 <span class="platform-chip">Pinterest</span>
                 <span class="platform-chip">Twitch</span>
+                <span class="platform-chip">Kick</span>
             </div>
         </section>
 
@@ -437,6 +490,7 @@
                 <div class="dl-meta">
                     <div class="dl-badges">
                         <span class="dl-badge" id="dl-platform-badge">Platform</span>
+                        <span class="dl-badge accent" id="dl-live-badge" style="display: none;">Live</span>
                         <span class="dl-badge accent" id="dl-nowatermark-badge" style="display: none;">No watermark</span>
                     </div>
                     <h2 class="dl-video-title" id="dl-video-title">Video title</h2>
@@ -445,6 +499,14 @@
             </div>
 
             <div class="dl-options-wrap">
+                <div class="dl-live-bar" id="dl-live-bar">
+                    <label for="dl-live-duration"><span class="tally-dot" aria-hidden="true"></span>Live broadcast capture window</label>
+                    <select id="dl-live-duration" class="dl-live-select">
+                        <option value="60">1 minute (fast)</option>
+                        <option value="120" selected>2 minutes (recommended)</option>
+                        <option value="300">5 minutes</option>
+                    </select>
+                </div>
                 <div class="dl-options-heading">Available formats</div>
                 <div class="dl-options-grid" id="dl-options-grid"></div>
 
@@ -491,8 +553,24 @@
                         <div class="dl-modal-fill" id="dl-modal-fill"></div>
                     </div>
                 </div>
+                <div class="dl-ai-caption-box" id="dl-ai-caption-box">
+                    <div class="dl-ai-caption-head">
+                        <span>AI share caption</span>
+                        <div style="display: flex; gap: 6px;">
+                            <button type="button" class="dl-paste-btn" style="height: 26px; font-size: 11px; padding: 0 8px;" onclick="generateDownloadedAiCaption(true)">Refresh</button>
+                            <button type="button" class="dl-paste-btn" id="dl-copy-caption-btn" style="height: 26px; font-size: 11px; padding: 0 8px;" onclick="copyDownloadedAiCaption()">Copy</button>
+                        </div>
+                    </div>
+                    <textarea id="dl-ai-caption-text" class="dl-ai-caption-text" placeholder="Generating share caption..."></textarea>
+                </div>
                 <div class="dl-modal-actions" id="dl-modal-actions" style="display: none;">
-                    <button type="button" class="btn btn-secondary" id="dl-modal-share-btn" onclick="shareDownloadedMedia()" style="display: none;">
+                    <button type="button" class="btn btn-secondary" id="dl-modal-tiktok-btn" onclick="shareDownloadedMedia('tiktok')" style="display: none; min-width: 90px;">
+                        <i class="fa-brands fa-tiktok"></i> TikTok
+                    </button>
+                    <button type="button" class="btn btn-secondary" id="dl-modal-x-btn" onclick="shareDownloadedMedia('x')" style="display: none; min-width: 72px;">
+                        <i class="fa-brands fa-x-twitter"></i> X
+                    </button>
+                    <button type="button" class="btn btn-secondary" id="dl-modal-share-btn" onclick="shareDownloadedMedia('')" style="display: none;">
                         <i class="fa-solid fa-share-nodes"></i> Share
                     </button>
                     <button type="button" class="btn btn-primary" onclick="closeDownloadModal()">Done</button>

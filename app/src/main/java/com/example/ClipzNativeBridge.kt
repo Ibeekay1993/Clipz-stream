@@ -6,6 +6,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
@@ -288,50 +289,101 @@ class ClipzNativeBridge(
         }
     }
 
-    private fun withWakeLock(tagSuffix: String, block: () -> Unit) {
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    private fun isStreamHost(url: String): Boolean {
+        val u = url.lowercase(Locale.US)
+        return u.contains("twitch.tv") || u.contains("kick.com")
+    }
+
+    private fun withWakeLock(tagSuffix: String, jobTitle: String = "Clipz Video Engine", block: () -> Unit) {
+        val appCtx = context.applicationContext
+        val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val wakeLock = try {
             pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Clipz:$tagSuffix")?.apply {
                 setReferenceCounted(false)
-                acquire(20 * 60 * 1000L)
+                acquire(25 * 60 * 1000L)
             }
         } catch (_: Exception) {
             null
         }
+        val wm = appCtx.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val wifiLock = try {
+            @Suppress("DEPRECATION")
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            wm?.createWifiLock(mode, "Clipz:$tagSuffix")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {
+            null
+        }
+        ClipzJobService.startOrUpdate(appCtx, jobTitle, "Working in background (safe to lock screen)...", 5)
         try {
             block()
         } finally {
+            ClipzJobService.stop(appCtx)
+            try {
+                if (wifiLock?.isHeld == true) wifiLock.release()
+            } catch (_: Exception) {}
             try {
                 if (wakeLock?.isHeld == true) wakeLock.release()
             } catch (_: Exception) {}
         }
     }
 
-    private fun emitMonotonicProgress(maxTracker: AtomicInteger, percent: Int, message: String) {
+    private fun emitMonotonicProgress(maxTracker: AtomicInteger, percent: Int, message: String, fgTitle: String? = null) {
         val clamped = percent.coerceIn(0, 100)
         val monotonic = maxTracker.updateAndGet { prev -> if (clamped > prev) clamped else prev }
+        if (fgTitle != null) {
+            ClipzJobService.startOrUpdate(context.applicationContext, fgTitle, message, monotonic)
+        }
         emitProgress(monotonic, message)
     }
 
     @JavascriptInterface
     fun downloadYouTube(callbackId: String, url: String, quality: String) {
+        downloadMediaWithOptions(callbackId, url, quality, 120)
+    }
+
+    @JavascriptInterface
+    fun downloadMediaWithOptions(callbackId: String, url: String, quality: String, liveDurationSec: Int) {
         executor.execute {
             val workDir = File(context.cacheDir, "clipz_dl_${UUID.randomUUID().toString().take(8)}")
             workDir.mkdirs()
             val maxProgress = AtomicInteger(0)
+            val fgTitle = "Clipz Downloader"
+            val boundedLive = liveDurationSec.coerceIn(20, 600)
             try {
-                withWakeLock("DownloadJob") {
+                withWakeLock("DownloadJob", fgTitle) {
                     ensureReady()
                     awaitFreshExtractor(url)
-                    emitMonotonicProgress(maxProgress, 5, "Resolving video stream on your phone...")
+                    emitMonotonicProgress(maxProgress, 5, "Resolving video stream on your phone...", fgTitle)
                     val isAudio = quality == "audio_mp3"
                     val outTemplate = File(workDir, "%(title).60s.%(ext)s").absolutePath
+
+                    var isLiveStream = false
+                    if (isStreamHost(url)) {
+                        try {
+                            val probeReq = YoutubeDLRequest(url)
+                            applyCommonOptions(probeReq, url, false, includeRemoteEjs = false)
+                            probeReq.addOption("--skip-download")
+                            val info = YoutubeDL.getInstance().getInfo(probeReq)
+                            if (info.duration <= 0) {
+                                isLiveStream = true
+                            }
+                        } catch (_: Exception) {}
+                    }
 
                     runWithYouTubeFallback(url) { useAltClient ->
                         workDir.listFiles()?.forEach { it.deleteRecursively() }
                         val req = YoutubeDLRequest(url)
                         applyCommonOptions(req, url, useAltClient)
                         req.addOption("-o", outTemplate)
+
+                        if (isLiveStream) {
+                            emitMonotonicProgress(maxProgress, 12, "Capturing ${boundedLive}s live stream window...", fgTitle)
+                            req.addOption("--downloader", "ffmpeg")
+                            req.addOption("--downloader-args", "ffmpeg_i:-rw_timeout 15000000 -t $boundedLive")
+                        }
 
                         if (isAudio) {
                             req.addOption("-f", "bestaudio/best")
@@ -364,7 +416,7 @@ class ClipzNativeBridge(
                                 } else {
                                     82 + (progress * 0.10f).toInt()
                                 }
-                                emitMonotonicProgress(maxProgress, mapped, "Downloading on phone (${mapped.coerceIn(10, 92)}%)...")
+                                emitMonotonicProgress(maxProgress, mapped, "Downloading on phone (${mapped.coerceIn(10, 92)}%)...", fgTitle)
                             }
                         }
                     }
@@ -372,7 +424,7 @@ class ClipzNativeBridge(
                     val produced = workDir.listFiles()?.firstOrNull { it.isFile && it.length() > 5_000 }
                         ?: throw IllegalStateException("Download completed without producing a media file.")
 
-                    emitMonotonicProgress(maxProgress, 95, "Saving to Downloads/Clipz...")
+                    emitMonotonicProgress(maxProgress, 95, "Saving to Downloads/Clipz...", fgTitle)
                     val ext = produced.extension.lowercase(Locale.US)
                     val mime = when {
                         isAudio || ext == "mp3" -> "audio/mpeg"
@@ -381,7 +433,7 @@ class ClipzNativeBridge(
                         else -> "video/mp4"
                     }
                     val (savedName, savedUriStr) = saveToDownloads(produced, mime)
-                    emitMonotonicProgress(maxProgress, 100, "Saved to Downloads/Clipz/$savedName")
+                    emitMonotonicProgress(maxProgress, 100, "Saved to Downloads/Clipz/$savedName", fgTitle)
 
                     resolveJs(callbackId, JSONObject().apply {
                         put("ok", true)
@@ -391,7 +443,7 @@ class ClipzNativeBridge(
                     })
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "downloadYouTube failed (update=$updateStatus)", e)
+                Log.e(TAG, "downloadMedia failed (update=$updateStatus)", e)
                 rejectJs(callbackId, cleanYtdlpError(e))
             } finally {
                 workDir.deleteRecursively()
@@ -556,16 +608,66 @@ class ClipzNativeBridge(
         burnCaptions: Boolean,
         authToken: String,
     ) {
+        clipMediaWithOptions(
+            callbackId,
+            url,
+            numClips,
+            clipDuration,
+            captionStyle,
+            aspectRatio,
+            trackingMode,
+            burnCaptions,
+            authToken,
+            120,
+            -1.0,
+            -1.0,
+        )
+    }
+
+    @JavascriptInterface
+    fun clipMediaWithOptions(
+        callbackId: String,
+        url: String,
+        numClips: Int,
+        clipDuration: String,
+        captionStyle: String,
+        aspectRatio: String,
+        trackingMode: String,
+        burnCaptions: Boolean,
+        authToken: String,
+        liveDurationSec: Int,
+        startSec: Double,
+        endSec: Double,
+    ) {
         executor.execute {
             val workDir = File(context.cacheDir, "clipz_studio_${UUID.randomUUID().toString().take(8)}")
             workDir.mkdirs()
             val maxProgress = AtomicInteger(0)
+            val fgTitle = "Clipz AI Studio"
+            val boundedLive = liveDurationSec.coerceIn(20, 600)
             try {
-                withWakeLock("ClipJob") {
+                withWakeLock("ClipJob", fgTitle) {
                     ensureReady()
                     awaitFreshExtractor(url)
 
-                    if (isYouTube(url)) {
+                    var isLiveStream = false
+                    var mediaDurationSec = 0
+                    if (isStreamHost(url)) {
+                        try {
+                            val probeReq = YoutubeDLRequest(url)
+                            applyCommonOptions(probeReq, url, false, includeRemoteEjs = false)
+                            probeReq.addOption("--skip-download")
+                            val info = YoutubeDL.getInstance().getInfo(probeReq)
+                            mediaDurationSec = info.duration
+                            if (mediaDurationSec <= 0) {
+                                isLiveStream = true
+                            }
+                        } catch (_: Exception) {}
+                    }
+
+                    // Audio-first section pipeline works for YouTube AND ended Twitch/Kick VODs > 120s (when not clipping a bounded live broadcast)
+                    val eligibleAudioFirst = !isLiveStream && startSec < 0 && (isYouTube(url) || (isStreamHost(url) && mediaDurationSec > 120))
+                    if (eligibleAudioFirst) {
                         val fastResult = tryFastYouTubeAudioThenSections(
                             url, workDir, numClips, clipDuration, captionStyle,
                             aspectRatio, trackingMode, burnCaptions, authToken, maxProgress,
@@ -574,11 +676,10 @@ class ClipzNativeBridge(
                             resolveJs(callbackId, fastResult)
                             return@withWakeLock
                         }
-                        // Reset cleanly to monotonic full-video fallback phase if section cut was unavailable
                         workDir.listFiles()?.forEach { it.deleteRecursively() }
                     }
 
-                    emitMonotonicProgress(maxProgress, 6, "Importing video stream on your phone...")
+                    emitMonotonicProgress(maxProgress, 6, if (isLiveStream) "Capturing ${boundedLive}s live stream on phone..." else "Importing video stream on your phone...", fgTitle)
                     val outFile = File(workDir, "video_source.%(ext)s")
                     runWithYouTubeFallback(url) { useAltClient ->
                         workDir.listFiles()?.forEach { it.deleteRecursively() }
@@ -590,6 +691,12 @@ class ClipzNativeBridge(
                             "-f",
                             "best[height<=720][ext=mp4]/best[height<=480][ext=mp4]/bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720]/best",
                         )
+                        if (isLiveStream) {
+                            req.addOption("--downloader", "ffmpeg")
+                            req.addOption("--downloader-args", "ffmpeg_i:-rw_timeout 15000000 -t $boundedLive")
+                        } else if (startSec >= 0 && endSec > startSec + 2.0) {
+                            req.addOption("--download-sections", String.format(Locale.US, "*%.2f-%.2f", startSec, endSec))
+                        }
                         if (isYouTube(url)) {
                             req.addOption("--merge-output-format", "mp4")
                         }
@@ -608,7 +715,7 @@ class ClipzNativeBridge(
                                 } else {
                                     28 + (progress * 0.06f).toInt()
                                 }
-                                emitMonotonicProgress(maxProgress, pct, "Downloading video on phone (${progress.toInt()}%)...")
+                                emitMonotonicProgress(maxProgress, pct, "Downloading video on phone (${progress.toInt()}%)...", fgTitle)
                             }
                         }
                     }
@@ -617,7 +724,7 @@ class ClipzNativeBridge(
                         ?: throw IllegalStateException("Could not download video source on device.")
 
                     val mb = String.format(Locale.US, "%.1f", mediaFile.length() / (1024f * 1024f))
-                    emitMonotonicProgress(maxProgress, 36, "Uploading to Clipz AI studio ($mb MB)...")
+                    emitMonotonicProgress(maxProgress, 36, "Uploading to Clipz AI studio ($mb MB)...", fgTitle)
 
                     val ext = mediaFile.extension.lowercase(Locale.US).ifBlank { "mp4" }
                     val uploadName = "source.$ext"
@@ -707,6 +814,11 @@ class ClipzNativeBridge(
     /** Share a video just saved into MediaStore Downloads/Clipz cleanly via native Android share sheet. */
     @JavascriptInterface
     fun shareLocalUri(callbackId: String, uriStr: String, title: String, targetApp: String) {
+        shareLocalUriWithCaption(callbackId, uriStr, title, "", targetApp)
+    }
+
+    @JavascriptInterface
+    fun shareLocalUriWithCaption(callbackId: String, uriStr: String, title: String, caption: String, targetApp: String) {
         executor.execute {
             try {
                 if (uriStr.isBlank()) throw IllegalArgumentException("No saved file path available.")
@@ -718,10 +830,10 @@ class ClipzNativeBridge(
                     FileProvider.getUriForFile(context, "${BuildConfig.APPLICATION_ID}.fileprovider", f)
                 }
                 val mime = if (title.endsWith(".mp3", ignoreCase = true)) "audio/mpeg" else "video/mp4"
-                launchAndroidShareIntent(uri, mime, title, title, targetApp)
+                launchAndroidShareIntent(uri, mime, title, caption.ifBlank { title }, targetApp)
                 resolveJs(callbackId, JSONObject().apply { put("ok", true) })
             } catch (e: Exception) {
-                Log.e(TAG, "shareLocalUri failed", e)
+                Log.e(TAG, "shareLocalUriWithCaption failed", e)
                 rejectJs(callbackId, cleanYtdlpError(e))
             }
         }
@@ -841,6 +953,10 @@ class ClipzNativeBridge(
         return when {
             line.contains("android_getaddrinfo", true) || line.contains("EAI_NODATA", true) || line.contains("Unable to resolve host", true) ->
                 "Network DNS error (screen lock or Wi-Fi switch). Keep your connection steady and tap Retry."
+            line.contains("not currently live", true) || line.contains("is offline", true) ->
+                "This channel is offline right now. Paste a live stream while broadcasting or a saved VOD replay link."
+            line.contains("comfortable for some audiences", true) || line.contains("Log in for access", true) ->
+                "This TikTok post is age/audience-restricted and requires login — only public unrestricted posts can be fetched."
             line.contains("Postprocessing: Conversion failed", true) ->
                 "Could not convert this stream format on the phone. Try another link or upload the video file directly."
             line.contains("Sign in to confirm", true) || line.contains("not a bot", true) ->

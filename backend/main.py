@@ -23,6 +23,16 @@ load_dotenv()
 from groq import Groq
 from supabase import create_client, Client
 
+try:
+    from backend.ssrf_guard import socket_guard_scope, validate_public_http_url
+except ImportError:
+    from ssrf_guard import socket_guard_scope, validate_public_http_url
+
+try:
+    from backend import monid_api
+except ImportError:
+    import monid_api
+
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("backend_core")
@@ -421,6 +431,9 @@ class ProcessRequest(BaseModel):
     burn_captions: bool = True
     caption_style: Optional[str] = "neon"
     user_id: Optional[str] = None
+    live_duration_sec: int = 120
+    start_sec: Optional[float] = None
+    end_sec: Optional[float] = None
 
 class RenderRequest(BaseModel):
     url: str
@@ -564,6 +577,39 @@ async def auth_signup(body: AuthRequest, request: Request):
     # Strict signup rate limit (5 per 10 min per IP) prevents bot account spam even with instant signup enabled
     enforce_rate_limit(request, "auth_signup", max_requests=5, window_seconds=600)
     email, password = validate_signup_credentials(body.email, body.password)
+
+    # Prefer zero-email instant confirmed signup when SUPABASE_SERVICE_ROLE_KEY is provisioned
+    service_key = (os.getenv("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+    if service_key and SUPABASE_URL:
+        try:
+            admin_res = requests.post(
+                supabase_auth_url("admin/users"),
+                headers={
+                    "apikey": service_key,
+                    "Authorization": f"Bearer {service_key}",
+                    "Content-Type": "application/json",
+                },
+                json={"email": email, "password": password, "email_confirm": True},
+                timeout=20,
+            )
+            if admin_res.status_code < 400:
+                login_res = requests.post(
+                    supabase_auth_url("token?grant_type=password"),
+                    headers={"apikey": SUPABASE_KEY, "Content-Type": "application/json"},
+                    json={"email": email, "password": password},
+                    timeout=20,
+                )
+                if login_res.status_code < 400:
+                    return compact_auth_response(login_res.json())
+            else:
+                err_txt = admin_res.text.lower()
+                if "already" in err_txt or "exists" in err_txt:
+                    raise HTTPException(409, "An account with this email already exists. Try signing in instead.")
+        except HTTPException:
+            raise
+        except Exception as admin_exc:
+            logger.warning(f"Admin instant signup fallback note: {admin_exc}")
+
     res = requests.post(
         supabase_auth_url("signup"),
         headers={"apikey": SUPABASE_KEY, "Content-Type": "application/json"},
@@ -591,11 +637,11 @@ async def auth_signup(body: AuthRequest, request: Request):
                 503,
                 "Confirmation email could not be sent. Disable 'Confirm email' in Supabase -> Authentication -> Providers -> Email for instant signup.",
             )
-        if "email_address_invalid" in err_code or "invalid" in raw_msg and "email" in raw_msg:
+        if "email_address_invalid" in err_code or ("invalid" in raw_msg and "email" in raw_msg):
             raise HTTPException(400, "Please use a valid email address (e.g. Gmail, Outlook, or your domain).")
         if "password" in raw_msg:
             raise HTTPException(400, "Password did not meet security requirements. Use 8+ chars with letters and numbers.")
-        raise HTTPException(400, "Could not create account right now. Please try again.")
+        raise HTTPException(400, "Could not create account right now. Please check your email and password (8+ chars, letters + numbers).")
     return compact_auth_response(res.json())
 
 @app.post("/api/auth/login")
@@ -761,30 +807,136 @@ def _yt_dlp_base_opts(is_youtube: bool = False, use_cookies: bool = True) -> dic
     return opts
 
 
+def _has_curl_cffi() -> bool:
+    try:
+        import curl_cffi  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _friendly_platform_error(raw_msg: str, is_youtube: bool = False) -> str:
+    msg = str(raw_msg or "").strip()
+    low = msg.lower()
+    if "not currently live" in low or "is offline" in low:
+        return "This channel is currently offline. Paste a live stream URL while broadcasting, a clip link, or a VOD replay."
+    if "comfortable for some audiences" in low or "log in for access" in low:
+        return "This TikTok post is age/audience-restricted and requires login — only public unrestricted posts can be fetched anonymously."
+    if "drm" in low:
+        return "This video is DRM-protected and cannot be downloaded or clipped."
+    if is_youtube and ("sign in to confirm" in low or "not a bot" in low or "403" in low):
+        return "YouTube blocked this server request. Open Clipz on Android for free on-device YouTube import, or upload the video file directly."
+    return msg
+
+
 def _run_yt_dlp_with_fallback(extra_opts: dict, is_youtube: bool, runner):
-    """Run yt-dlp with automatic PO-Token cookieless priority when bgutil is active, falling back to cookies."""
+    """Run yt-dlp inside thread-scoped SSRF guard with PO-Token cookieless priority & cookie fallback."""
+    proxy = (os.getenv("YTDLP_PROXY") or "").strip()
+    guard_enabled = not (is_youtube and proxy and proxy.lower() != "dummy")
     pot_ready = is_youtube and _pot_server_alive()
     first_use_cookies = not pot_ready
     primary_opts = {**_yt_dlp_base_opts(is_youtube=is_youtube, use_cookies=first_use_cookies), **extra_opts}
-    try:
-        with yt_dlp.YoutubeDL(primary_opts) as ydl:
-            return runner(ydl)
-    except Exception as primary_err:
-        if is_youtube:
-            fallback_use_cookies = not first_use_cookies
-            if fallback_use_cookies and not _cookiefile_path():
-                raise
-            logger.warning(
-                "YouTube yt-dlp call failed (use_cookies=%s, pot=%s: %s); retrying with use_cookies=%s...",
-                first_use_cookies,
-                pot_ready,
-                str(primary_err)[:160],
-                fallback_use_cookies,
-            )
-            fallback_opts = {**_yt_dlp_base_opts(is_youtube=True, use_cookies=fallback_use_cookies), **extra_opts}
-            with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+    with socket_guard_scope(enabled=guard_enabled):
+        try:
+            with yt_dlp.YoutubeDL(primary_opts) as ydl:
                 return runner(ydl)
-        raise
+        except Exception as primary_err:
+            if is_youtube:
+                fallback_use_cookies = not first_use_cookies
+                if fallback_use_cookies and not _cookiefile_path():
+                    raise
+                logger.warning(
+                    "YouTube yt-dlp call failed (use_cookies=%s, pot=%s: %s); retrying with use_cookies=%s...",
+                    first_use_cookies,
+                    pot_ready,
+                    str(primary_err)[:160],
+                    fallback_use_cookies,
+                )
+                fallback_opts = {**_yt_dlp_base_opts(is_youtube=True, use_cookies=fallback_use_cookies), **extra_opts}
+                with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+                    return runner(ydl)
+            raise
+
+
+def _pick_live_stream_target(info: dict, max_height: int = 1080) -> Tuple[str, Dict[str, str]]:
+    """Select the cleanest HLS/stream URL + HTTP headers for bounded FFmpeg live capture."""
+    formats = info.get("formats") or []
+    best_fmt = None
+    best_score = (-1, -1)
+    for fmt in formats:
+        u = fmt.get("url")
+        if not u:
+            continue
+        vcodec = fmt.get("vcodec") or ""
+        if vcodec == "none":
+            continue
+        h = int(fmt.get("height") or 0)
+        in_cap = 1 if (h <= max_height or h == 0) else 0
+        proto = str(fmt.get("protocol") or "").lower()
+        is_hls = 1 if "m3u8" in proto else 0
+        score_tuple = (in_cap, (h if in_cap else -h) + is_hls * 10)
+        if score_tuple > best_score:
+            best_score = score_tuple
+            best_fmt = fmt
+    stream_url = (best_fmt or {}).get("url") or info.get("url") or ""
+    if not stream_url:
+        raise RuntimeError("No playable live stream URL was returned by the platform.")
+    headers = dict((best_fmt or {}).get("http_headers") or info.get("http_headers") or {})
+    return stream_url, headers
+
+
+def _capture_bounded_live_stream(
+    info: dict,
+    out_file: str,
+    duration_sec: int = 120,
+    audio_only: bool = False,
+    max_height: int = 1080,
+    job_id: Optional[str] = None,
+) -> str:
+    """Capture a bounded N-second window from an active live HLS stream without hanging until timeout."""
+    bounded_sec = max(20, min(int(duration_sec or 120), 600))
+    stream_url, headers = _pick_live_stream_target(info, max_height=max_height)
+    validate_public_http_url(stream_url, allow_dns_failure=False)
+
+    ffmpeg_bin = resolve_media_binary("FFMPEG_BINARY", "ffmpeg")
+    if job_id:
+        push_job_update(job_id, progress=12, current_step=f"Capturing {bounded_sec}s live stream window...")
+
+    header_lines = []
+    ua = headers.get("User-Agent") or "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+    for hk, hv in headers.items():
+        if hk.lower() != "user-agent" and hv:
+            clean_v = str(hv).replace("\r", "").replace("\n", "")
+            header_lines.append(f"{hk}: {clean_v}")
+
+    base_cmd = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", "-user_agent", ua]
+    if header_lines:
+        base_cmd += ["-headers", "\r\n".join(header_lines) + "\r\n"]
+    base_cmd += ["-rw_timeout", "15000000", "-i", stream_url, "-t", str(bounded_sec)]
+
+    if audio_only:
+        cmd = base_cmd + ["-vn", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "128k", out_file]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=bounded_sec + 90)
+        if proc.returncode != 0 or not os.path.exists(out_file) or os.path.getsize(out_file) < 10_000:
+            raise RuntimeError(f"Live audio capture failed: {(proc.stderr or '')[-300:]}")
+        return out_file
+
+    # Fast lossless copy first; fall back to clean H.264/AAC transcode if stream parameters prevent direct remux.
+    copy_cmd = base_cmd + ["-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out_file]
+    proc = subprocess.run(copy_cmd, capture_output=True, text=True, timeout=bounded_sec + 90)
+    if proc.returncode != 0 or not os.path.exists(out_file) or os.path.getsize(out_file) < 20_000:
+        encode_cmd = base_cmd + [
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart", out_file,
+        ]
+        proc2 = subprocess.run(encode_cmd, capture_output=True, text=True, timeout=bounded_sec + 180)
+        if proc2.returncode != 0 or not os.path.exists(out_file) or os.path.getsize(out_file) < 20_000:
+            raise RuntimeError(f"Live stream capture failed: {(proc2.stderr or proc.stderr or '')[-300:]}")
+
+    if job_id:
+        push_job_update(job_id, progress=20, current_step=f"Captured {bounded_sec}s live stream cleanly.")
+    return out_file
 
 
 try:
@@ -793,8 +945,15 @@ except ImportError:
     from youtube_fallback import active_fallback_provider, download_via_fallback
 
 
-def download_video_ingest(url: str, out_dir: str, job_id: str = None) -> str:
-    """Download a source video using yt-dlp across YouTube, TikTok, Instagram, Twitch, Kick, and web links."""
+def download_video_ingest(
+    url: str,
+    out_dir: str,
+    job_id: str = None,
+    live_duration_sec: int = 120,
+    start_sec: Optional[float] = None,
+    end_sec: Optional[float] = None,
+) -> str:
+    """Download a source video (VOD, clip, or bounded live window) across YouTube, TikTok, Instagram, Twitch, Kick, and web links."""
     if is_youtube_url(url):
         url = normalize_youtube_url(url)
 
@@ -802,15 +961,42 @@ def download_video_ingest(url: str, out_dir: str, job_id: str = None) -> str:
     out_file = os.path.join(out_dir, f"video_{uuid.uuid4().hex[:8]}.mp4")
     is_youtube = is_youtube_url(url)
     if job_id:
-        push_job_update(job_id, progress=8, current_step="Importing video from YouTube..." if is_youtube else "Importing video from source platform...")
-
-    extra_opts = {
-        "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best",
-        "merge_output_format": "mp4",
-        "outtmpl": out_file,
-    }
+        push_job_update(job_id, progress=8, current_step="Importing video from YouTube..." if is_youtube else "Checking video source & stream status...")
 
     try:
+        # Preflight info check detects active Twitch/Kick livestreams & DRM before starting an unbounded transfer.
+        info = _run_yt_dlp_with_fallback(
+            {"skip_download": True},
+            is_youtube,
+            lambda ydl: ydl.extract_info(url, download=False),
+        )
+        if info and "entries" in info and info["entries"]:
+            info = next((e for e in info["entries"] if e), info)
+        if info and info.get("has_drm"):
+            raise RuntimeError("This video is DRM-protected and cannot be downloaded or clipped.")
+
+        is_live = bool(info and (info.get("is_live") or info.get("live_status") == "is_live"))
+        if is_live:
+            return _capture_bounded_live_stream(
+                info,
+                out_file,
+                duration_sec=live_duration_sec,
+                audio_only=False,
+                max_height=1080,
+                job_id=job_id,
+            )
+
+        extra_opts: Dict[str, Any] = {
+            "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best",
+            "merge_output_format": "mp4",
+            "outtmpl": out_file,
+        }
+        if start_sec is not None and end_sec is not None and float(end_sec) > float(start_sec) + 2.0:
+            extra_opts["download_ranges"] = download_range_func(None, [(max(0.0, float(start_sec)), float(end_sec))])
+            extra_opts["force_keyframes_at_cuts"] = False
+            if job_id:
+                push_job_update(job_id, progress=12, current_step="Downloading selected broadcast window...")
+
         logger.info("Starting yt-dlp ingestion for %s", "YouTube" if is_youtube else "non-YouTube source")
         _run_yt_dlp_with_fallback(extra_opts, is_youtube, lambda ydl: ydl.download([url]))
         downloaded = _find_downloaded_media_file(out_file, min_bytes=50_000)
@@ -829,10 +1015,12 @@ def download_video_ingest(url: str, out_dir: str, job_id: str = None) -> str:
                 if job_id:
                     push_job_update(job_id, progress=20, current_step="Video imported via fallback provider.")
                 return fb_path
-        message = str(exc)
-        if is_youtube and ("Sign in to confirm" in message or "bot" in message.lower() or "403" in message):
-            raise IngestionBlockedError("YouTube blocked this server request. Open Clipz on Android for free on-device YouTube import, or upload the video file directly.") from exc
-        raise RuntimeError(f"Could not import this video: {message}. Try another source or upload the video file.") from exc
+        friendly = _friendly_platform_error(str(exc), is_youtube=is_youtube)
+        if is_youtube and friendly != str(exc):
+            raise IngestionBlockedError(friendly) from exc
+        if friendly != str(exc):
+            raise RuntimeError(friendly) from exc
+        raise RuntimeError(f"Could not import this video: {friendly}. Try another source or upload the video file.") from exc
 
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be", "youtube-nocookie.com", "www.youtube-nocookie.com"}
 YOUTUBE_VIDEO_ID_RE = re.compile(r"^[0-9A-Za-z_-]{11}$")
@@ -988,11 +1176,20 @@ def fetch_youtube_transcript_words(url_or_id: str) -> List[dict]:
     except Exception as sub_err:
         logger.warning(f"yt-dlp JSON3 subtitle fallback failed for {video_id}: {sub_err}")
 
+    if monid_api.is_monid_configured():
+        try:
+            monid_words = monid_api.get_transcript_words(video_id)
+            if monid_words:
+                logger.info(f"Monid transcript fallback fetched {len(monid_words)} words for {video_id}.")
+                return sanitize_word_timestamps(monid_words)
+        except Exception as m_err:
+            logger.warning(f"Monid transcript fallback note for {video_id}: {m_err}")
+
     return []
 
 
 def download_audio_only_ingest(url: str, out_dir: str, job_id: str = None) -> str:
-    """Download only low-bitrate audio (~1-8 MB, 3-5s) so Whisper + AI clip selection runs before touching video."""
+    """Download low-bitrate audio (or smallest stream on HLS VODs) so AI analysis runs before fetching HD scenes."""
     if is_youtube_url(url):
         url = normalize_youtube_url(url)
     os.makedirs(out_dir, exist_ok=True)
@@ -1000,7 +1197,7 @@ def download_audio_only_ingest(url: str, out_dir: str, job_id: str = None) -> st
     if job_id:
         push_job_update(job_id, progress=12, current_step="Downloading audio track for fast transcription...")
     extra_opts = {
-        "format": "bestaudio[abr<=128][ext=m4a]/bestaudio[ext=m4a]/bestaudio/worst",
+        "format": "bestaudio[abr<=128][ext=m4a]/bestaudio[ext=m4a]/bestaudio/worst[height>=240]/best",
         "outtmpl": stem + ".%(ext)s",
     }
     is_yt = is_youtube_url(url)
@@ -1070,31 +1267,13 @@ def download_youtube_section(url: str, out_dir: str, start: float, end: float, i
         os.replace(found_file, out_file)
 
     if not os.path.exists(out_file) or os.path.getsize(out_file) < 50_000:
-        logger.info("Attempting Cobalt API fallback for section download...")
-        try:
-            headers = {
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
-            }
-            payload = {"url": url, "vCodec": "h264", "videoQuality": "1080"}
-            resp = requests.post("https://api.cobalt.tools/api/json", json=payload, headers=headers, timeout=15)
-            if resp.status_code == 200:
-                data = resp.json()
-                dl_url = data.get("url")
-                if dl_url:
-                    dl_resp = requests.get(dl_url, headers={"User-Agent": headers["User-Agent"]}, stream=True, timeout=60)
-                    if dl_resp.status_code == 200:
-                        with open(out_file, "wb") as f_out:
-                            for chunk in dl_resp.iter_content(chunk_size=1024*1024):
-                                if chunk: f_out.write(chunk)
-                        if os.path.exists(out_file) and os.path.getsize(out_file) > 50_000:
-                            logger.info(f"Cobalt API fallback succeeded for section: {out_file}")
-                            return out_file
-        except Exception as ce:
-            logger.warning(f"Cobalt API fallback note for section: {ce}")
+        fb_video = download_via_fallback(url, out_dir, video_id=extract_youtube_id(url), audio_only=False)
+        if fb_video and os.path.exists(fb_video) and os.path.getsize(fb_video) >= 50_000:
+            if fb_video != out_file:
+                os.replace(fb_video, out_file)
+            return out_file
 
-        raise Exception(f"Failed to fetch video stream. YouTube has temporarily blocked our server. Please use 'Upload Video File' instead.")
+        raise Exception("Failed to fetch video stream. Open Clipz on Android for free YouTube import, or use 'Upload Video File'.")
 
     return out_file
 
@@ -2717,9 +2896,9 @@ async def run_youtube_transcript_first_pipeline(url: str, n: int, base: str, job
     return {"url": url, "duration": words[-1]["endMs"] / 1000.0 if words else 0, "clips": clips_out, "status": "needs_review"}
 
 
-def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart"):
+def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart", live_duration_sec: int = 120, start_sec: Optional[float] = None, end_sec: Optional[float] = None):
     try:
-        if is_youtube_url(url):
+        if is_youtube_url(url) and start_sec is None and end_sec is None:
             try:
                 import asyncio
                 loop = asyncio.new_event_loop()
@@ -2790,11 +2969,11 @@ def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = 
             except Exception as audio_err:
                 logger.warning(f"Audio-first fast path failed ({audio_err}); falling back to full yt-dlp video ingest...")
                 push_job_update(job_id, progress=15, current_step="Downloading video stream for clipping...", user_id=user_id, access_token=access_token)
-                vpath = download_video_ingest(url, RAW_UPLOADS_DIR, job_id)
+                vpath = download_video_ingest(url, RAW_UPLOADS_DIR, job_id, live_duration_sec=live_duration_sec, start_sec=start_sec, end_sec=end_sec)
                 execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode)
                 return
 
-        vpath = download_video_ingest(url, RAW_UPLOADS_DIR, job_id)
+        vpath = download_video_ingest(url, RAW_UPLOADS_DIR, job_id, live_duration_sec=live_duration_sec, start_sec=start_sec, end_sec=end_sec)
         execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode)
     except Exception as e:
         logger.error(f"URL job {job_id} failed: {e}")
@@ -3067,7 +3246,23 @@ async def create_job_api(body: ProcessRequest, background_tasks: BackgroundTasks
 
     num_c = max(1, min(body.num_clips, 30))
 
-    background_tasks.add_task(execute_url_job_bg, job_id, safe_url, num_c, base, user_id, access_token, body.burn_captions, body.clip_duration, body.caption_style or "neon", body.aspect_ratio or "9:16", body.tracking_mode or "smart")
+    background_tasks.add_task(
+        execute_url_job_bg,
+        job_id,
+        safe_url,
+        num_c,
+        base,
+        user_id,
+        access_token,
+        body.burn_captions,
+        body.clip_duration,
+        body.caption_style or "neon",
+        body.aspect_ratio or "9:16",
+        body.tracking_mode or "smart",
+        max(20, min(int(body.live_duration_sec or 120), 600)),
+        body.start_sec,
+        body.end_sec,
+    )
     logger.info(f"Queued URL background task for job {job_id}")
 
     return {"job_id": job_id, "status": "processing"}
@@ -3562,42 +3757,29 @@ class DownloaderInspectRequest(BaseModel):
 class DownloaderFetchRequest(BaseModel):
     url: str
     quality: str = "best_mp4"
+    live_duration_sec: int = 120
+    start_sec: Optional[float] = None
+    end_sec: Optional[float] = None
+
+
+class DownloaderCaptionRequest(BaseModel):
+    title: str
+    uploader: str = ""
+    platform: str = ""
+    url: str = ""
+    tone: str = "punchy"
+
+
+class YouTubeIntelligenceRequest(BaseModel):
+    url: str
 
 
 def validate_public_media_url(raw_url: str) -> str:
-    """Validate that a user-provided media URL is a public http/https URL (blocks SSRF to local/private networks)."""
-    import ipaddress
-    import socket
-
-    if not isinstance(raw_url, str) or not raw_url.strip():
-        raise HTTPException(400, "Please paste a video link.")
-    cleaned = raw_url.strip()
-    if len(cleaned) > 2048:
-        raise HTTPException(400, "Video link is too long.")
-    parsed = urlsplit(cleaned)
-    if parsed.scheme not in ("http", "https"):
-        raise HTTPException(400, "Only http:// and https:// video links are supported.")
-    host = (parsed.hostname or "").strip().lower().rstrip(".")
-    if not host or host in ("localhost", "0.0.0.0") or host.endswith((".local", ".internal", ".localhost")):
-        raise HTTPException(400, "Private or local network links are not allowed.")
-
+    """Validate that a user-provided media URL is a public http/https URL (blocks SSRF & DNS rebinding)."""
     try:
-        ip_obj = ipaddress.ip_address(host)
-        if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
-            raise HTTPException(400, "Private or internal IP addresses are not allowed.")
-    except ValueError:
-        # Hostname, not raw IP — check resolved addresses when DNS is available
-        try:
-            infos = socket.getaddrinfo(host, None)
-            for info in infos:
-                addr = info[4][0]
-                ip_obj = ipaddress.ip_address(addr)
-                if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
-                    raise HTTPException(400, "This link resolves to a private network address and cannot be fetched.")
-        except HTTPException:
-            raise
-        except OSError:
-            pass
+        cleaned = validate_public_http_url(raw_url, allow_dns_failure=True)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
     if is_youtube_url(cleaned):
         return normalize_youtube_url(cleaned)
@@ -3644,11 +3826,14 @@ def _inspect_media_sync(url: str) -> dict:
         info = next((e for e in info["entries"] if e), info)
 
     platform = detect_media_platform(url, info.get("extractor_key") or info.get("extractor") or "")
+    is_live = bool(info.get("is_live") or info.get("live_status") == "is_live")
     formats = info.get("formats") or []
     heights = sorted({int(f.get("height") or 0) for f in formats if f.get("vcodec") not in (None, "none") and (f.get("height") or 0) > 0}, reverse=True)
     max_height = heights[0] if heights else 1080
 
     def _estimate_size(target_h: Optional[int], is_audio: bool = False) -> Optional[int]:
+        if is_live:
+            return None
         if is_audio:
             audio_fmts = [f for f in formats if f.get("vcodec") in (None, "none") and f.get("acodec") not in (None, "none")]
             sizes = [int(f.get("filesize") or f.get("filesize_approx") or 0) for f in audio_fmts]
@@ -3666,7 +3851,7 @@ def _inspect_media_sync(url: str) -> dict:
         {
             "id": "best_mp4",
             "label": f"HD Video ({min(max_height, 1080)}p MP4)" if max_height >= 720 else "Best Video (MP4)",
-            "badge": "No Watermark" if platform in ("TikTok", "Instagram", "Pinterest") else "Best Quality",
+            "badge": "Live Window" if is_live else ("No Watermark" if platform in ("TikTok", "Instagram", "Pinterest") else "Best Quality"),
             "ext": "mp4",
             "type": "video",
             "filesize_bytes": _estimate_size(1080),
@@ -3704,58 +3889,98 @@ def _inspect_media_sync(url: str) -> dict:
         "webpage_url": info.get("webpage_url") or url,
         "title": info.get("title") or f"{platform} Video",
         "uploader": info.get("uploader") or info.get("channel") or info.get("creator") or platform,
-        "duration": int(info.get("duration") or 0),
+        "duration": 0 if is_live else int(info.get("duration") or 0),
         "thumbnail": info.get("thumbnail") or "",
         "platform": platform,
+        "is_live": is_live,
+        "live_options": [60, 120, 300] if is_live else [],
         "no_watermark": platform in ("TikTok", "Instagram", "Pinterest", "Facebook", "X (Twitter)"),
         "options": options,
     }
 
 
-def _fetch_media_sync(url: str, quality: str) -> dict:
+def _fetch_media_sync(
+    url: str,
+    quality: str,
+    live_duration_sec: int = 120,
+    start_sec: Optional[float] = None,
+    end_sec: Optional[float] = None,
+) -> dict:
     is_yt = is_youtube_url(url)
     os.makedirs(DOWNLOADS_DIR, exist_ok=True)
     file_token = f"dl_{uuid.uuid4().hex[:10]}"
     is_audio = quality == "audio_mp3"
 
-    if is_audio:
-        out_template = os.path.join(DOWNLOADS_DIR, f"{file_token}.%(ext)s")
-        ydl_opts = {
-            **_yt_dlp_base_opts(is_youtube=is_yt),
-            "format": "bestaudio/best",
-            "outtmpl": out_template,
-            "postprocessors": [{
-                "key": "FFmpegExtractAudio",
-                "preferredcodec": "mp3",
-                "preferredquality": "192",
-            }],
-        }
-        target_ext = ".mp3"
-    else:
-        # Prefer universally playable H.264 (avc1) + AAC (mp4a) so Windows Media Player, iPhone, Android, and editors all play video + audio cleanly
-        if quality == "720p_mp4":
-            fmt = "bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720][ext=mp4]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720]/best"
-        elif quality == "480p_mp4":
-            fmt = "bestvideo[height<=480][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=480][ext=mp4]/bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480]/best"
-        else:
-            fmt = "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/bestvideo+bestaudio/best"
-        out_file = os.path.join(DOWNLOADS_DIR, f"{file_token}.mp4")
-        ydl_opts = {
-            **_yt_dlp_base_opts(is_youtube=is_yt),
-            "format": fmt,
-            "merge_output_format": "mp4",
-            "concurrent_fragment_downloads": 8,
-            "outtmpl": out_file,
-        }
-        target_ext = ".mp4"
-
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-    if "entries" in info and info["entries"]:
+    # Preflight metadata inspection to handle active Twitch/Kick livestreams without hanging 600s
+    info = _run_yt_dlp_with_fallback(
+        {"skip_download": True},
+        is_yt,
+        lambda ydl: ydl.extract_info(url, download=False),
+    )
+    if info and "entries" in info and info["entries"]:
         info = next((e for e in info["entries"] if e), info)
+    if info and info.get("has_drm"):
+        raise RuntimeError("This video is DRM-protected and cannot be downloaded.")
 
-    base_probe = os.path.join(DOWNLOADS_DIR, f"{file_token}{target_ext}")
-    found = _find_downloaded_media_file(base_probe, min_bytes=5_000)
+    is_live = bool(info and (info.get("is_live") or info.get("live_status") == "is_live"))
+    target_ext = ".mp3" if is_audio else ".mp4"
+    out_file = os.path.join(DOWNLOADS_DIR, f"{file_token}{target_ext}")
+
+    if is_live and info:
+        cap_h = 480 if quality == "480p_mp4" else (720 if quality == "720p_mp4" else 1080)
+        _capture_bounded_live_stream(
+            info,
+            out_file,
+            duration_sec=live_duration_sec,
+            audio_only=is_audio,
+            max_height=cap_h,
+        )
+    else:
+        if is_audio:
+            out_template = os.path.join(DOWNLOADS_DIR, f"{file_token}.%(ext)s")
+            extra_opts: Dict[str, Any] = {
+                "format": "bestaudio/best",
+                "outtmpl": out_template,
+                "postprocessors": [{
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "mp3",
+                    "preferredquality": "192",
+                }],
+            }
+        else:
+            if quality == "720p_mp4":
+                fmt = "bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720][ext=mp4]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720]/best"
+            elif quality == "480p_mp4":
+                fmt = "bestvideo[height<=480][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=480][ext=mp4]/bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480]/best"
+            else:
+                fmt = "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/bestvideo+bestaudio/best"
+            extra_opts = {
+                "format": fmt,
+                "merge_output_format": "mp4",
+                "concurrent_fragment_downloads": 8,
+                "outtmpl": out_file,
+            }
+
+        if start_sec is not None and end_sec is not None and float(end_sec) > float(start_sec) + 1.0:
+            extra_opts["download_ranges"] = download_range_func(None, [(max(0.0, float(start_sec)), float(end_sec))])
+            extra_opts["force_keyframes_at_cuts"] = False
+
+        try:
+            info = _run_yt_dlp_with_fallback(extra_opts, is_yt, lambda ydl: ydl.extract_info(url, download=True))
+            if info and "entries" in info and info["entries"]:
+                info = next((e for e in info["entries"] if e), info)
+        except Exception:
+            if is_yt:
+                fb_path = download_via_fallback(url, DOWNLOADS_DIR, video_id=extract_youtube_id(url), audio_only=is_audio)
+                if fb_path and os.path.exists(fb_path):
+                    if fb_path != out_file:
+                        os.replace(fb_path, out_file)
+                else:
+                    raise
+            else:
+                raise
+
+    found = _find_downloaded_media_file(out_file, min_bytes=5_000)
     if not found:
         raise RuntimeError("Download finished without producing a readable media file.")
 
@@ -3778,7 +4003,9 @@ def _fetch_media_sync(url: str, quality: str) -> dict:
         "filename": filename,
         "size_bytes": os.path.getsize(found),
         "title": title,
+        "uploader": info.get("uploader") or info.get("channel") or "",
         "platform": platform,
+        "is_live": is_live,
         "quality": quality,
         "ext": actual_ext.lstrip("."),
     }
@@ -3795,7 +4022,9 @@ async def downloader_inspect_api(body: DownloaderInspectRequest, request: Reques
         raise
     except Exception as exc:
         logger.warning(f"Downloader inspect failed for {url}: {exc}")
-        msg = str(exc)
+        msg = _friendly_platform_error(str(exc), is_youtube=is_youtube_url(url))
+        if msg != str(exc):
+            raise HTTPException(422, msg) from exc
         if "Sign in to confirm" in msg or "bot" in msg.lower():
             raise HTTPException(422, "This platform temporarily limited automated access on this video. Try another link or upload the file directly.") from exc
         if "Private" in msg or "login" in msg.lower():
@@ -3812,9 +4041,10 @@ async def downloader_fetch_api(body: DownloaderFetchRequest, request: Request):
     maybe_schedule_storage_sweep()
     url = validate_public_media_url(body.url)
     quality = body.quality if body.quality in ("best_mp4", "720p_mp4", "480p_mp4", "audio_mp3") else "best_mp4"
+    live_sec = max(20, min(int(body.live_duration_sec or 120), 600))
     base = str(request.base_url).rstrip("/")
     try:
-        meta = await run_in_threadpool(_fetch_media_sync, url, quality)
+        meta = await run_in_threadpool(_fetch_media_sync, url, quality, live_sec, body.start_sec, body.end_sec)
         from urllib.parse import quote
         meta["download_url"] = f"{base}/api/downloader/file/{quote(meta['file_id'])}?name={quote(meta['filename'])}"
         return meta
@@ -3822,10 +4052,190 @@ async def downloader_fetch_api(body: DownloaderFetchRequest, request: Request):
         raise
     except Exception as exc:
         logger.warning(f"Downloader fetch failed for {url}: {exc}")
-        msg = str(exc)
+        msg = _friendly_platform_error(str(exc), is_youtube=is_youtube_url(url))
+        if msg != str(exc):
+            raise HTTPException(422, msg) from exc
         if "Sign in to confirm" in msg or "bot" in msg.lower():
             raise HTTPException(422, "This platform blocked the download request from the server. Try another link.") from exc
         raise HTTPException(422, f"Could not download this video: {msg[:200]}") from exc
+
+
+@app.post("/api/downloader/caption")
+async def downloader_caption_api(body: DownloaderCaptionRequest, request: Request):
+    """Generate a ready-to-post social caption and hashtags for a downloaded or shared video."""
+    enforce_rate_limit(request, "downloader_caption", max_requests=25, window_seconds=60)
+    title = re.sub(r"\s+", " ", (body.title or "").strip())[:240]
+    uploader = re.sub(r"\s+", " ", (body.uploader or "").strip())[:100]
+    platform = re.sub(r"\s+", " ", (body.platform or "").strip())[:40]
+    tone = (body.tone or "punchy").strip()[:40]
+    if not title:
+        raise HTTPException(400, "Video title is required.")
+
+    transcript_hint = ""
+    if body.url and is_youtube_url(body.url):
+        try:
+            words = await run_in_threadpool(fetch_youtube_transcript_words, body.url)
+            if words:
+                transcript_hint = " ".join(w["word"] for w in words[:80])
+        except Exception:
+            transcript_hint = ""
+
+    api_key = (os.getenv("GROQ_API_KEY") or "").strip()
+    if api_key:
+        try:
+            client = Groq(api_key=api_key)
+            prompt = (
+                f"Write a short, scroll-stopping social media post caption ({tone} tone) and 3-4 clean lowercase hashtags "
+                f"for sharing a video on X, TikTok, and YouTube Shorts.\n"
+                f"Title: {title}\nCreator: {uploader or 'Unknown'}\nPlatform: {platform or 'Video'}\n"
+            )
+            if transcript_hint:
+                prompt += f"Opening transcript excerpt: {transcript_hint}\n"
+            prompt += (
+                'Respond ONLY as valid JSON: {"caption": "...", "hashtags": ["#tag1", "#tag2", "#tag3"]}. '
+                "Keep caption under 200 characters, natural, zero cringe filler."
+            )
+            completion = await run_in_threadpool(
+                lambda: client.chat.completions.create(
+                    model="llama-3.3-70b-versatile",
+                    messages=[
+                        {"role": "system", "content": "Return compact valid JSON only."},
+                        {"role": "user", "content": prompt},
+                    ],
+                    temperature=0.65,
+                    max_tokens=220,
+                )
+            )
+            raw = (completion.choices[0].message.content or "").strip()
+            match = re.search(r"\{.*\}", raw, re.S)
+            if match:
+                parsed = json.loads(match.group(0))
+                cap = str(parsed.get("caption") or "").strip()
+                tags = [str(t).strip() for t in (parsed.get("hashtags") or []) if str(t).strip().startswith("#")][:5]
+                if cap:
+                    return {"caption": cap, "hashtags": tags, "text": f"{cap}\n\n{' '.join(tags)}".strip()}
+        except Exception as exc:
+            logger.warning(f"Downloader caption generation fallback: {exc}")
+
+    fallback_tags = [
+        f"#{re.sub(r'[^a-zA-Z0-9]', '', w).lower()}"
+        for w in re.findall(r"[a-zA-Z]{4,}", title)[:3]
+    ]
+    if "#shorts" not in fallback_tags:
+        fallback_tags.append("#shorts")
+    credit = f" (via {uploader})" if uploader else ""
+    fallback_caption = f"{title}{credit}".strip()[:220]
+    return {
+        "caption": fallback_caption,
+        "hashtags": fallback_tags,
+        "text": f"{fallback_caption}\n\n{' '.join(fallback_tags)}".strip(),
+    }
+
+
+@app.get("/api/youtube/search")
+async def youtube_search_api(q: str, request: Request, limit: int = 8):
+    """Layer 1 YouTube search powered by Monid Free YouTube API (with best-effort ytsearch fallback)."""
+    enforce_rate_limit(request, "youtube_search", max_requests=25, window_seconds=60)
+    query = re.sub(r"\s+", " ", (q or "").strip())
+    if len(query) < 2:
+        raise HTTPException(400, "Enter at least 2 characters to search.")
+    cap = max(1, min(int(limit or 8), 12))
+
+    if monid_api.is_monid_configured():
+        try:
+            items = await run_in_threadpool(monid_api.search_youtube, query, cap)
+            return {"query": query, "results": items, "provider": "monid", "configured": True}
+        except Exception as exc:
+            logger.warning(f"Monid YouTube search note: {exc}")
+
+    # Best-effort fallback via yt-dlp ytsearch metadata when MONID_API_KEY is not yet configured
+    def _ytsearch_fallback():
+        opts = {
+            **_yt_dlp_base_opts(is_youtube=True, use_cookies=False),
+            "extract_flat": "in_playlist",
+            "skip_download": True,
+        }
+        with socket_guard_scope(enabled=True):
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                res = ydl.extract_info(f"ytsearch{cap}:{query}", download=False) or {}
+        out = []
+        for entry in (res.get("entries") or [])[:cap]:
+            if not entry:
+                continue
+            vid = str(entry.get("id") or "").strip()
+            u = str(entry.get("url") or (f"https://www.youtube.com/watch?v={vid}" if vid else "")).strip()
+            if not u.startswith("http"):
+                u = f"https://www.youtube.com/watch?v={vid or u}"
+            dur = int(entry.get("duration") or 0)
+            dur_str = f"{dur // 60}:{dur % 60:02d}" if dur > 0 else ""
+            out.append({
+                "id": vid,
+                "url": u,
+                "title": str(entry.get("title") or "YouTube Video"),
+                "channel": str(entry.get("uploader") or entry.get("channel") or ""),
+                "duration": dur_str,
+                "thumbnail": f"https://img.youtube.com/vi/{vid}/hqdefault.jpg" if vid else "",
+                "source": "ytsearch",
+            })
+        return out
+
+    try:
+        items = await run_in_threadpool(_ytsearch_fallback)
+        return {"query": query, "results": items, "provider": "ytsearch", "configured": monid_api.is_monid_configured()}
+    except Exception as exc:
+        logger.warning(f"YouTube search fallback failed: {exc}")
+        return {
+            "query": query,
+            "results": [],
+            "provider": "none",
+            "configured": monid_api.is_monid_configured(),
+            "message": "Configure MONID_API_KEY in Modal clipz-secrets for reliable server-side YouTube search & transcripts.",
+        }
+
+
+@app.post("/api/youtube/intelligence")
+async def youtube_intelligence_api(body: YouTubeIntelligenceRequest, request: Request):
+    """Layer 1 YouTube intelligence: video details + timed transcript + AI highlight preview via Monid."""
+    enforce_rate_limit(request, "youtube_intelligence", max_requests=20, window_seconds=60)
+    url = validate_public_media_url(body.url)
+    if not is_youtube_url(url):
+        raise HTTPException(400, "Enter a valid YouTube video URL.")
+
+    details = None
+    if monid_api.is_monid_configured():
+        try:
+            details = await run_in_threadpool(monid_api.get_video_details, url)
+        except Exception as exc:
+            logger.warning(f"Monid video details note: {exc}")
+
+    words = await run_in_threadpool(fetch_youtube_transcript_words, url)
+    preview_clips = []
+    if words:
+        try:
+            chunks = semantic_chunks(words, min_sec=25.0, max_sec=60.0)
+            scored = [score(c, min_sec=25.0, max_sec=60.0) for c in chunks]
+            top = select(scored, 3)
+            preview_clips = [
+                {
+                    "title": c.title(),
+                    "startSec": round(c.start, 1),
+                    "endSec": round(c.end, 1),
+                    "score": c.score,
+                    "excerpt": c.text[:180],
+                }
+                for c in top
+            ]
+        except Exception:
+            preview_clips = []
+
+    return {
+        "url": url,
+        "video": details,
+        "has_transcript": bool(words),
+        "word_count": len(words),
+        "suggested_moments": preview_clips,
+        "monid_configured": monid_api.is_monid_configured(),
+    }
 
 
 @app.get("/api/downloader/file/{file_id}")
@@ -3867,6 +4277,9 @@ async def capabilities():
         "youtube_auth_configured": youtube_auth_configured,
         "youtube_server_enabled": youtube_server_enabled,
         "youtube_fallback_provider": fb_provider,
+        "monid_enabled": monid_api.is_monid_configured(),
+        "curl_cffi_enabled": _has_curl_cffi(),
+        "live_capture_enabled": True,
         "android_app_url": "https://studio.claimspilot.online/clipz-android.apk",
         "youtube_message": (
             "YouTube links work directly on the server and in the Android app."
@@ -3882,11 +4295,14 @@ def health():
         disk_free_mb = None
     return {
         "status": "ok",
-        "architecture": "Groq Whisper-Turbo + Llama-3 + Cloudflare R2 + Supabase",
+        "architecture": "Groq Whisper-Turbo + Llama-3 + Monid + Cloudflare R2 + Supabase",
         "build_id": os.getenv("BUILD_ID", "development"),
         "r2_enabled": bool(R2_ENDPOINT_URL and R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY and R2_PUBLIC_BASE_URL),
         "supabase_enabled": bool(supabase),
         "groq_enabled": bool((os.getenv("GROQ_API_KEY") or "").strip()),
+        "monid_enabled": monid_api.is_monid_configured(),
+        "curl_cffi_enabled": _has_curl_cffi(),
+        "live_capture_enabled": True,
         "youtube_fallback_provider": active_fallback_provider(),
         "youtube_proxy_configured": bool((os.getenv("YTDLP_PROXY") or "").strip() and (os.getenv("YTDLP_PROXY") or "").strip().lower() != "dummy"),
         "pot_provider_enabled": _pot_server_alive(),
@@ -3906,65 +4322,3 @@ def root():
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", 8000)))
-
-# Modal Cloud Deployment Handler
-try:
-    import modal
-    image = (
-        modal.Image.debian_slim(python_version="3.11")
-        .pip_install("fastapi", "yt-dlp>=2025.07.21", "groq", "openai", "requests", "supabase", "python-dotenv", "python-multipart", "opencv-python-headless", "youtube-transcript-api", "edge-tts")
-        .apt_install("ffmpeg")
-    )
-    modal_app = modal.App("clipz-stream")
-
-    # Load secrets directly from Modal Cloud (configured in Modal Dashboard)
-    secret = modal.Secret.from_name("clipz-secrets")
-    secrets_list = [secret]
-
-    # Attach the shared Modal Volume so state is preserved across container replicas
-    modal_volume_instance = modal.Volume.from_name("clipz-shared-storage", create_if_missing=True)
-    modal_volume = modal_volume_instance  # bind to global
-
-    @modal_app.function(
-        image=image,
-        timeout=600,
-        cpu=2.0,
-        secrets=secrets_list,
-        volumes={"/root/storage": modal_volume_instance}
-    )
-    def run_background_job_modal(job_id: str, url: str, num_clips: int, base_url: str, user_id: str = None, access_token: str = None, burn_captions: bool = True):
-        execute_url_job_bg(job_id, url, num_clips, base_url, user_id, access_token, burn_captions)
-
-    @modal_app.function(
-        image=image,
-        timeout=600,
-        cpu=2.0,
-        secrets=secrets_list,
-        volumes={"/root/storage": modal_volume_instance}
-    )
-    def run_background_upload_job_modal(job_id: str, vpath: str, filename: str, num_clips: int, base_url: str, user_id: str = None, access_token: str = None, burn_captions: bool = True):
-        execute_job_bg(job_id, vpath, filename, num_clips, base_url, user_id, access_token, burn_captions)
-
-    @modal_app.function(
-        image=image,
-        timeout=600,
-        cpu=2.0,
-        secrets=secrets_list,
-        volumes={"/root/storage": modal_volume_instance}
-    )
-    def run_background_render_job_modal(job_id: str, url: str, clips: list, base_url: str, user_id: str = None, access_token: str = None):
-        execute_render_job_bg(job_id, url, clips, base_url, user_id, access_token)
-
-    @modal_app.function(
-        image=image,
-        timeout=600,
-        cpu=4.0,
-        secrets=secrets_list,
-        volumes={"/root/storage": modal_volume_instance}
-    )
-    @modal.asgi_app()
-    def fastapi_app():
-        return app
-except Exception as e:
-    print(f"Modal init error: {e}")
-    pass

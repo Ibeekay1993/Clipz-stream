@@ -97,7 +97,7 @@
             .cua-msg.ok{padding:9px 12px;border-radius:8px;background:rgba(63,166,104,.12);border:1px solid rgba(94,194,133,.32);color:#5ec285}
             .cua-btn:disabled{opacity:.65;cursor:wait}
             .cua-guest-note{margin-top:16px;padding-top:12px;border-top:1px solid rgba(235,242,250,.08);text-align:center;font-size:12px;color:#76889c}
-            .cua-guest-note button{background:none;border:0;color:#9bf23b;font-weight:500;cursor:pointer;font:inherit;text-decoration:underline;text-underline-offset:3px}
+            .cua-guest-note button{background:none;border:0;color:#5ec285;font-weight:500;cursor:pointer;font:inherit;text-decoration:underline;text-underline-offset:3px}
             .cua-nav-auth{display:inline-flex;align-items:center;gap:8px}
             .cua-nav-pill{font-size:12px;font-weight:400;font-family:"Geist Mono",ui-monospace,monospace;color:#76889c;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
             .cua-nav-btn{height:32px;padding:0 12px;border-radius:8px;border:1px solid rgba(240,244,248,.14);background:#1f242b;color:#f2f4f7;font:inherit;font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color 150ms cubic-bezier(.22,1,.36,1),border-color 150ms cubic-bezier(.22,1,.36,1)}
