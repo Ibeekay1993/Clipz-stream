@@ -279,9 +279,10 @@ body[data-clipz-page="home"] .clipz-content {
 }
 
 .home-foot {
-    margin-top: 18px;
+    margin: 0 0 16px;
     display: flex;
     align-items: center;
+    justify-content: center;
     flex-wrap: wrap;
 }
 .home-download-btn {
@@ -363,9 +364,6 @@ button:focus-visible {
     .tools-grid {
         margin-top: 24px;
         gap: 8px;
-    }
-    .home-foot {
-        margin-top: 18px;
     }
     .tool-card {
         padding: 12px 10px;
