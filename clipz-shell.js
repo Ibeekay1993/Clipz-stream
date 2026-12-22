@@ -171,21 +171,35 @@
         checkNativeAppVersion(mainCol);
     }
 
-    let updateDismissedVersion = 0;
+    function getDismissedUpdateVersion() {
+        try {
+            return Number(sessionStorage.getItem("clipz_dismissed_update_v") || 0);
+        } catch {
+            return 0;
+        }
+    }
+
+    function setDismissedUpdateVersion(ver) {
+        try {
+            sessionStorage.setItem("clipz_dismissed_update_v", String(ver || 0));
+        } catch {}
+    }
 
     window.__clipzUpdateProgress = (percent, label) => {
         const fill = document.getElementById("clipz-update-progress-fill");
         const wrap = document.getElementById("clipz-update-progress-wrap");
         const text = document.getElementById("clipz-update-progress-label");
         const btn = document.getElementById("clipz-update-popup-btn");
+        const bannerCopy = document.querySelector(".clipz-update-banner .clipz-update-copy span");
         if (wrap) wrap.classList.add("show");
         if (fill && typeof percent === "number") {
             fill.style.width = `${Math.max(2, Math.min(100, percent))}%`;
         }
         if (text && label) text.textContent = label;
+        if (bannerCopy && label) bannerCopy.textContent = label;
         if (btn && percent >= 100) {
             btn.disabled = false;
-            btn.textContent = "Open installer";
+            btn.textContent = "Install now";
         }
     };
 
@@ -230,6 +244,14 @@
 
                 const updateUrl = new URL(meta.apkUrl || "/clipz-android.apk", window.location.href);
                 updateUrl.searchParams.set("t", String(Date.now()));
+                let updateState = { status: "idle", versionCode: 0, progress: 0 };
+                try {
+                    if (typeof window.ClipzNative?.getUpdateStateJson === "function") {
+                        updateState = JSON.parse(window.ClipzNative.getUpdateStateJson() || "{}") || updateState;
+                    }
+                } catch {}
+                const isBgDownloading = updateState.status === "downloading";
+                const isReadyOnPhone = updateState.status === "ready";
                 const startUpdate = (btnEl, noteEl, wrapEl, fillEl) => {
                     const native = window.ClipzNative;
                     if (!native || typeof native.downloadAndInstallUpdate !== "function") {
@@ -245,26 +267,47 @@
                     if (started) {
                         if (btnEl) {
                             btnEl.disabled = true;
-                            btnEl.textContent = "Updating...";
+                            btnEl.textContent = isReadyOnPhone ? "Opening installer..." : "Updating...";
+                            if (isReadyOnPhone) {
+                                setTimeout(() => {
+                                    btnEl.disabled = false;
+                                    btnEl.textContent = "Install now";
+                                }, 1800);
+                            }
                         }
-                        if (wrapEl) wrapEl.classList.add("show");
-                        if (fillEl) fillEl.style.width = "10%";
-                        if (noteEl) {
-                            noteEl.textContent = "Downloading in the background. Android will open the installer when ready.";
+                        if (!isReadyOnPhone) {
+                            if (wrapEl) wrapEl.classList.add("show");
+                            if (fillEl) fillEl.style.width = `${Math.max(10, Number(updateState.progress || 10))}%`;
+                            if (noteEl) {
+                                noteEl.textContent = "Downloading in the background. Android will open the installer when ready.";
+                            }
                         }
                     }
                 };
 
-                // Always keep the compact top banner as a fallback
+                // Compact top banner (always unobtrusive while background download runs)
                 const banner = document.createElement("div");
                 banner.className = "clipz-update-banner";
                 banner.setAttribute("role", "alert");
+                const bannerTitle = isReadyOnPhone
+                    ? `Clipz v${meta.versionName} ready on phone`
+                    : `Clipz v${meta.versionName} available`;
+                const bannerSub = isReadyOnPhone
+                    ? "Downloaded in the background — tap Install now (2 seconds)."
+                    : isBgDownloading
+                        ? `Downloading silently in background (${Number(updateState.progress || 5)}%)...`
+                        : `You're on v${localName}. Tap to download and install the update.`;
+                const bannerCta = isReadyOnPhone
+                    ? "Install now"
+                    : isBgDownloading
+                        ? "View progress"
+                        : "Update now";
                 banner.innerHTML = `
                     <div class="clipz-update-copy">
-                        <strong>Clipz v${meta.versionName} available</strong>
-                        <span>You're on v${localName}. Tap to download and install the update.</span>
+                        <strong>${bannerTitle}</strong>
+                        <span>${bannerSub}</span>
                     </div>
-                    <button class="clipz-update-btn" type="button">Update now</button>
+                    <button class="clipz-update-btn" type="button">${bannerCta}</button>
                 `;
                 mainCol.insertBefore(banner, mainCol.children[1] || null);
                 const bannerBtn = banner.querySelector(".clipz-update-btn");
@@ -277,12 +320,15 @@
                     );
                 });
 
-                // Show a clear centered update pop-up once per remote version
-                if (updateDismissedVersion !== remoteCode && !document.getElementById("clipz-update-overlay")) {
+                // While v1.11+ silently downloads in background, don't interrupt the user with a popup!
+                // Pop up cleanly once downloaded & ready on disk (or for legacy < v1.11 APKs without background staging),
+                // and remember "Later" across page switches in sessionStorage.
+                const shouldPopupNow = !isBgDownloading && getDismissedUpdateVersion() !== remoteCode && !document.getElementById("clipz-update-overlay");
+                if (shouldPopupNow) {
                     const escUpdate = (s) => String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
                     const highlights = Array.isArray(meta.highlights) && meta.highlights.length ? meta.highlights : null;
                     const bodyHtml = highlights
-                        ? `<p>Upgrading from v${escUpdate(localName)}</p>
+                        ? `<p>${isReadyOnPhone ? "Downloaded automatically and ready to install" : `Upgrading from v${escUpdate(localName)}`}</p>
                            <ul class="clipz-update-list">${highlights.map((h) => `<li>${escUpdate(h)}</li>`).join("")}</ul>`
                         : `<p id="clipz-update-dialog-notes">You're currently on v${escUpdate(localName)}. ${escUpdate(meta.notes || "Update now for the latest improvements.")}</p>`;
                     const techHtml = meta.details
@@ -294,7 +340,7 @@
                     overlay.innerHTML = `
                         <div class="clipz-update-dialog" role="alertdialog" aria-modal="true" aria-labelledby="clipz-update-dialog-title">
                             <p class="clipz-update-dialog-eyebrow">What's new in v${escUpdate(meta.versionName)}</p>
-                            <h3 id="clipz-update-dialog-title">Clipz v${escUpdate(meta.versionName)} is ready</h3>
+                            <h3 id="clipz-update-dialog-title">${isReadyOnPhone ? `Clipz v${escUpdate(meta.versionName)} downloaded` : `Clipz v${escUpdate(meta.versionName)} is ready`}</h3>
                             ${bodyHtml}
                             ${techHtml}
                             <div class="clipz-update-progress-wrap" id="clipz-update-progress-wrap">
@@ -305,13 +351,13 @@
                             </div>
                             <div class="clipz-update-dialog-actions">
                                 <button type="button" class="clipz-update-btn-secondary" id="clipz-update-later-btn">Later</button>
-                                <button type="button" class="clipz-update-btn" id="clipz-update-popup-btn">Update now</button>
+                                <button type="button" class="clipz-update-btn" id="clipz-update-popup-btn">${isReadyOnPhone ? "Install now" : "Update now"}</button>
                             </div>
                         </div>
                     `;
                     document.body.appendChild(overlay);
                     document.getElementById("clipz-update-later-btn")?.addEventListener("click", () => {
-                        updateDismissedVersion = remoteCode;
+                        setDismissedUpdateVersion(remoteCode);
                         overlay.remove();
                     });
                     const popupBtn = document.getElementById("clipz-update-popup-btn");

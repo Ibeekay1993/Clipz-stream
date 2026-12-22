@@ -32,23 +32,37 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.net.URLEncoder
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var webView: WebView
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private val updateExecutor = Executors.newSingleThreadExecutor()
+    private val autoDownloadExecutor = Executors.newSingleThreadExecutor()
+    private val updateHttpClient = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
     @Volatile private var lastUpdateCheckMs = 0L
-    @Volatile private var updateDialogShowing = false
     @Volatile private var updateDownloadId: Long? = null
+    @Volatile private var stagedUpdateCode: Int = 0
+    @Volatile private var stagedUpdateProgress: Int = 0
+    @Volatile private var stagedUpdateStatus: String = "idle"
+    @Volatile private var stagedUpdateFile: File? = null
+    @Volatile private var userRequestedInstallWhenReady: Boolean = false
     private var pendingUpdateInstallUri: Uri? = null
     private var awaitingInstallPermissionSettings = false
     private var updateReceiverRegistered = false
@@ -166,6 +180,7 @@ class MainActivity : ComponentActivity() {
             webView,
             ::downloadAndInstallUpdate,
             ::downloadClipFile,
+            ::getUpdateStateJson,
         )
         webView.addJavascriptInterface(nativeBridge, "ClipzNative")
 
@@ -178,8 +193,24 @@ class MainActivity : ComponentActivity() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return false
                 val host = (uri.host ?: "").lowercase()
+                val path = uri.path.orEmpty()
+                val isMediaDownloadUrl = (
+                    host == CLIP_DOWNLOAD_HOST &&
+                    (path == "/api/download" || path.startsWith("/api/downloader/file/"))
+                ) || (
+                    host.endsWith(".r2.dev") &&
+                    (path.endsWith(".mp4", true) || path.endsWith(".mp3", true) || path.endsWith(".webm", true) || path.endsWith(".mkv", true))
+                )
+                if (isMediaDownloadUrl) {
+                    val hintName = uri.getQueryParameter("name")
+                        ?: path.substringAfterLast('/').ifBlank { "clipz-video.mp4" }
+                    downloadClipFile(uri.toString(), hintName)
+                    return true
+                }
                 val inApp = host == "studio.claimspilot.online" ||
                     host == "clipzstream.netlify.app" ||
+                    host == CLIP_DOWNLOAD_HOST ||
+                    host.endsWith(".r2.dev") ||
                     host.endsWith(".supabase.co") ||
                     host.endsWith("google.com") ||
                     host.endsWith("twitter.com") ||
@@ -271,6 +302,7 @@ class MainActivity : ComponentActivity() {
         stopUpdateProgressPolling()
         dismissUpdateProgressDialog()
         updateExecutor.shutdownNow()
+        autoDownloadExecutor.shutdownNow()
         if (updateReceiverRegistered) {
             unregisterReceiver(updateDownloadReceiver)
             updateReceiverRegistered = false
@@ -283,10 +315,15 @@ class MainActivity : ComponentActivity() {
         return if (id > 0) resources.getDimensionPixelSize(id) else 0
     }
 
+    fun getUpdateStateJson(): String = JSONObject().apply {
+        put("status", stagedUpdateStatus)
+        put("versionCode", stagedUpdateCode)
+        put("progress", stagedUpdateProgress)
+    }.toString()
+
     private fun checkForAppUpdate(force: Boolean = false) {
         val now = System.currentTimeMillis()
         if (!force && now - lastUpdateCheckMs < 60_000L) return
-        if (updateDialogShowing) return
         lastUpdateCheckMs = now
         updateExecutor.execute {
             try {
@@ -294,32 +331,145 @@ class MainActivity : ComponentActivity() {
                     .url("$CLIPZ_WEB_URL/app-version.json?t=$now")
                     .header("Cache-Control", "no-cache")
                     .build()
-                OkHttpClient().newCall(req).execute().use { resp ->
+                updateHttpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@execute
                     val json = JSONObject(resp.body?.string().orEmpty())
                     val remoteCode = json.optInt("versionCode", 0)
                     val remoteName = json.optString("versionName", "")
                     val apkUrl = json.optString("apkUrl", "$CLIPZ_WEB_URL/clipz-android.apk")
-                    val notes = json.optString("notes", "A newer version of Clipz is ready.")
-                    if (remoteCode > BuildConfig.VERSION_CODE && apkUrl.startsWith("https://")) {
-                        runOnUiThread {
-                            if (isFinishing || isDestroyed || updateDialogShowing) return@runOnUiThread
-                            updateDialogShowing = true
-                            AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                                .setTitle("Clipz v$remoteName Available")
-                                .setMessage("You're on v${BuildConfig.VERSION_NAME}.\n\n$notes\n\nTap Update Now to download in the background and install.")
-                                .setPositiveButton("Update Now") { _, _ ->
-                                    updateDialogShowing = false
-                                    downloadAndInstallUpdate(apkUrl)
-                                }
-                                .setNegativeButton("Later") { _, _ -> updateDialogShowing = false }
-                                .setOnDismissListener { updateDialogShowing = false }
-                                .show()
-                        }
+                    if (remoteCode > BuildConfig.VERSION_CODE && isValidUpdateUrl(apkUrl)) {
+                        ensureBackgroundUpdateDownloaded(remoteCode, remoteName, apkUrl)
                     }
                 }
             } catch (_: Exception) {
                 // Silent if offline
+            }
+        }
+    }
+
+    private fun isValidUpdateUrl(apkUrl: String): Boolean {
+        return try {
+            val apkUri = Uri.parse(apkUrl)
+            apkUri.scheme == "https" &&
+                apkUri.host == Uri.parse(CLIPZ_WEB_URL).host &&
+                (apkUri.port == -1 || apkUri.port == 443) &&
+                apkUri.userInfo == null &&
+                apkUri.path == "/clipz-android.apk"
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun ensureBackgroundUpdateDownloaded(remoteCode: Int, remoteName: String, apkUrl: String) {
+        val updateDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: cacheDir
+        // Prune older staged update APKs to keep storage clean
+        updateDir.listFiles()?.forEach { f ->
+            if (f.name.startsWith("clipz-update-v") && !f.name.startsWith("clipz-update-v$remoteCode.")) {
+                f.delete()
+            }
+        }
+        val targetApk = File(updateDir, "clipz-update-v$remoteCode.apk")
+        if (targetApk.exists() && targetApk.length() > 5_000_000L) {
+            stagedUpdateCode = remoteCode
+            stagedUpdateProgress = 100
+            stagedUpdateStatus = "ready"
+            stagedUpdateFile = targetApk
+            runOnUiThread {
+                emitWebUpdateProgress(100, "Clipz v$remoteName downloaded & ready to install")
+                refreshWebUpdateBanner()
+            }
+            return
+        }
+
+        if (stagedUpdateCode == remoteCode && stagedUpdateStatus == "downloading") return
+        stagedUpdateCode = remoteCode
+        stagedUpdateProgress = 2
+        stagedUpdateStatus = "downloading"
+        runOnUiThread { refreshWebUpdateBanner() }
+
+        autoDownloadExecutor.execute {
+            val partApk = File(updateDir, "clipz-update-v$remoteCode.apk.part")
+            try {
+                if (partApk.exists()) partApk.delete()
+                val dlReq = Request.Builder().url(apkUrl).header("Cache-Control", "no-cache").build()
+                updateHttpClient.newCall(dlReq).execute().use { resp ->
+                    if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                    val body = resp.body ?: throw IllegalStateException("Empty APK response")
+                    val totalBytes = body.contentLength()
+                    var downloaded = 0L
+                    var lastEmitMs = 0L
+                    var lastPct = 2
+                    val buf = ByteArray(64 * 1024)
+                    body.byteStream().use { input ->
+                        FileOutputStream(partApk).use { output ->
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n == -1) break
+                                output.write(buf, 0, n)
+                                downloaded += n
+                                val pct = if (totalBytes > 0L) {
+                                    ((downloaded * 99L) / totalBytes).toInt().coerceIn(2, 99)
+                                } else {
+                                    (2 + (downloaded / (1024 * 1024L)).toInt() * 3).coerceIn(2, 95)
+                                }
+                                val nowMs = System.currentTimeMillis()
+                                if (pct > lastPct || nowMs - lastEmitMs >= 500L) {
+                                    lastPct = maxOf(lastPct, pct)
+                                    lastEmitMs = nowMs
+                                    stagedUpdateProgress = lastPct
+                                    val mbDone = String.format("%.1f", downloaded / (1024f * 1024f))
+                                    val label = if (totalBytes > 0L) {
+                                        val mbTotal = String.format("%.1f", totalBytes / (1024f * 1024f))
+                                        "Downloading update in background: $lastPct% ($mbDone / $mbTotal MB)"
+                                    } else {
+                                        "Downloading update in background: $mbDone MB"
+                                    }
+                                    runOnUiThread {
+                                        updateProgressBar?.progress = lastPct
+                                        updateProgressText?.text = label
+                                        emitWebUpdateProgress(lastPct, label)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!partApk.exists() || partApk.length() < 5_000_000L) {
+                    throw IllegalStateException("Incomplete APK download")
+                }
+                if (targetApk.exists()) targetApk.delete()
+                partApk.renameTo(targetApk)
+                stagedUpdateFile = targetApk
+                stagedUpdateProgress = 100
+                stagedUpdateStatus = "ready"
+                val readyUri = FileProvider.getUriForFile(
+                    this@MainActivity,
+                    "${BuildConfig.APPLICATION_ID}.fileprovider",
+                    targetApk,
+                )
+                runOnUiThread {
+                    dismissUpdateProgressDialog()
+                    emitWebUpdateProgress(100, "Clipz v$remoteName is downloaded & ready to install!")
+                    refreshWebUpdateBanner()
+                    if (userRequestedInstallWhenReady) {
+                        userRequestedInstallWhenReady = false
+                        pendingUpdateInstallUri = readyUri
+                        launchPendingUpdateInstaller()
+                    }
+                }
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "Background APK auto-download failed", e)
+                try { if (partApk.exists()) partApk.delete() } catch (_: Exception) {}
+                stagedUpdateStatus = "error"
+                stagedUpdateProgress = 0
+                stagedUpdateFile = null
+                val wasRequested = userRequestedInstallWhenReady
+                userRequestedInstallWhenReady = false
+                if (wasRequested) {
+                    showUpdateDownloadError("Background download failed. Tap Update now to retry.")
+                } else {
+                    runOnUiThread { refreshWebUpdateBanner() }
+                }
             }
         }
     }
@@ -336,17 +486,35 @@ class MainActivity : ComponentActivity() {
     }
 
     fun downloadAndInstallUpdate(apkUrl: String): Boolean {
-        val apkUri = Uri.parse(apkUrl)
-        if (
-            apkUri.scheme != "https" ||
-            apkUri.host != Uri.parse(CLIPZ_WEB_URL).host ||
-            (apkUri.port != -1 && apkUri.port != 443) ||
-            apkUri.userInfo != null ||
-            apkUri.path != "/clipz-android.apk"
-        ) {
+        if (!isValidUpdateUrl(apkUrl)) {
             showUpdateToast("The update link is invalid. Please try again.", Toast.LENGTH_LONG)
             return false
         }
+        val readyFile = stagedUpdateFile
+        if (stagedUpdateStatus == "ready" && readyFile != null && readyFile.exists()) {
+            return try {
+                pendingUpdateInstallUri = FileProvider.getUriForFile(
+                    this,
+                    "${BuildConfig.APPLICATION_ID}.fileprovider",
+                    readyFile,
+                )
+                launchPendingUpdateInstaller()
+                true
+            } catch (e: Exception) {
+                android.util.Log.e(TAG, "Could not launch staged update APK", e)
+                false
+            }
+        }
+        if (stagedUpdateStatus == "downloading") {
+            userRequestedInstallWhenReady = true
+            showUpdateProgressDialog()
+            runOnUiThread {
+                updateProgressBar?.progress = stagedUpdateProgress
+                updateProgressText?.text = "Downloading update: $stagedUpdateProgress%..."
+            }
+            return true
+        }
+        val apkUri = Uri.parse(apkUrl)
         if (updateDownloadId != null) {
             showUpdateToast("Clipz update is already downloading.", Toast.LENGTH_SHORT)
             return true
@@ -379,29 +547,38 @@ class MainActivity : ComponentActivity() {
 
     fun downloadClipFile(downloadUrl: String, filename: String): Boolean {
         val uri = Uri.parse(downloadUrl)
+        val path = uri.path.orEmpty()
+        val allowedModalDownload = uri.host == CLIP_DOWNLOAD_HOST &&
+            (path == "/api/download" || path.startsWith("/api/downloader/file/"))
+        val allowedR2Download = uri.host?.endsWith(".r2.dev") == true && path.length > 1
         if (
             uri.scheme != "https" ||
-            uri.host != CLIP_DOWNLOAD_HOST ||
+            (!allowedModalDownload && !allowedR2Download) ||
             (uri.port != -1 && uri.port != 443) ||
-            uri.userInfo != null ||
-            uri.path != "/api/download"
+            uri.userInfo != null
         ) {
             showMediaDownloadToast("This clip download link is invalid. Your clips are still on this page.")
             return false
         }
 
-        val safeName = filename
+        val cleaned = filename
             .substringAfterLast('/')
             .replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val isMp3 = cleaned.endsWith(".mp3", ignoreCase = true) || path.endsWith(".mp3", ignoreCase = true)
+        val ext = if (isMp3) ".mp3" else ".mp4"
+        val mime = if (isMp3) "audio/mpeg" else "video/mp4"
+        val base = cleaned
             .removeSuffix(".mp4")
+            .removeSuffix(".mp3")
             .take(100)
-            .ifBlank { "clipz-video" } + ".mp4"
+            .ifBlank { "clipz-video" }
+        val safeName = "$base$ext"
 
         return try {
             val request = DownloadManager.Request(uri).apply {
-                setMimeType("video/mp4")
+                setMimeType(mime)
                 setTitle(safeName)
-                setDescription("Downloading your Clipz video")
+                setDescription("Downloading to Downloads/Clipz")
                 setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 setDestinationInExternalPublicDir(
                     Environment.DIRECTORY_DOWNLOADS,

@@ -8,6 +8,9 @@
         const entry = pending.get(id);
         if (!entry) return;
         pending.delete(id);
+        if (entry.onProgress && progressHandler === entry.onProgress) {
+            progressHandler = null;
+        }
         try {
             entry.resolve(JSON.parse(jsonStr));
         } catch {
@@ -19,6 +22,9 @@
         const entry = pending.get(id);
         if (!entry) return;
         pending.delete(id);
+        if (entry.onProgress && progressHandler === entry.onProgress) {
+            progressHandler = null;
+        }
         entry.reject(new Error(errMsg || "On-device YouTube operation failed."));
     };
 
@@ -60,14 +66,16 @@
         if (!isAvailable() || typeof window.ClipzNative[fnName] !== "function") {
             return Promise.reject(new Error("Clipz Android native engine is not available."));
         }
-        progressHandler = onProgress || null;
+        const handler = typeof onProgress === "function" ? onProgress : null;
+        progressHandler = handler;
         const id = `cb_${++seq}_${Date.now()}`;
         return new Promise((resolve, reject) => {
-            pending.set(id, { resolve, reject });
+            pending.set(id, { resolve, reject, onProgress: handler });
             try {
                 window.ClipzNative[fnName](id, ...args);
             } catch (e) {
                 pending.delete(id);
+                if (handler && progressHandler === handler) progressHandler = null;
                 reject(e);
             }
         });
@@ -78,6 +86,12 @@
         isYouTubeUrl,
         isSupportedOnDeviceUrl,
         shouldPreferOnDevice,
+        hasRemoteDownloader: () => typeof window.ClipzNative?.downloadRemoteMedia === "function",
+        downloadRemoteMedia: (fileUrl, filename, onProgress) => callNative(
+            "downloadRemoteMedia",
+            [String(fileUrl || ""), String(filename || "clipz_video.mp4")],
+            onProgress,
+        ),
         inspectYouTube: (url) => callNative("inspectYouTube", [url]),
         downloadYouTube: (url, quality, onProgress, liveDurationSec = 120) => (
             typeof window.ClipzNative?.downloadMediaWithOptions === "function"

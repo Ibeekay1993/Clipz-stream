@@ -451,7 +451,10 @@ function openDownloadModal({ title, stage, pct = 5, done = false, error = false,
     const cleanPct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
     if (fillEl) fillEl.style.width = `${cleanPct}%`;
     if (pctEl) pctEl.textContent = `${cleanPct}%`;
-    if (stageEl) stageEl.textContent = stage || "Working...";
+    if (stageEl) {
+        stageEl.textContent = stage || "Working...";
+        stageEl.style.color = error ? "#f87171" : "";
+    }
 
     if (error) {
         if (badge) {
@@ -501,43 +504,78 @@ function closeDownloadModal() {
 
 async function shareDownloadedMedia(targetApp = "") {
     const caption = (document.getElementById("dl-ai-caption-text")?.value || "").trim();
-    if (currentDownloadedLocalUri && window.ClipzAppBridge && typeof window.ClipzAppBridge.shareLocalUri === "function") {
-        try {
-            await window.ClipzAppBridge.shareLocalUri(
-                currentDownloadedLocalUri,
-                currentDownloadedFilename || "clipz_video.mp4",
-                targetApp || "",
-                caption,
+    const stageEl = document.getElementById("dl-modal-stage");
+    const targetBtnId = targetApp === "tiktok"
+        ? "dl-modal-tiktok-btn"
+        : targetApp === "x"
+            ? "dl-modal-x-btn"
+            : "dl-modal-share-btn";
+    const btnEl = document.getElementById(targetBtnId);
+    const origHtml = btnEl ? btnEl.innerHTML : "";
+    const targetLabel = targetApp === "tiktok" ? "TikTok" : targetApp === "x" ? "X" : "Share";
+
+    if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${targetLabel}`;
+    }
+    if (stageEl) {
+        stageEl.style.color = "";
+        stageEl.textContent = currentDownloadedLocalUri
+            ? `Opening ${targetLabel} with caption...`
+            : `Preparing file for ${targetLabel}...`;
+    }
+
+    try {
+        if (currentDownloadedLocalUri && window.ClipzAppBridge && typeof window.ClipzAppBridge.shareLocalUri === "function") {
+            try {
+                await window.ClipzAppBridge.shareLocalUri(
+                    currentDownloadedLocalUri,
+                    currentDownloadedFilename || "clipz_video.mp4",
+                    targetApp || "",
+                    caption,
+                );
+                if (stageEl) stageEl.textContent = "Ready — caption copied to clipboard";
+                return;
+            } catch (localErr) {
+                if (!currentDownloadedRemoteUrl) throw localErr;
+            }
+        }
+        if (currentDownloadedRemoteUrl && window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && typeof window.ClipzAppBridge.shareVideoFile === "function") {
+            await window.ClipzAppBridge.shareVideoFile(
+                {
+                    videoUrl: currentDownloadedRemoteUrl,
+                    title: currentDownloadedFilename || currentInspectedMedia?.title || "Clipz Video",
+                    caption: caption || currentInspectedMedia?.title || "",
+                    targetApp: targetApp || "",
+                },
+                (_pct, msg) => {
+                    if (stageEl && msg) stageEl.textContent = msg;
+                },
             );
-            return;
-        } catch (err) {
-            showStatus(err.message || "Could not open share menu.", true);
+            if (stageEl) stageEl.textContent = "Ready — caption copied to clipboard";
             return;
         }
-    }
-    if (currentDownloadedRemoteUrl && window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && typeof window.ClipzAppBridge.shareVideoFile === "function") {
-        try {
-            await window.ClipzAppBridge.shareVideoFile({
-                videoUrl: currentDownloadedRemoteUrl,
-                title: currentInspectedMedia?.title || "Clipz Video",
-                caption: caption || currentInspectedMedia?.title || "",
-                targetApp: targetApp || "",
-            });
-            return;
-        } catch (err) {
-            showStatus(err.message || "Could not open share menu.", true);
-            return;
-        }
-    }
-    if (navigator.share && currentDownloadedRemoteUrl) {
-        try {
+        if (navigator.share && currentDownloadedRemoteUrl) {
             await navigator.share({
                 title: currentInspectedMedia?.title || "Clipz Video",
                 text: caption || currentInspectedMedia?.title || "",
                 url: currentDownloadedRemoteUrl,
             });
-        } catch (err) {
-            if (err && err.name !== "AbortError") showStatus(err.message || "Share cancelled.", true);
+            return;
+        }
+        throw new Error("Download the video first, then open it from your Downloads/Clipz folder.");
+    } catch (err) {
+        if (err && err.name === "AbortError") return;
+        const msg = err?.message || "Could not open share menu.";
+        if (stageEl) {
+            stageEl.style.color = "#f87171";
+            stageEl.textContent = msg;
+        }
+        showStatus(msg, true);
+    } finally {
+        if (btnEl) {
+            btnEl.disabled = false;
+            btnEl.innerHTML = origHtml;
         }
     }
 }
@@ -627,17 +665,70 @@ async function downloadMediaOption(qualityId, btnEl) {
         }
         const dlUrl = data.download_url;
         if (!dlUrl) throw new Error("Server did not return a download link.");
+        const outFilename = data.filename || "clipz_video.mp4";
+        const sizeLabel = data.size_bytes ? ` (${formatBytes(data.size_bytes)})` : "";
 
-        triggerBrowserDownload(dlUrl, data.filename || "clipz_video.mp4");
+        if (canNative && typeof window.ClipzAppBridge.hasRemoteDownloader === "function" && window.ClipzAppBridge.hasRemoteDownloader()) {
+            let highestPct = 40;
+            openDownloadModal({
+                title: mediaTitle,
+                stage: `Saving ${outFilename}${sizeLabel} to Downloads/Clipz...`,
+                pct: highestPct,
+                remoteUrl: dlUrl,
+                filename: outFilename,
+            });
+            const dlRes = await window.ClipzAppBridge.downloadRemoteMedia(
+                dlUrl,
+                outFilename,
+                (pct, msg) => {
+                    const mappedPct = typeof pct === "number" ? Math.round(35 + (Math.max(0, Math.min(100, pct)) * 0.65)) : highestPct;
+                    if (mappedPct > highestPct) highestPct = mappedPct;
+                    openDownloadModal({
+                        title: mediaTitle,
+                        stage: msg || `Saving (${highestPct}%)...`,
+                        pct: highestPct,
+                    });
+                },
+            );
+            const savedLoc = dlRes.saved_to || `Downloads/Clipz/${outFilename}`;
+            openDownloadModal({
+                title: `Saved to ${savedLoc}`,
+                stage: "Complete — ready to share",
+                pct: 100,
+                done: true,
+                localUri: dlRes.local_uri || "",
+                filename: dlRes.filename || outFilename,
+                remoteUrl: dlUrl,
+            });
+            showStatus(`Saved to phone: ${savedLoc}`, false, false);
+            return;
+        }
+
+        if (canNative && window.ClipzNative && typeof window.ClipzNative.downloadClipFile === "function") {
+            const enqueued = window.ClipzNative.downloadClipFile(dlUrl, outFilename);
+            if (!enqueued) throw new Error("Could not start in-app download.");
+            openDownloadModal({
+                title: `${outFilename}${sizeLabel}`,
+                stage: "Saving into Downloads/Clipz — share buttons ready",
+                pct: 100,
+                done: true,
+                remoteUrl: dlUrl,
+                filename: outFilename,
+            });
+            showStatus(`Downloading in app: ${outFilename}${sizeLabel}`, false, false);
+            return;
+        }
+
+        triggerBrowserDownload(dlUrl, outFilename);
         openDownloadModal({
-            title: `${data.filename || "Video"} (${formatBytes(data.size_bytes)})`,
+            title: `${outFilename}${sizeLabel}`,
             stage: "Download started",
             pct: 100,
             done: true,
             remoteUrl: dlUrl,
-            filename: data.filename || "clipz_video.mp4",
+            filename: outFilename,
         });
-        showStatus(`Download started: ${data.filename} (${formatBytes(data.size_bytes)})`, false, false);
+        showStatus(`Download started: ${data.filename}${sizeLabel}`, false, false);
     } catch (err) {
         openDownloadModal({ title: err.message || "Could not save download.", stage: "Error", pct: 0, error: true });
         showStatus(err.message || "Could not prepare download.", true);

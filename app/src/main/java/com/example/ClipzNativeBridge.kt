@@ -45,6 +45,7 @@ class ClipzNativeBridge(
     private val webView: WebView,
     private val onAppUpdateRequested: (String) -> Boolean,
     private val onClipDownloadRequested: (String, String) -> Boolean,
+    private val onGetUpdateState: () -> String = { "{\"status\":\"idle\"}" },
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val inspectExecutor = Executors.newFixedThreadPool(2)
@@ -93,6 +94,9 @@ class ClipzNativeBridge(
 
     @JavascriptInterface
     fun downloadAndInstallUpdate(apkUrl: String): Boolean = onAppUpdateRequested(apkUrl)
+
+    @JavascriptInterface
+    fun getUpdateStateJson(): String = onGetUpdateState()
 
     @JavascriptInterface
     fun downloadClipFile(downloadUrl: String, filename: String): Boolean =
@@ -798,6 +802,116 @@ class ClipzNativeBridge(
         }
     }
 
+    @JavascriptInterface
+    fun downloadRemoteMedia(callbackId: String, fileUrl: String, filename: String) {
+        val parsed = try {
+            Uri.parse(fileUrl.trim())
+        } catch (_: Exception) {
+            rejectJs(callbackId, "Invalid download link.")
+            return
+        }
+        val host = parsed.host?.lowercase(Locale.US).orEmpty()
+        val allowedHost = host == "ibeekay1993--clipz-stream-fastapi-app.modal.run" ||
+            host.endsWith(".r2.dev") ||
+            host.endsWith(".supabase.co")
+        if (
+            parsed.scheme != "https" ||
+            !allowedHost ||
+            (parsed.port != -1 && parsed.port != 443) ||
+            parsed.userInfo != null
+        ) {
+            rejectJs(callbackId, "Unsupported download host.")
+            return
+        }
+
+        mediaJobExecutor.execute {
+            val workDir = File(context.cacheDir, "clipz_remote_${UUID.randomUUID().toString().take(8)}")
+            workDir.mkdirs()
+            val maxProgress = AtomicInteger(0)
+            val fgTitle = "Clipz Downloader"
+            try {
+                withWakeLock("RemoteDownloadJob", fgTitle) {
+                    emitMonotonicProgress(maxProgress, 12, "Connecting to Clipz media server...", fgTitle)
+
+                    val rawClean = filename
+                        .substringAfterLast('/')
+                        .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                        .ifBlank { "clipz_video.mp4" }
+                    val req = Request.Builder().url(fileUrl.trim()).build()
+                    val stageFile = File(workDir, rawClean)
+
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw IllegalStateException("Download failed (${resp.code}). Please try again.")
+                        }
+                        val body = resp.body ?: throw IllegalStateException("Server returned an empty file.")
+                        val totalBytes = body.contentLength()
+                        var downloaded = 0L
+                        var lastEmitMs = 0L
+                        var lastPct = 12
+                        val buf = ByteArray(64 * 1024)
+
+                        body.byteStream().use { input ->
+                            FileOutputStream(stageFile).use { output ->
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n == -1) break
+                                    output.write(buf, 0, n)
+                                    downloaded += n
+                                    val nowMs = System.currentTimeMillis()
+                                    val pct = if (totalBytes > 0L) {
+                                        (12 + ((downloaded.toDouble() / totalBytes.toDouble()) * 80.0).toInt()).coerceIn(12, 92)
+                                    } else {
+                                        (12 + ((downloaded / (256 * 1024L)).toInt() * 3)).coerceIn(12, 90)
+                                    }
+                                    if (pct > lastPct || nowMs - lastEmitMs >= 250L) {
+                                        lastPct = maxOf(lastPct, pct)
+                                        lastEmitMs = nowMs
+                                        val dlMb = String.format(Locale.US, "%.1f", downloaded / (1024f * 1024f))
+                                        val msg = if (totalBytes > 0L) {
+                                            val totalMb = String.format(Locale.US, "%.1f", totalBytes / (1024f * 1024f))
+                                            "Downloading (${lastPct}% — $dlMb / $totalMb MB)..."
+                                        } else {
+                                            "Downloading ($dlMb MB)..."
+                                        }
+                                        emitMonotonicProgress(maxProgress, lastPct, msg, fgTitle)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (!stageFile.exists() || stageFile.length() < 1024L) {
+                        throw IllegalStateException("Downloaded file was empty or incomplete.")
+                    }
+
+                    emitMonotonicProgress(maxProgress, 95, "Saving to Downloads/Clipz...", fgTitle)
+                    val ext = stageFile.extension.lowercase(Locale.US)
+                    val mime = when {
+                        ext == "mp3" -> "audio/mpeg"
+                        ext == "mkv" -> "video/x-matroska"
+                        ext == "webm" -> "video/webm"
+                        else -> "video/mp4"
+                    }
+                    val (savedName, savedUriStr) = saveToDownloads(stageFile, mime)
+                    emitMonotonicProgress(maxProgress, 100, "Saved to Downloads/Clipz/$savedName", fgTitle)
+
+                    resolveJs(callbackId, JSONObject().apply {
+                        put("ok", true)
+                        put("filename", savedName)
+                        put("saved_to", "Downloads/Clipz/$savedName")
+                        put("local_uri", savedUriStr ?: "")
+                    })
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "downloadRemoteMedia failed", e)
+                rejectJs(callbackId, cleanYtdlpError(e))
+            } finally {
+                workDir.deleteRecursively()
+            }
+        }
+    }
+
     /** Download (with local cache) and launch Android native FileProvider Share sheet so actual MP4 opens in TikTok, X, Shorts, WhatsApp, etc. */
     @JavascriptInterface
     fun shareVideoFile(callbackId: String, videoUrl: String, title: String, caption: String, targetApp: String) {
@@ -805,18 +919,17 @@ class ClipzNativeBridge(
             var tmpFile: File? = null
             try {
                 if (videoUrl.isBlank()) throw IllegalArgumentException("Missing clip URL.")
-                val shareDir = File(context.cacheDir, "shared_clips").apply { mkdirs() }
-                // Keep cache lean: remove shared clips older than 2 hours
-                val cutoff = System.currentTimeMillis() - 2 * 3600 * 1000L
-                shareDir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+                val shareDir = prepareShareDir()
 
                 val urlHash = sha256Short(videoUrl)
                 val safeName = title.replace(Regex("[^a-zA-Z0-9_-]+"), "_").trim('_').take(40).ifBlank { "clipz_video" }
-                val cachedFile = File(shareDir, "${safeName}_$urlHash.mp4")
+                val ext = if (title.endsWith(".mp3", ignoreCase = true) || videoUrl.contains(".mp3", ignoreCase = true)) "mp3" else "mp4"
+                val mime = if (ext == "mp3") "audio/mpeg" else "video/mp4"
+                val cachedFile = File(shareDir, "${safeName}_$urlHash.$ext")
 
-                if (!cachedFile.exists() || cachedFile.length() < 10_000) {
-                    emitProgress(20, "Preparing MP4 file for sharing...")
-                    val stageFile = File(shareDir, "tmp_${urlHash}_${UUID.randomUUID().toString().take(6)}.mp4")
+                if (!cachedFile.exists() || cachedFile.length() < 5_000) {
+                    emitProgress(20, "Preparing ${ext.uppercase(Locale.US)} file for sharing...")
+                    val stageFile = File(shareDir, "tmp_${urlHash}_${UUID.randomUUID().toString().take(6)}.$ext")
                     tmpFile = stageFile
                     val dlReq = Request.Builder().url(videoUrl).build()
                     httpClient.newCall(dlReq).execute().use { resp ->
@@ -837,7 +950,7 @@ class ClipzNativeBridge(
                 }
 
                 val shareUri = FileProvider.getUriForFile(context, "${BuildConfig.APPLICATION_ID}.fileprovider", cachedFile)
-                launchAndroidShareIntent(shareUri, "video/mp4", title, caption, targetApp)
+                launchAndroidShareIntent(shareUri, mime, title, caption, targetApp)
                 resolveJs(callbackId, JSONObject().apply { put("ok", true) })
             } catch (e: Exception) {
                 Log.e(TAG, "shareVideoFile failed", e)
@@ -861,21 +974,54 @@ class ClipzNativeBridge(
         inspectExecutor.execute {
             try {
                 if (uriStr.isBlank()) throw IllegalArgumentException("No saved file path available.")
-                val uri = if (uriStr.startsWith("content://")) {
-                    Uri.parse(uriStr)
-                } else {
-                    val f = File(uriStr)
-                    if (!f.exists()) throw IllegalStateException("Saved file could not be found.")
-                    FileProvider.getUriForFile(context, "${BuildConfig.APPLICATION_ID}.fileprovider", f)
-                }
-                val mime = if (title.endsWith(".mp3", ignoreCase = true)) "audio/mpeg" else "video/mp4"
-                launchAndroidShareIntent(uri, mime, title, caption.ifBlank { title }, targetApp)
+                val isMp3 = title.endsWith(".mp3", ignoreCase = true)
+                val ext = if (isMp3) "mp3" else "mp4"
+                val mime = if (isMp3) "audio/mpeg" else "video/mp4"
+                val shareUri = resolveShareableFileProviderUri(uriStr, title, ext)
+                launchAndroidShareIntent(shareUri, mime, title, caption.ifBlank { title }, targetApp)
                 resolveJs(callbackId, JSONObject().apply { put("ok", true) })
             } catch (e: Exception) {
                 Log.e(TAG, "shareLocalUriWithCaption failed", e)
                 rejectJs(callbackId, cleanYtdlpError(e))
             }
         }
+    }
+
+    private fun prepareShareDir(): File {
+        val shareDir = File(context.cacheDir, "shared_clips").apply { mkdirs() }
+        val cutoff = System.currentTimeMillis() - 2 * 3600 * 1000L
+        shareDir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+        return shareDir
+    }
+
+    /** Convert MediaStore Downloads URIs into FileProvider URIs so TikTok, X, and YouTube always receive read permission cleanly. */
+    private fun resolveShareableFileProviderUri(uriStr: String, title: String, ext: String): Uri {
+        val fpAuthority = "${BuildConfig.APPLICATION_ID}.fileprovider"
+        if (!uriStr.startsWith("content://")) {
+            val f = File(uriStr)
+            if (!f.exists()) throw IllegalStateException("Saved file could not be found.")
+            return FileProvider.getUriForFile(context, fpAuthority, f)
+        }
+        val parsed = Uri.parse(uriStr)
+        if (parsed.authority == fpAuthority) return parsed
+
+        val shareDir = prepareShareDir()
+        val key = sha256Short(uriStr)
+        val safeTitle = title.replace(Regex("[^a-zA-Z0-9_-]+"), "_").trim('_').take(36).ifBlank { "clipz_video" }
+        val cachedFile = File(shareDir, "local_${safeTitle}_$key.$ext")
+        if (!cachedFile.exists() || cachedFile.length() < 1024L) {
+            val tmpFile = File(shareDir, "tmp_local_${key}_${UUID.randomUUID().toString().take(6)}.$ext")
+            try {
+                context.contentResolver.openInputStream(parsed)?.use { input ->
+                    FileOutputStream(tmpFile).use { output -> input.copyTo(output) }
+                } ?: throw IllegalStateException("Could not open saved file for sharing.")
+                if (cachedFile.exists()) cachedFile.delete()
+                tmpFile.renameTo(cachedFile)
+            } finally {
+                if (tmpFile.exists()) tmpFile.delete()
+            }
+        }
+        return FileProvider.getUriForFile(context, fpAuthority, cachedFile)
     }
 
     private fun launchAndroidShareIntent(uri: Uri, mimeType: String, title: String, caption: String, targetApp: String) {
@@ -889,6 +1035,7 @@ class ClipzNativeBridge(
 
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                     type = mimeType
+                    clipData = ClipData.newRawUri("Clipz media", uri)
                     putExtra(Intent.EXTRA_STREAM, uri)
                     if (shareText.isNotBlank()) {
                         putExtra(Intent.EXTRA_TEXT, shareText)
@@ -897,10 +1044,13 @@ class ClipzNativeBridge(
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
 
-                val targetPackages = when (targetApp.lowercase(Locale.US)) {
-                    "tiktok" -> listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill")
+                val normalizedTarget = targetApp.trim().lowercase(Locale.US)
+                val targetPackages = when (normalizedTarget) {
+                    "tiktok" -> listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.ss.android.ugc.aweme", "com.zhiliaoapp.musically.go")
                     "x", "twitter" -> listOf("com.twitter.android")
                     "youtube", "shorts" -> listOf("com.google.android.youtube")
+                    "instagram" -> listOf("com.instagram.android")
+                    "whatsapp" -> listOf("com.whatsapp")
                     else -> emptyList()
                 }
                 val pm = context.packageManager
@@ -909,23 +1059,46 @@ class ClipzNativeBridge(
                     probe.resolveActivity(pm) != null
                 }
 
-                if (shareText.isNotBlank()) {
-                    Toast.makeText(context, "Caption copied — ready to paste when posting!", Toast.LENGTH_SHORT).show()
+                var openedDirect = false
+                if (matchedPkg != null) {
+                    try {
+                        context.grantUriPermission(matchedPkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    } catch (_: Exception) {}
+                    try {
+                        if (shareText.isNotBlank()) {
+                            Toast.makeText(context, "Opening app — caption copied to clipboard!", Toast.LENGTH_SHORT).show()
+                        }
+                        val directIntent = Intent(sendIntent).apply {
+                            setPackage(matchedPkg)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(directIntent)
+                        openedDirect = true
+                    } catch (directErr: Exception) {
+                        Log.w(TAG, "Direct launch failed for $matchedPkg; opening system chooser", directErr)
+                    }
                 }
 
-                if (matchedPkg != null) {
-                    sendIntent.setPackage(matchedPkg)
-                    sendIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(sendIntent)
-                } else {
-                    val chooser = Intent.createChooser(sendIntent, "Share MP4 via").apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (!openedDirect) {
+                    if (normalizedTarget.isNotBlank()) {
+                        val label = when (normalizedTarget) {
+                            "tiktok" -> "TikTok"
+                            "x", "twitter" -> "X"
+                            "youtube", "shorts" -> "YouTube"
+                            else -> targetApp
+                        }
+                        Toast.makeText(context, "$label app not detected — choose an app to share", Toast.LENGTH_SHORT).show()
+                    } else if (shareText.isNotBlank()) {
+                        Toast.makeText(context, "Caption copied — pick an app to post!", Toast.LENGTH_SHORT).show()
+                    }
+                    val chooser = Intent.createChooser(sendIntent, "Share via").apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     context.startActivity(chooser)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "launchAndroidShareIntent failed", e)
-                Toast.makeText(context, "Could not open phone share menu.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Could not open phone share menu.", Toast.LENGTH_LONG).show()
             }
         }
     }

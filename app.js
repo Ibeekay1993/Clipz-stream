@@ -1621,6 +1621,32 @@ async function directDownloadClip(clipUrl, clipTitle, btnEl) {
     const safeTitle = (clipTitle || "clipz-video").replace(/[^a-zA-Z0-9_\-]/gi, '_').toLowerCase();
     const downloadUrl = getDirectDownloadUrl(clipUrl, safeTitle);
 
+    if (window.ClipzAppBridge && typeof window.ClipzAppBridge.hasRemoteDownloader === "function" && window.ClipzAppBridge.hasRemoteDownloader()) {
+        try {
+            await window.ClipzAppBridge.downloadRemoteMedia(downloadUrl, `${safeTitle}.mp4`, (pct) => {
+                if (btnEl && typeof pct === 'number') {
+                    btnEl.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${pct}%`;
+                }
+            });
+            if (btnEl) {
+                btnEl.innerHTML = '<i class="fa-solid fa-check"></i> Saved';
+                setTimeout(() => {
+                    btnEl.innerHTML = originalHtml;
+                    btnEl.disabled = false;
+                }, 1800);
+            }
+            return true;
+        } catch (e) {
+            console.error("In-app clip download failed:", e);
+            if (btnEl) {
+                btnEl.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Failed';
+                btnEl.disabled = false;
+                setTimeout(() => { btnEl.innerHTML = originalHtml; }, 2500);
+            }
+            return false;
+        }
+    }
+
     if (window.ClipzNative && typeof window.ClipzNative.downloadClipFile === 'function') {
         try {
             if (!window.ClipzNative.downloadClipFile(downloadUrl, `${safeTitle}.mp4`)) {
