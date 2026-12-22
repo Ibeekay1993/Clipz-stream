@@ -125,7 +125,7 @@ body[data-clipz-page="home"] .clipz-content {
 
 /* Minimal SaaS Launchpad Hub */
 .home-hub {
-    padding-top: clamp(36px, 8vh, 80px);
+    padding-top: clamp(24px, 4vh, 40px);
     display: grid;
     gap: 0;
 }
@@ -137,6 +137,7 @@ body[data-clipz-page="home"] .clipz-content {
     line-height: 1.28;
     letter-spacing: -0.025em;
     color: var(--text);
+    text-align: center;
 }
 
 /* Command Link Input + Action Dropdown + Go */
@@ -318,7 +319,7 @@ button:focus-visible {
         padding: 16px 14px 28px;
     }
     .home-hub {
-        padding-top: 26px;
+        padding-top: 18px;
         gap: 0;
     }
     .home-hub h1 {
