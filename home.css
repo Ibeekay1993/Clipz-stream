@@ -282,8 +282,29 @@ body[data-clipz-page="home"] .clipz-content {
     margin-top: 18px;
     display: flex;
     align-items: center;
-    gap: 16px;
     flex-wrap: wrap;
+}
+.home-download-btn {
+    min-height: 40px;
+    padding: 0 14px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    background: var(--accent-bright);
+    color: var(--accent-ink);
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+    transition: filter 140ms var(--ease), transform 140ms var(--ease);
+}
+.home-download-btn:hover {
+    filter: brightness(1.06);
+}
+.home-download-btn:active {
+    transform: scale(0.98);
 }
 .home-ad-slot {
     margin-top: 24px;
@@ -299,15 +320,6 @@ body[data-clipz-page="home"] .clipz-content {
 .home-ad-slot[hidden] {
     display: none;
 }
-.home-foot-link {
-    font-size: 12.5px;
-    color: var(--text-muted);
-    text-decoration: none;
-}
-.home-foot-link:hover {
-    color: var(--text);
-}
-
 a:focus-visible,
 button:focus-visible {
     outline: 2px solid var(--accent);
