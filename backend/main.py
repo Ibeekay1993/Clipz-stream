@@ -4157,15 +4157,17 @@ async def youtube_search_api(q: str, request: Request, limit: int = 8):
         }
         with socket_guard_scope(enabled=True):
             with yt_dlp.YoutubeDL(opts) as ydl:
-                res = ydl.extract_info(f"ytsearch{cap}:{query}", download=False) or {}
+                res = ydl.extract_info(f"ytsearch{min(cap + 8, 20)}:{query}", download=False) or {}
         out = []
-        for entry in (res.get("entries") or [])[:cap]:
+        for entry in (res.get("entries") or []):
             if not entry:
                 continue
-            vid = str(entry.get("id") or "").strip()
-            u = str(entry.get("url") or (f"https://www.youtube.com/watch?v={vid}" if vid else "")).strip()
-            if not u.startswith("http"):
-                u = f"https://www.youtube.com/watch?v={vid or u}"
+            raw_vid = str(entry.get("id") or "").strip()
+            raw_url = str(entry.get("url") or "").strip()
+            vid = raw_vid if re.fullmatch(r"[0-9A-Za-z_-]{11}", raw_vid) else (extract_youtube_id(raw_url) or "")
+            if not vid:
+                continue
+            u = f"https://www.youtube.com/watch?v={vid}"
             dur = int(entry.get("duration") or 0)
             dur_str = f"{dur // 60}:{dur % 60:02d}" if dur > 0 else ""
             out.append({
@@ -4174,9 +4176,11 @@ async def youtube_search_api(q: str, request: Request, limit: int = 8):
                 "title": str(entry.get("title") or "YouTube Video"),
                 "channel": str(entry.get("uploader") or entry.get("channel") or ""),
                 "duration": dur_str,
-                "thumbnail": f"https://img.youtube.com/vi/{vid}/hqdefault.jpg" if vid else "",
+                "thumbnail": f"https://img.youtube.com/vi/{vid}/hqdefault.jpg",
                 "source": "ytsearch",
             })
+            if len(out) >= cap:
+                break
         return out
 
     try:
