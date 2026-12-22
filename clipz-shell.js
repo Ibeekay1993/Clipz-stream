@@ -244,14 +244,18 @@
 
                 const updateUrl = new URL(meta.apkUrl || "/clipz-android.apk", window.location.href);
                 updateUrl.searchParams.set("t", String(Date.now()));
+                const hasBgStaging = typeof window.ClipzNative?.getUpdateStateJson === "function";
                 let updateState = { status: "idle", versionCode: 0, progress: 0 };
                 try {
-                    if (typeof window.ClipzNative?.getUpdateStateJson === "function") {
+                    if (hasBgStaging) {
                         updateState = JSON.parse(window.ClipzNative.getUpdateStateJson() || "{}") || updateState;
                     }
                 } catch {}
                 const isBgDownloading = updateState.status === "downloading";
                 const isReadyOnPhone = updateState.status === "ready";
+                if (hasBgStaging && isBgDownloading) {
+                    document.getElementById("clipz-update-overlay")?.remove();
+                }
                 const startUpdate = (btnEl, noteEl, wrapEl, fillEl) => {
                     const native = window.ClipzNative;
                     if (!native || typeof native.downloadAndInstallUpdate !== "function") {
@@ -320,10 +324,10 @@
                     );
                 });
 
-                // While v1.11+ silently downloads in background, don't interrupt the user with a popup!
-                // Pop up cleanly once downloaded & ready on disk (or for legacy < v1.11 APKs without background staging),
-                // and remember "Later" across page switches in sessionStorage.
-                const shouldPopupNow = !isBgDownloading && getDismissedUpdateVersion() !== remoteCode && !document.getElementById("clipz-update-overlay");
+                // On v1.11+ (hasBgStaging), wait until background download completes ("ready") or errors before popping up
+                // so cold-launch timing never flashes an early "Update now" popup. Remember "Later" in sessionStorage.
+                const canPopupForEngine = hasBgStaging ? (isReadyOnPhone || updateState.status === "error") : true;
+                const shouldPopupNow = canPopupForEngine && getDismissedUpdateVersion() !== remoteCode && !document.getElementById("clipz-update-overlay");
                 if (shouldPopupNow) {
                     const escUpdate = (s) => String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
                     const highlights = Array.isArray(meta.highlights) && meta.highlights.length ? meta.highlights : null;
