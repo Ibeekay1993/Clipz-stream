@@ -45,7 +45,23 @@
         .guide-link:hover { text-decoration: underline; text-underline-offset: 3px; }
         @media (max-width: 680px) {
             .guide-grid { grid-template-columns: minmax(0, 1fr); }
+            .guide-steps { grid-template-columns: minmax(0, 1fr); }
         }
+        .guide-steps {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 10px;
+        }
+        .guide-step-pill {
+            background: var(--surface);
+            border: 1px solid var(--hairline);
+            border-radius: 10px;
+            padding: 12px 14px;
+            display: grid;
+            gap: 4px;
+        }
+        .guide-step-pill strong { font-size: 13.5px; color: var(--text); }
+        .guide-step-pill span { font-size: 12.5px; color: var(--text-secondary); line-height: 1.45; }
     </style>
 </head>
 <body data-clipz-page="guide" data-clipz-title="How to use">
@@ -53,6 +69,24 @@
         <section class="guide-hero">
             <h1>How to use Clipz</h1>
             <p>Every tool works right away in guest mode. Sign in free anytime to raise your daily limits and sync Workspace drafts across devices.</p>
+        </section>
+
+        <section class="guide-steps" aria-label="Quick workflow">
+            <div class="guide-step-pill">
+                <span class="guide-num">Step 01</span>
+                <strong>Copy or share a link</strong>
+                <span>Clipz detects copied links automatically, or share straight from YouTube, TikTok, and X.</span>
+            </div>
+            <div class="guide-step-pill">
+                <span class="guide-num">Step 02</span>
+                <strong>Auto-frame &amp; caption</strong>
+                <span>Active speaker framing, broadcast loudness, and synced captions out of the box.</span>
+            </div>
+            <div class="guide-step-pill">
+                <span class="guide-num">Step 03</span>
+                <strong>Save clean or publish</strong>
+                <span>Download HD MP4 / MP3 cleanly or share directly to your social accounts.</span>
+            </div>
         </section>
 
         <section class="guide-grid">
