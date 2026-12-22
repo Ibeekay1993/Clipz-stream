@@ -185,12 +185,17 @@
         } catch {}
     }
 
+    let lastUpdatePctSeen = 0;
+
     window.__clipzUpdateProgress = (percent, label) => {
         const fill = document.getElementById("clipz-update-progress-fill");
         const wrap = document.getElementById("clipz-update-progress-wrap");
         const text = document.getElementById("clipz-update-progress-label");
         const btn = document.getElementById("clipz-update-popup-btn");
         const bannerCopy = document.querySelector(".clipz-update-banner .clipz-update-copy span");
+        if (typeof percent === "number" && percent > lastUpdatePctSeen) {
+            lastUpdatePctSeen = percent;
+        }
         if (wrap) wrap.classList.add("show");
         if (fill && typeof percent === "number") {
             fill.style.width = `${Math.max(2, Math.min(100, percent))}%`;
@@ -285,6 +290,20 @@
                             if (noteEl) {
                                 noteEl.textContent = "Downloading in the background. Android will open the installer when ready.";
                             }
+                            const baselinePct = Math.max(lastUpdatePctSeen, Number(updateState.progress || 0));
+                            setTimeout(() => {
+                                if (lastUpdatePctSeen <= baselinePct && lastUpdatePctSeen < 100) {
+                                    if (btnEl) {
+                                        btnEl.disabled = false;
+                                        btnEl.textContent = "Retry update";
+                                    }
+                                    if (noteEl) {
+                                        noteEl.textContent = "Background download is taking too long — tap 'Save APK directly' below instead.";
+                                    }
+                                    const directLink = document.getElementById("clipz-update-direct-link");
+                                    if (directLink) directLink.classList.add("highlight");
+                                }
+                            }, 10_000);
                         }
                     }
                 };
@@ -353,6 +372,7 @@
                                 <button type="button" class="clipz-update-btn-secondary" id="clipz-update-later-btn">Later</button>
                                 <button type="button" class="clipz-update-btn" id="clipz-update-popup-btn">${isReadyOnPhone ? "Install now" : "Update now"}</button>
                             </div>
+                            <a class="clipz-update-direct-link" id="clipz-update-direct-link" href="/clipz-android.apk" download="Clipz-Android.apk">Save APK directly (${escUpdate(meta.versionName)})</a>
                         </div>
                     `;
                     document.body.appendChild(overlay);

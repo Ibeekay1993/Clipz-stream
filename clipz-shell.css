@@ -460,3 +460,15 @@ body.clipz-old-apk .clipz-topbar {
     font-weight: 500;
     cursor: pointer;
 }
+.clipz-update-direct-link {
+    display: inline-block;
+    margin-top: 12px;
+    font-size: 12.5px;
+    color: #8b96a4;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+.clipz-update-direct-link.highlight {
+    color: var(--accent-bright);
+    font-weight: 600;
+}
