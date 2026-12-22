@@ -47,7 +47,9 @@ class ClipzNativeBridge(
     private val onClipDownloadRequested: (String, String) -> Boolean,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val executor = Executors.newCachedThreadPool()
+    private val inspectExecutor = Executors.newFixedThreadPool(2)
+    private val mediaJobExecutor = Executors.newFixedThreadPool(2)
+    private val activeFgJobs = AtomicInteger(0)
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(300, TimeUnit.SECONDS)
@@ -68,7 +70,7 @@ class ClipzNativeBridge(
     private var updateStatus = "pending"
 
     init {
-        executor.execute {
+        inspectExecutor.execute {
             try {
                 YoutubeDL.getInstance().init(context.applicationContext)
                 FFmpeg.getInstance().init(context.applicationContext)
@@ -241,7 +243,7 @@ class ClipzNativeBridge(
 
     @JavascriptInterface
     fun inspectYouTube(callbackId: String, url: String) {
-        executor.execute {
+        inspectExecutor.execute {
             try {
                 val platformName = detectPlatform(url)
                 if (isYouTube(url)) {
@@ -318,11 +320,16 @@ class ClipzNativeBridge(
         } catch (_: Exception) {
             null
         }
-        ClipzJobService.startOrUpdate(appCtx, jobTitle, "Working in background (safe to lock screen)...", 5)
+        val jobIndex = activeFgJobs.incrementAndGet()
+        if (jobIndex == 1) {
+            ClipzJobService.startOrUpdate(appCtx, jobTitle, "Working in background (safe to lock screen)...", 5)
+        }
         try {
             block()
         } finally {
-            ClipzJobService.stop(appCtx)
+            if (activeFgJobs.decrementAndGet() <= 0) {
+                ClipzJobService.stop(appCtx)
+            }
             try {
                 if (wifiLock?.isHeld == true) wifiLock.release()
             } catch (_: Exception) {}
@@ -348,7 +355,7 @@ class ClipzNativeBridge(
 
     @JavascriptInterface
     fun downloadMediaWithOptions(callbackId: String, url: String, quality: String, liveDurationSec: Int) {
-        executor.execute {
+        mediaJobExecutor.execute {
             val workDir = File(context.cacheDir, "clipz_dl_${UUID.randomUUID().toString().take(8)}")
             workDir.mkdirs()
             val maxProgress = AtomicInteger(0)
@@ -665,7 +672,7 @@ class ClipzNativeBridge(
         startSec: Double,
         endSec: Double,
     ) {
-        executor.execute {
+        mediaJobExecutor.execute {
             val workDir = File(context.cacheDir, "clipz_studio_${UUID.randomUUID().toString().take(8)}")
             workDir.mkdirs()
             val maxProgress = AtomicInteger(0)
@@ -794,7 +801,8 @@ class ClipzNativeBridge(
     /** Download (with local cache) and launch Android native FileProvider Share sheet so actual MP4 opens in TikTok, X, Shorts, WhatsApp, etc. */
     @JavascriptInterface
     fun shareVideoFile(callbackId: String, videoUrl: String, title: String, caption: String, targetApp: String) {
-        executor.execute {
+        inspectExecutor.execute {
+            var tmpFile: File? = null
             try {
                 if (videoUrl.isBlank()) throw IllegalArgumentException("Missing clip URL.")
                 val shareDir = File(context.cacheDir, "shared_clips").apply { mkdirs() }
@@ -808,13 +816,14 @@ class ClipzNativeBridge(
 
                 if (!cachedFile.exists() || cachedFile.length() < 10_000) {
                     emitProgress(20, "Preparing MP4 file for sharing...")
-                    val tmpFile = File(shareDir, "tmp_$urlHash.mp4")
+                    val stageFile = File(shareDir, "tmp_${urlHash}_${UUID.randomUUID().toString().take(6)}.mp4")
+                    tmpFile = stageFile
                     val dlReq = Request.Builder().url(videoUrl).build()
                     httpClient.newCall(dlReq).execute().use { resp ->
                         if (!resp.isSuccessful) throw IllegalStateException("Could not fetch video (${resp.code}).")
                         val body = resp.body ?: throw IllegalStateException("Empty video response.")
                         body.byteStream().use { input ->
-                            FileOutputStream(tmpFile).use { output ->
+                            FileOutputStream(stageFile).use { output ->
                                 val buf = ByteArray(64 * 1024)
                                 var read: Int
                                 while (input.read(buf).also { read = it } != -1) {
@@ -824,7 +833,7 @@ class ClipzNativeBridge(
                         }
                     }
                     if (cachedFile.exists()) cachedFile.delete()
-                    tmpFile.renameTo(cachedFile)
+                    stageFile.renameTo(cachedFile)
                 }
 
                 val shareUri = FileProvider.getUriForFile(context, "${BuildConfig.APPLICATION_ID}.fileprovider", cachedFile)
@@ -833,6 +842,10 @@ class ClipzNativeBridge(
             } catch (e: Exception) {
                 Log.e(TAG, "shareVideoFile failed", e)
                 rejectJs(callbackId, cleanYtdlpError(e))
+            } finally {
+                try {
+                    if (tmpFile?.exists() == true) tmpFile?.delete()
+                } catch (_: Exception) {}
             }
         }
     }
@@ -845,7 +858,7 @@ class ClipzNativeBridge(
 
     @JavascriptInterface
     fun shareLocalUriWithCaption(callbackId: String, uriStr: String, title: String, caption: String, targetApp: String) {
-        executor.execute {
+        inspectExecutor.execute {
             try {
                 if (uriStr.isBlank()) throw IllegalArgumentException("No saved file path available.")
                 val uri = if (uriStr.startsWith("content://")) {
@@ -1026,13 +1039,20 @@ class ClipzNativeBridge(
             val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("Could not create file in Downloads.")
-            resolver.openOutputStream(uri)?.use { out ->
-                FileInputStream(source).use { inp -> inp.copyTo(out) }
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(source).use { inp -> inp.copyTo(out) }
+                } ?: throw IllegalStateException("Could not open Downloads output stream.")
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                return Pair(cleanName, uri.toString())
+            } catch (writeErr: Exception) {
+                try {
+                    resolver.delete(uri, null, null)
+                } catch (_: Exception) {}
+                throw writeErr
             }
-            values.clear()
-            values.put(MediaStore.Downloads.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            return Pair(cleanName, uri.toString())
         } else {
             @Suppress("DEPRECATION")
             val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Clipz")

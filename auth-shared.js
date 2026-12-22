@@ -328,7 +328,23 @@
                 headers: { Authorization: `Bearer ${s.access_token}` },
             });
             if (res.status === 401) {
-                setSession(null);
+                if (s.refresh_token) {
+                    const refRes = await fetch(`${MODAL_BASE_URL}/api/auth/refresh`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ refresh_token: s.refresh_token }),
+                    });
+                    const refData = await refRes.json().catch(() => ({}));
+                    if (refRes.ok && refData.access_token) {
+                        setSession(refData);
+                        return;
+                    }
+                    if (refRes.status === 401 || refRes.status === 400) {
+                        setSession(null);
+                    }
+                } else {
+                    setSession(null);
+                }
             }
         } catch {}
     }

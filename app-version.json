@@ -1,14 +1,14 @@
 {
-  "versionCode": 10,
-  "versionName": "1.9",
+  "versionCode": 11,
+  "versionName": "1.10",
   "apkUrl": "https://studio.claimspilot.online/clipz-android.apk",
   "highlights": [
-    "Faster video fetching and parallel clip downloads",
-    "Working AI share captions and Draft Studio fixes",
+    "Faster single-hop AI share captions and automatic login session refresh",
+    "Parallel section downloads and cooler, non-thrashing clip rendering",
     "Live Twitch and Kick broadcast capture",
     "More reliable background downloads when your screen locks",
-    "Matching emerald brand icon"
+    "Cleaner PWA updates and emerald brand icon"
   ],
-  "notes": "Faster parallel clip downloads, working AI share captions, live Twitch/Kick capture, more reliable background downloads, and matching emerald icon.",
-  "details": "Adds parallel section downloads, ultra-fast bilinear rendering, non-YouTube Modal fast routing, foreground data-sync lock protection against EAI_NODATA DNS drops, and live Groq model discovery."
+  "notes": "Faster single-hop AI captions, automatic login refresh, parallel section downloads, cooler clip rendering, and live Twitch/Kick capture.",
+  "details": "Unblocks FastAPI asyncio event loop, eliminates Groq model fallbacks, closes redirect SSRF in social publishing, bounds Android executors with reference-counted foreground jobs, and cleans stale MediaStore rows."
 }

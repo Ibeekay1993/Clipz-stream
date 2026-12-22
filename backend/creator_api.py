@@ -46,7 +46,8 @@ def _authenticated_user(request: Request) -> str:
     return user_id
 
 @router.post("/generate")
-async def generate_creator_content(body: GenerateRequest, request: Request):
+def generate_creator_content(body: GenerateRequest, request: Request):
+    """Run synchronous Supabase verification and Groq completion inside FastAPI's worker threadpool."""
     _authenticated_user(request)
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:

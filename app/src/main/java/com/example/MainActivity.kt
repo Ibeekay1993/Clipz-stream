@@ -270,6 +270,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         stopUpdateProgressPolling()
         dismissUpdateProgressDialog()
+        updateExecutor.shutdownNow()
         if (updateReceiverRegistered) {
             unregisterReceiver(updateDownloadReceiver)
             updateReceiverRegistered = false

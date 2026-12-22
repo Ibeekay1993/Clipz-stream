@@ -1,4 +1,5 @@
 from __future__ import annotations
+from collections import OrderedDict
 import os, re, uuid, time, subprocess, shutil, json, tempfile, requests
 from dataclasses import dataclass, field
 from typing import List, Tuple, Dict, Optional, Any
@@ -34,9 +35,9 @@ except ImportError:
     import monid_api
 
 try:
-    from backend.groq_models import resolve_groq_chat_models, strip_reasoning_blocks
+    from backend.groq_models import parse_json_object, resolve_groq_chat_models, strip_reasoning_blocks
 except ImportError:
-    from groq_models import resolve_groq_chat_models, strip_reasoning_blocks
+    from groq_models import parse_json_object, resolve_groq_chat_models, strip_reasoning_blocks
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -460,6 +461,10 @@ class AuthRequest(BaseModel):
     email: str
     password: str
 
+
+class RefreshRequest(BaseModel):
+    refresh_token: str
+
 class IngestionBlockedError(Exception):
     """Raised when YouTube refuses the download (bot check / login wall / geo-block)."""
     pass
@@ -585,7 +590,8 @@ def _clear_login_failures(ip: str, email: str) -> None:
 
 
 @app.post("/api/auth/signup")
-async def auth_signup(body: AuthRequest, request: Request):
+def auth_signup(body: AuthRequest, request: Request):
+    """Register a user via Supabase without blocking FastAPI's asyncio event loop."""
     # Strict signup rate limit (5 per 10 min per IP) prevents bot account spam even with instant signup enabled
     enforce_rate_limit(request, "auth_signup", max_requests=5, window_seconds=600)
     email, password = validate_signup_credentials(body.email, body.password)
@@ -657,7 +663,7 @@ async def auth_signup(body: AuthRequest, request: Request):
     return compact_auth_response(res.json())
 
 @app.post("/api/auth/login")
-async def auth_login(body: AuthRequest, request: Request):
+def auth_login(body: AuthRequest, request: Request):
     enforce_rate_limit(request, "auth_login", max_requests=15, window_seconds=60)
     email = (body.email or "").strip().lower()
     if not email or not body.password or len(body.password) > 128:
@@ -683,8 +689,27 @@ async def auth_login(body: AuthRequest, request: Request):
     _clear_login_failures(ip, email)
     return compact_auth_response(res.json())
 
+@app.post("/api/auth/refresh")
+def auth_refresh(body: RefreshRequest, request: Request):
+    enforce_rate_limit(request, "auth_refresh", max_requests=20, window_seconds=60)
+    token = (body.refresh_token or "").strip()
+    if not token:
+        raise HTTPException(400, "Refresh token is required.")
+    try:
+        res = requests.post(
+            supabase_auth_url("token?grant_type=refresh_token"),
+            headers={"apikey": SUPABASE_KEY, "Content-Type": "application/json"},
+            json={"refresh_token": token},
+            timeout=20,
+        )
+    except requests.RequestException as exc:
+        raise HTTPException(503, "Could not reach auth service.") from exc
+    if res.status_code >= 400:
+        raise HTTPException(401, "Session refresh failed. Please sign in again.")
+    return compact_auth_response(res.json())
+
 @app.get("/api/auth/session")
-async def auth_session(request: Request):
+def auth_session(request: Request):
     token = get_bearer_token(request)
     if not token:
         raise HTTPException(401, "Login token is required.")
@@ -1400,12 +1425,12 @@ def get_duration(video_path: str) -> float:
         logger.warning(f"Could not probe video duration for {video_path}: {e}")
         return 0.0
 
-_MEDIA_PROBE_CACHE: Dict[Tuple[str, int, int], dict] = {}
+_MEDIA_PROBE_CACHE: "OrderedDict[Tuple[str, int, int], dict]" = OrderedDict()
 _MEDIA_PROBE_LOCK = threading.Lock()
 
 
 def probe_source_media(path: str) -> dict:
-    """Return validated source-media metadata, memoized by file path + size + mtime to avoid redundant ffprobe spawns."""
+    """Return validated source-media metadata with bounded LRU cache to avoid redundant ffprobe spawns."""
     if not path or not os.path.isfile(path):
         raise RuntimeError("The source video file is missing or unavailable.")
     st = os.stat(path)
@@ -1417,6 +1442,7 @@ def probe_source_media(path: str) -> dict:
     with _MEDIA_PROBE_LOCK:
         cached = _MEDIA_PROBE_CACHE.get(cache_key)
         if cached:
+            _MEDIA_PROBE_CACHE.move_to_end(cache_key)
             return dict(cached)
 
     ffprobe_bin = resolve_media_binary("FFPROBE_BINARY", "ffprobe")
@@ -1453,9 +1479,10 @@ def probe_source_media(path: str) -> dict:
         "format_name": (payload.get("format") or {}).get("format_name"),
     }
     with _MEDIA_PROBE_LOCK:
-        if len(_MEDIA_PROBE_CACHE) >= 128:
-            _MEDIA_PROBE_CACHE.clear()
         _MEDIA_PROBE_CACHE[cache_key] = dict(out_meta)
+        _MEDIA_PROBE_CACHE.move_to_end(cache_key)
+        while len(_MEDIA_PROBE_CACHE) > 128:
+            _MEDIA_PROBE_CACHE.popitem(last=False)
     return out_meta
 
 
@@ -1511,11 +1538,13 @@ def validate_rendered_mp4(path: str, expected_min_duration: float = 0.5) -> None
         raise Exception(f"Rendered MP4 duration is invalid ({duration:.2f}s)")
 
 def render_worker_count(requested_clips: int) -> int:
-    configured = os.getenv("CLIP_RENDER_WORKERS", "4")
+    """Scale concurrent FFmpeg processes to physical cores so workers avoid CPU cache thrashing."""
+    default_workers = str(max(1, min(3, (os.cpu_count() or 4) // 2)))
+    configured = os.getenv("CLIP_RENDER_WORKERS", default_workers)
     try:
         workers = int(configured)
     except ValueError:
-        workers = 4
+        workers = int(default_workers)
     workers = max(1, min(workers, 6))
     return min(workers, max(1, requested_clips))
 
@@ -1553,7 +1582,7 @@ def transcribe(video_path: str, progress_cb=None) -> List[dict]:
             "-c:a", "libmp3lame", "-b:a", "32k", "-f", "segment", "-segment_time", "600",
             "-reset_timestamps", "1", chunk_pattern,
         ]
-        extraction = subprocess.run(command, capture_output=True, text=True)
+        extraction = subprocess.run(command, capture_output=True, text=True, timeout=180)
         if extraction.returncode != 0:
             detail = (extraction.stderr or "unknown FFmpeg error").strip()[-500:]
             raise RuntimeError(f"Could not extract audio from the video: {detail}")
@@ -2199,7 +2228,7 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
             "-vf", filter_graph, *render_quality_args(),
             *audio_args, "-movflags", "+faststart", "-pix_fmt", "yuv420p", out
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
         if res.returncode != 0:
             raise Exception(f"{label} FFmpeg transcode failed: {res.stderr[-300:] if res.stderr else 'Unknown error'}")
         validate_rendered_mp4(out, max(0.5, min(dur, 1.0)))
@@ -2241,6 +2270,67 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
         except Exception as ve:
             logger.warning(f"Modal volume commit note after clip transcode: {ve}")
     return f"/clips/{fname}"
+
+
+def _render_centered_fallback_clip(
+    src: str,
+    cut_start: float,
+    cut_dur: float,
+    out_path: str,
+    words: Optional[List[dict]] = None,
+    burn_captions: bool = True,
+    caption_style: str = "neon",
+    aspect_ratio: str = "9:16",
+    user_id: Optional[str] = None,
+    access_token: Optional[str] = None,
+    base: str = "",
+) -> str:
+    """Shared safe centered-crop FFmpeg fallback + cloud upload path with bounded timeout & temp cleanup."""
+    ass_path = out_path + ".ass"
+    try:
+        basic_filter = quality_frame_filter("(in_w-out_w)/2", aspect_ratio=aspect_ratio)
+        if burn_captions:
+            if not words:
+                raise Exception("Captions were requested, but no timestamped words were available.")
+            generate_ass_file(words, cut_start, ass_path, cut_start + cut_dur, style=caption_style)
+            escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
+            basic_filter += f",subtitles='{escaped_ass}'"
+        basic_filter += ",fps=30"
+        has_audio = True
+        try:
+            info = probe_source_media(src)
+            has_audio = info.get("audio_streams", 0) > 0
+        except Exception:
+            has_audio = True
+        audio_args = (
+            ["-af", "asetpts=PTS-STARTPTS,dynaudnorm=f=150:g=15:p=0.9", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+            if has_audio
+            else ["-an"]
+        )
+        cmd = [
+            resolve_media_binary("FFMPEG_BINARY", "ffmpeg"), "-y", "-hide_banner", "-loglevel", "error",
+            "-ss", str(max(0.0, cut_start)), "-i", src, "-t", str(max(1.0, cut_dur)),
+            "-vf", basic_filter, *render_quality_args(),
+            *audio_args, "-movflags", "+faststart", "-pix_fmt", "yuv420p", out_path,
+        ]
+        subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=240)
+        validate_rendered_mp4(out_path, max(0.5, min(cut_dur, 1.0)))
+    finally:
+        if os.path.exists(ass_path):
+            try:
+                os.remove(ass_path)
+            except OSError as cleanup_error:
+                logger.warning(f"Could not remove subtitle temp file {ass_path}: {cleanup_error}")
+
+    fname = os.path.basename(out_path)
+    clip_url = upload_clip_to_r2(out_path, folder=user_id if user_id else "guest") or f"/clips/{fname}"
+    if clip_url.startswith("/clips/") and user_id and access_token:
+        pub = upload_user_clip_to_supabase(out_path, user_id, access_token)
+        if pub:
+            clip_url = pub
+    if clip_url.startswith("/clips/") and base:
+        clip_url = f"{base}{clip_url}"
+    return clip_url
 
 def modal_inference_analyze_chunks(chunks: List[Chunk], n: int) -> List[dict]:
     """Call our private Qwen3.6-35B Modal Inference Endpoint"""
@@ -2389,7 +2479,7 @@ Return ONLY valid JSON:
                 response_format={"type": "json_object"},
                 temperature=0.3,
             )
-            data = json.loads(resp.choices[0].message.content)
+            data = parse_json_object(resp.choices[0].message.content or "") or {}
             clips = data.get("clips", [])
             if clips:
                 logger.info(f"AI clip selector succeeded using Groq model: {model_name}")
@@ -2620,7 +2710,7 @@ def build_social_caption_and_hashtags(title_text: str, chunk: Chunk) -> Tuple[st
     return caption[:400], [f"#{t}" for t in clean_tags]
 
 
-async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: str = None, burn_captions: bool = True, user_id: str = None, access_token: str = None, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart") -> dict:
+def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: str = None, burn_captions: bool = True, user_id: str = None, access_token: str = None, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart") -> dict:
     def update_job(prog: int, step: str):
         if job_id:
             push_job_update(job_id, prog, step, user_id=user_id, access_token=access_token)
@@ -2755,7 +2845,7 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
                 errMsg = err[0] if err else "unknown error"
                 clip_errors.append(f"Clip {idx + 1}: {errMsg}")
 
-    # Retry any failed clips once with a basic centered-crop fallback
+    # Retry any failed clips once with the shared centered-crop safe fallback
     for idx in range(len(clips_out)):
         if clips_out[idx] is None and idx < len(chosen_chunks):
             chunk, title_text = chosen_chunks[idx]
@@ -2763,33 +2853,11 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
             fpath = os.path.join(CLIPS_DIR, fname)
             try:
                 logger.info(f"Retrying clip {idx + 1} with basic centered crop...")
-                ass_path = fpath + ".ass"
-                basic_filter = quality_frame_filter('(in_w-out_w)/2', aspect_ratio=aspect_ratio)
-                if burn_captions:
-                    if not chunk.words:
-                        raise Exception("Captions were requested, but no timestamped words were available.")
-                    generate_ass_file(chunk.words, chunk.start, ass_path, chunk.end, style=caption_style)
-                    escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
-                    basic_filter += f",subtitles='{escaped_ass}'"
-                basic_filter += ",fps=30"
-                cmd = [
-                    resolve_media_binary("FFMPEG_BINARY", "ffmpeg"), "-y", "-hide_banner", "-loglevel", "error",
-                    "-ss", str(max(0.0, chunk.start)), "-i", vpath, "-t", str(chunk.duration),
-                    "-vf", basic_filter, *render_quality_args(),
-                    "-af", "asetpts=PTS-STARTPTS,dynaudnorm=f=150:g=15:p=0.9", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", "-pix_fmt", "yuv420p", fpath
-                ]
-                subprocess.run(cmd, capture_output=True, text=True, check=True)
-                if os.path.exists(ass_path):
-                    try:
-                        os.remove(ass_path)
-                    except OSError as cleanup_error:
-                        logger.warning(f"Could not remove subtitle temp file {ass_path}: {cleanup_error}")
-                clip_url = upload_clip_to_r2(fpath, folder=user_id if user_id else "guest") or f"/clips/{fname}"
-                if clip_url.startswith("/clips/") and user_id and access_token:
-                    pub = upload_user_clip_to_supabase(fpath, user_id, access_token)
-                    if pub: clip_url = pub
-                if clip_url.startswith("/clips/"):
-                    clip_url = f"{base}{clip_url}"
+                clip_url = _render_centered_fallback_clip(
+                    vpath, chunk.start, chunk.duration, fpath,
+                    words=chunk.words, burn_captions=burn_captions, caption_style=caption_style,
+                    aspect_ratio=aspect_ratio, user_id=user_id, access_token=access_token, base=base,
+                )
                 captions = response_captions_for_chunk(chunk)
                 social_caption, hashtags = build_social_caption_and_hashtags(title_text, chunk)
                 clips_out[idx] = {
@@ -2807,11 +2875,6 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
                 }
                 logger.info(f"Retry render succeeded for clip {idx + 1}")
             except Exception as retry_err:
-                if os.path.exists(fpath + ".ass"):
-                    try:
-                        os.remove(fpath + ".ass")
-                    except OSError as cleanup_error:
-                        logger.warning(f"Could not remove subtitle temp file {fpath}.ass: {cleanup_error}")
                 logger.error(f"Retry render also failed for clip {idx + 1}: {retry_err}")
 
     clips_out = [c for c in clips_out if c is not None]
@@ -2831,7 +2894,7 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
     update_job(100, "Complete")
     return result
 
-async def run_youtube_transcript_first_pipeline(url: str, n: int, base: str, job_id: str = None, user_id: str = None, access_token: str = None, clip_duration: str = "auto") -> dict:
+def run_youtube_transcript_first_pipeline(url: str, n: int, base: str, job_id: str = None, user_id: str = None, access_token: str = None, clip_duration: str = "auto") -> dict:
     """Fast path for captioned YouTube videos: score captions first, then download only selected windows."""
     def update_job(prog: int, step: str):
         if job_id:
@@ -2934,10 +2997,7 @@ def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = 
     try:
         if is_youtube_url(url) and start_sec is None and end_sec is None:
             try:
-                import asyncio
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                res = loop.run_until_complete(run_youtube_transcript_first_pipeline(url, n, base, job_id, user_id=user_id, access_token=access_token, clip_duration=clip_duration))
+                res = run_youtube_transcript_first_pipeline(url, n, base, job_id, user_id=user_id, access_token=access_token, clip_duration=clip_duration)
                 res["aspect_ratio"] = aspect_ratio
                 res["tracking_mode"] = tracking_mode
                 push_job_update(job_id, progress=100, current_step="Complete", status="completed", result=res, user_id=user_id, access_token=access_token)
@@ -3014,21 +3074,18 @@ def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = 
         push_job_update(job_id, progress=0, current_step="Failed", status="failed", error=str(e), user_id=user_id, access_token=access_token)
 
 def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart"):
+    full_video_cache = {"path": None, "lock": threading.Lock()}
+    downloaded_sections: List[str] = []
     try:
-        import asyncio
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-
         is_yt = is_youtube_url(url)
-        vpath = url if is_yt else url
+        vpath = url
 
         def update_job(prog: int, step: str):
             push_job_update(job_id, prog, step, user_id=user_id, access_token=access_token)
 
-        update_job(60, "FFmpeg 1080p HD Safe Crop & Subtitle Transcoding...")
+        update_job(60, "Rendering vertical clips & captions...")
         clips_out = [None] * len(clips)
         clip_errors = []
-        full_video_cache = {"path": None, "lock": threading.Lock()}
 
         def get_full_video_fallback():
             with full_video_cache["lock"]:
@@ -3051,6 +3108,8 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                     sec_path = None
                     try:
                         sec_path = download_youtube_section(url, RAW_UPLOADS_DIR, section_start, section_end, i)
+                        if sec_path:
+                            downloaded_sections.append(sec_path)
                     except Exception as ytdlp_err:
                         logger.warning(f"yt-dlp section download failed for clip {i}, falling back to full video download: {ytdlp_err}")
                         update_job(60 + int((i / max(1, len(clips))) * 20), f"Downloading full source video (clip {i + 1})...")
@@ -3127,7 +3186,7 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                 else:
                     errMsg = err[0] if err else "unknown error"
                     clip_errors.append(f"Clip {idx + 1} initial render: {errMsg}")
-        # Retry any failed clips with a centered-crop safe fallback so all requested clips are delivered
+        # Retry any failed clips with the shared centered-crop safe fallback
         for idx in range(len(clips_out)):
             if clips_out[idx] is None and idx < len(clips):
                 clip = clips[idx]
@@ -3137,9 +3196,10 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                     logger.info(f"Retrying render for clip {idx + 1} with safe fallback...")
                     sec_start = max(0.0, float(clip.get('startSec', 0)))
                     sec_end = max(sec_start + 3.0, float(clip.get('endSec', sec_start + 15)))
-                    sec_path = None
                     if is_yt:
                         sec_path = download_youtube_section(url, RAW_UPLOADS_DIR, sec_start, sec_end, idx)
+                        if sec_path:
+                            downloaded_sections.append(sec_path)
                         cut_start = 0.0
                         cut_dur = sec_end - sec_start
                     else:
@@ -3147,44 +3207,17 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                         cut_start = sec_start
                         cut_dur = sec_end - sec_start
 
-                    ass_path = fpath + ".ass"
-                    basic_filter = vertical_quality_filter('(in_w-out_w)/2')
-                    if burn_captions:
-                        words_for_retry = source_captions_from_clip(clip, cut_start)
-                        if not words_for_retry:
-                            raise Exception("Captions were requested, but no timestamped words were available.")
-                        generate_ass_file(words_for_retry, cut_start, ass_path, cut_start + cut_dur, style=caption_style)
-                        escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
-                        basic_filter += f",subtitles='{escaped_ass}'"
-                    basic_filter += ",fps=30"
-                    cmd = [
-                        resolve_media_binary("FFMPEG_BINARY", "ffmpeg"), "-y", "-hide_banner", "-loglevel", "error",
-                        "-ss", str(cut_start), "-i", sec_path, "-t", str(cut_dur),
-                        "-vf", basic_filter, *render_quality_args(),
-                        "-af", "asetpts=PTS-STARTPTS", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-movflags", "+faststart", "-pix_fmt", "yuv420p", fpath
-                    ]
-                    subprocess.run(cmd, capture_output=True, text=True, check=True)
-                    if os.path.exists(ass_path):
-                        try:
-                            os.remove(ass_path)
-                        except OSError as cleanup_error:
-                            logger.warning(f"Could not remove subtitle temp file {ass_path}: {cleanup_error}")
-                    clip_url = f"/clips/{fname}"
-                    if user_id and access_token:
-                        pub = upload_user_clip_to_supabase(fpath, user_id, access_token)
-                        if pub: clip_url = pub
-                    if clip_url.startswith("/clips/"):
-                        clip_url = f"{base}{clip_url}"
+                    words_for_retry = source_captions_from_clip(clip, cut_start) if burn_captions else []
+                    clip_url = _render_centered_fallback_clip(
+                        sec_path, cut_start, cut_dur, fpath,
+                        words=words_for_retry, burn_captions=burn_captions, caption_style=caption_style,
+                        aspect_ratio=aspect_ratio, user_id=user_id, access_token=access_token, base=base,
+                    )
                     clip['clip_url'] = clip_url
                     clip['clipUrl'] = clip_url
                     clips_out[idx] = clip
                     logger.info(f"Retry render succeeded for clip {idx + 1}")
                 except Exception as retry_err:
-                    if os.path.exists(fpath + ".ass"):
-                        try:
-                            os.remove(fpath + ".ass")
-                        except OSError as cleanup_error:
-                            logger.warning(f"Could not remove subtitle temp file {fpath}.ass: {cleanup_error}")
                     logger.exception("Retry render failed for job %s clip %s", job_id, idx + 1)
                     clip_errors.append(f"Clip {idx + 1} retry: {retry_err}")
 
@@ -3206,41 +3239,65 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
     except Exception as e:
         logger.error(f"Render job {job_id} failed: {e}")
         push_job_update(job_id, progress=0, current_step="Failed", status="failed", error=str(e), user_id=user_id, access_token=access_token)
+    finally:
+        for tmp_sec in downloaded_sections:
+            try:
+                if tmp_sec and os.path.exists(tmp_sec):
+                    os.remove(tmp_sec)
+            except OSError:
+                pass
+        fv_path = full_video_cache.get("path")
+        if fv_path and os.path.exists(fv_path):
+            try:
+                os.remove(fv_path)
+            except OSError:
+                pass
 
 def execute_job_bg(job_id: str, vpath: str, url_or_name: str, n: int, base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart"):
     try:
-        import asyncio
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        res = loop.run_until_complete(run_pipeline(vpath, url_or_name, n, base, job_id, burn_captions=burn_captions, user_id=user_id, access_token=access_token, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode))
+        res = run_pipeline(vpath, url_or_name, n, base, job_id, burn_captions=burn_captions, user_id=user_id, access_token=access_token, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode)
         push_job_update(job_id, progress=100, current_step="Complete", status="completed", result=res, user_id=user_id, access_token=access_token)
     except Exception as e:
         logger.error(f"Job {job_id} failed: {e}")
         push_job_update(job_id, progress=0, current_step="Failed", status="failed", error=str(e), user_id=user_id, access_token=access_token)
+    finally:
+        # Clean up ephemeral ingested/uploaded raw source video immediately after job completion
+        try:
+            if vpath and RAW_UPLOADS_DIR and os.path.abspath(vpath).startswith(os.path.abspath(RAW_UPLOADS_DIR)) and os.path.exists(vpath):
+                os.remove(vpath)
+        except OSError:
+            pass
 
 @app.post("/api/process")
 async def process_video_api(body: ProcessRequest, request: Request):
     enforce_rate_limit(request, "process", max_requests=12, window_seconds=60)
     safe_url = validate_public_media_url(body.url)
     base = str(request.base_url).rstrip("/")
-    user_id, access_token = verify_request_user(request, body.user_id)
-    enforce_daily_quota(request, "clipping", user_id=user_id, guest_limit=GUEST_DAILY_CLIP_LIMIT, user_limit=USER_DAILY_CLIP_LIMIT)
+    user_id, access_token = await run_in_threadpool(verify_request_user, request, body.user_id)
+    await run_in_threadpool(enforce_daily_quota, request, "clipping", user_id, GUEST_DAILY_CLIP_LIMIT, USER_DAILY_CLIP_LIMIT)
     maybe_schedule_storage_sweep()
+    vpath = None
     try:
         vpath = await run_in_threadpool(download_video_ingest, safe_url, RAW_UPLOADS_DIR)
-        return await run_pipeline(vpath, safe_url, max(1, min(body.num_clips, 30)), base, burn_captions=body.burn_captions, user_id=user_id, access_token=access_token, clip_duration=body.clip_duration)
+        return await run_in_threadpool(run_pipeline, vpath, safe_url, max(1, min(body.num_clips, 30)), base, None, body.burn_captions, user_id, access_token, body.clip_duration)
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Process failed: {e}")
         raise HTTPException(500, "Video processing failed. Please retry or upload the video file directly.")
+    finally:
+        if vpath and os.path.exists(vpath):
+            try:
+                os.remove(vpath)
+            except OSError:
+                pass
 
 run_background_job_modal = None
 run_background_upload_job_modal = None
 run_background_render_job_modal = None
 
 @app.post("/api/jobs/render")
-async def create_render_job_api(body: RenderRequest, background_tasks: BackgroundTasks, request: Request = None):
+def create_render_job_api(body: RenderRequest, background_tasks: BackgroundTasks, request: Request = None):
     enforce_rate_limit(request, "jobs_render", max_requests=12, window_seconds=60)
     if not body.clips: raise HTTPException(400, "Clips cannot be empty")
     safe_source = validate_render_source_target(body.url)
@@ -3263,7 +3320,7 @@ async def create_render_job_api(body: RenderRequest, background_tasks: Backgroun
     return {"job_id": job_id, "status": "processing"}
 
 @app.post("/api/jobs/create")
-async def create_job_api(body: ProcessRequest, background_tasks: BackgroundTasks, request: Request = None):
+def create_job_api(body: ProcessRequest, background_tasks: BackgroundTasks, request: Request = None):
     enforce_rate_limit(request, "jobs_create", max_requests=12, window_seconds=60)
     safe_url = validate_public_media_url(body.url)
     base = str(request.base_url).rstrip("/") if request else "https://ibeekay1993--clipz-stream-fastapi-app.modal.run"
@@ -3305,7 +3362,7 @@ async def create_job_api(body: ProcessRequest, background_tasks: BackgroundTasks
     return {"job_id": job_id, "status": "processing"}
 
 @app.get("/api/jobs/status/{job_id}")
-async def get_job_status(job_id: str, request: Request):
+def get_job_status(job_id: str, request: Request):
     # Job IDs are not authorization tokens. Verify the caller before returning
     # any account-owned result, including rendered media URLs.
     record = JOBS.get(job_id)
@@ -3334,8 +3391,8 @@ async def get_job_status(job_id: str, request: Request):
 async def upload_video_api(request: Request, background_tasks: BackgroundTasks, file: UploadFile = File(...), num_clips: int = Form(3), clip_duration: str = Form("auto"), user_id: Optional[str] = Form(None), burn_captions: bool = Form(True), caption_style: str = Form("neon"), aspect_ratio: str = Form("9:16"), tracking_mode: str = Form("smart")):
     enforce_rate_limit(request, "upload", max_requests=10, window_seconds=60)
     base = str(request.base_url).rstrip("/")
-    verified_user_id, access_token = verify_request_user(request, user_id)
-    enforce_daily_quota(request, "clipping", user_id=verified_user_id, guest_limit=GUEST_DAILY_CLIP_LIMIT, user_limit=USER_DAILY_CLIP_LIMIT)
+    verified_user_id, access_token = await run_in_threadpool(verify_request_user, request, user_id)
+    await run_in_threadpool(enforce_daily_quota, request, "clipping", verified_user_id, GUEST_DAILY_CLIP_LIMIT, USER_DAILY_CLIP_LIMIT)
     maybe_schedule_storage_sweep()
     ext = (os.path.splitext(file.filename or "")[1] or ".mp4").lower()
     if ext not in ALLOWED_UPLOAD_EXTENSIONS:
@@ -3355,27 +3412,24 @@ async def upload_video_api(request: Request, background_tasks: BackgroundTasks, 
                     raise HTTPException(status_code=413, detail=f"File exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload limit.")
                 buffer.write(chunk)
             buffer.flush()
-            os.fsync(buffer.fileno())
+            await run_in_threadpool(os.fsync, buffer.fileno())
 
         if uploaded_bytes == 0:
             raise HTTPException(status_code=400, detail="The uploaded file is empty. Please choose a video and try again.")
 
-        # Commit the uploaded file immediately so it persists safely across Modal Volume reloads/containers
+        # Persist uploaded file metadata non-blockingly so other polling requests stay responsive
         if modal_volume:
             try:
-                modal_volume.commit()
+                await run_in_threadpool(modal_volume.commit)
             except Exception as ve:
                 logger.warning(f"Modal volume commit note after upload: {ve}")
 
         logger.info("Upload received: job=%s filename=%s bytes=%s", job_id, file.filename, uploaded_bytes)
 
-        push_job_update(
-            job_id=job_id,
-            progress=5,
-            current_step="File uploaded successfully. Preparing AI pipeline...",
-            status="processing",
-            user_id=verified_user_id,
-            access_token=access_token
+        await run_in_threadpool(
+            push_job_update,
+            job_id, 5, "File uploaded successfully. Preparing AI pipeline...",
+            "processing", None, None, verified_user_id, access_token,
         )
 
         num_c = max(1, min(num_clips, 30))
@@ -3641,8 +3695,8 @@ async def render_uploaded_sections_api(
     """Render pre-cut section MP4s uploaded directly by Clipz Android after /api/jobs/analyze-audio."""
     enforce_rate_limit(request, "upload", max_requests=10, window_seconds=60)
     base = str(request.base_url).rstrip("/")
-    verified_user_id, access_token = verify_request_user(request, user_id)
-    enforce_daily_quota(request, "clipping", user_id=verified_user_id, guest_limit=GUEST_DAILY_CLIP_LIMIT, user_limit=USER_DAILY_CLIP_LIMIT)
+    verified_user_id, access_token = await run_in_threadpool(verify_request_user, request, user_id)
+    await run_in_threadpool(enforce_daily_quota, request, "clipping", verified_user_id, GUEST_DAILY_CLIP_LIMIT, USER_DAILY_CLIP_LIMIT)
     maybe_schedule_storage_sweep()
 
     try:
@@ -3677,17 +3731,14 @@ async def render_uploaded_sections_api(
 
         if modal_volume:
             try:
-                modal_volume.commit()
+                await run_in_threadpool(modal_volume.commit)
             except Exception:
                 pass
 
-        push_job_update(
-            job_id=job_id,
-            progress=76,
-            current_step="Rendering vertical clips & captions...",
-            status="processing",
-            user_id=verified_user_id,
-            access_token=access_token,
+        await run_in_threadpool(
+            push_job_update,
+            job_id, 76, "Rendering vertical clips & captions...",
+            "processing", None, None, verified_user_id, access_token,
         )
         background_tasks.add_task(
             execute_sections_render_bg,
@@ -3710,7 +3761,7 @@ async def serve_clip(filename: str, download: bool = False, name: Optional[str] 
     path = os.path.join(CLIPS_DIR, filename)
     if not os.path.exists(path) and modal_volume:
         try:
-            modal_volume.reload()
+            await run_in_threadpool(modal_volume.reload)
         except Exception as ve:
             logger.warning(f"Modal volume reload note before serving clip: {ve}")
     if not os.path.exists(path):
@@ -3855,7 +3906,7 @@ def detect_media_platform(url: str, extractor: str = "") -> str:
     return "Web Video"
 
 
-_MEDIA_INSPECT_CACHE: Dict[str, Tuple[float, dict, dict]] = {}
+_MEDIA_INSPECT_CACHE: "OrderedDict[str, Tuple[float, dict, dict]]" = OrderedDict()
 _MEDIA_INSPECT_LOCK = threading.Lock()
 
 
@@ -3869,21 +3920,20 @@ def _get_cached_inspect(url: str, max_age: float = 300.0) -> Optional[Tuple[dict
         if now - ts > max_age:
             del _MEDIA_INSPECT_CACHE[url]
             return None
+        _MEDIA_INSPECT_CACHE.move_to_end(url)
         return dict(payload), dict(raw_info)
 
 
 def _set_cached_inspect(url: str, payload: dict, raw_info: dict) -> None:
     now = time.time()
     with _MEDIA_INSPECT_LOCK:
-        if len(_MEDIA_INSPECT_CACHE) >= 128:
-            stale = [k for k, (ts, _, _) in _MEDIA_INSPECT_CACHE.items() if now - ts > 300.0]
-            for k in stale:
-                del _MEDIA_INSPECT_CACHE[k]
-            if len(_MEDIA_INSPECT_CACHE) >= 128:
-                oldest = sorted(_MEDIA_INSPECT_CACHE.items(), key=lambda kv: kv[1][0])[:32]
-                for k, _ in oldest:
-                    _MEDIA_INSPECT_CACHE.pop(k, None)
         _MEDIA_INSPECT_CACHE[url] = (now, dict(payload), dict(raw_info))
+        _MEDIA_INSPECT_CACHE.move_to_end(url)
+        for k in list(_MEDIA_INSPECT_CACHE.keys()):
+            if now - _MEDIA_INSPECT_CACHE[k][0] > 300.0:
+                del _MEDIA_INSPECT_CACHE[k]
+        while len(_MEDIA_INSPECT_CACHE) > 128:
+            _MEDIA_INSPECT_CACHE.popitem(last=False)
 
 
 def _inspect_media_sync(url: str) -> dict:
@@ -4118,8 +4168,8 @@ async def downloader_inspect_api(body: DownloaderInspectRequest, request: Reques
 async def downloader_fetch_api(body: DownloaderFetchRequest, request: Request):
     """Download a public video/audio in the requested quality and return a direct attachment URL."""
     enforce_rate_limit(request, "downloader_fetch", max_requests=15, window_seconds=60)
-    user_id, _ = verify_request_user(request, None)
-    enforce_daily_quota(request, "download", user_id=user_id, guest_limit=GUEST_DAILY_DOWNLOAD_LIMIT, user_limit=USER_DAILY_DOWNLOAD_LIMIT)
+    user_id, _ = await run_in_threadpool(verify_request_user, request, None)
+    await run_in_threadpool(enforce_daily_quota, request, "download", user_id, GUEST_DAILY_DOWNLOAD_LIMIT, USER_DAILY_DOWNLOAD_LIMIT)
     maybe_schedule_storage_sweep()
     url = validate_public_media_url(body.url)
     quality = body.quality if body.quality in ("best_mp4", "720p_mp4", "480p_mp4", "audio_mp3") else "best_mp4"
@@ -4194,10 +4244,8 @@ async def downloader_caption_api(body: DownloaderCaptionRequest, request: Reques
                         max_tokens=200,
                     )
                 )
-                raw = strip_reasoning_blocks(completion.choices[0].message.content or "")
-                match = re.search(r"\{[\s\S]*\}", raw)
-                if match:
-                    parsed = json.loads(match.group(0))
+                parsed = parse_json_object(completion.choices[0].message.content or "")
+                if parsed:
                     cap = re.sub(r"(?:\s+#[A-Za-z0-9_]+)+\s*$", "", str(parsed.get("caption") or "").strip()).strip()
                     tags: List[str] = []
                     for raw_t in (parsed.get("hashtags") or []):
@@ -4365,7 +4413,7 @@ async def serve_downloaded_media(file_id: str, name: Optional[str] = None):
     path = os.path.join(DOWNLOADS_DIR, file_id)
     if not os.path.exists(path) and modal_volume:
         try:
-            modal_volume.reload()
+            await run_in_threadpool(modal_volume.reload)
         except Exception as ve:
             logger.warning(f"Modal volume reload note before serving download: {ve}")
     if not os.path.exists(path):

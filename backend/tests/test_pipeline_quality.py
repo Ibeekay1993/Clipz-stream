@@ -606,5 +606,61 @@ class SpeedAndAiModelTests(unittest.TestCase):
         main_mod._MEDIA_INSPECT_CACHE.clear()
 
 
+class EngineeringArchitectureTests(unittest.TestCase):
+    def test_groq_model_ranking_prefers_fast_reliable_models_over_gpt_oss_and_allam(self):
+        from types import SimpleNamespace
+        from backend import groq_models
+
+        groq_models._GROQ_CHAT_MODELS_CACHE.clear()
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(
+                list=lambda: SimpleNamespace(
+                    data=[
+                        SimpleNamespace(id="allam-2-7b"),
+                        SimpleNamespace(id="openai/gpt-oss-120b"),
+                        SimpleNamespace(id="qwen/qwen3.8-27b"),
+                        SimpleNamespace(id="meta-llama/llama-4-scout-17b-16e-instruct"),
+                    ]
+                )
+            )
+        )
+        ordered = groq_models.resolve_groq_chat_models(fake_client)
+        self.assertEqual(ordered[0], "meta-llama/llama-4-scout-17b-16e-instruct")
+        self.assertLess(ordered.index("qwen/qwen3.8-27b"), ordered.index("openai/gpt-oss-120b"))
+        self.assertLess(ordered.index("openai/gpt-oss-120b"), ordered.index("allam-2-7b"))
+        self.assertEqual(
+            groq_models.parse_json_object('<think>thoughts</think>\n```json\n{"caption": "Hi"}\n```'),
+            {"caption": "Hi"},
+        )
+        groq_models._GROQ_CHAT_MODELS_CACHE.clear()
+
+    def test_pipelines_are_synchronous_without_leaking_event_loops(self):
+        import inspect
+        from unittest.mock import patch
+        from backend import main as main_mod
+
+        self.assertFalse(inspect.iscoroutinefunction(main_mod.run_pipeline))
+        self.assertFalse(inspect.iscoroutinefunction(main_mod.run_youtube_transcript_first_pipeline))
+        with patch("backend.main.os.cpu_count", return_value=4):
+            self.assertEqual(main_mod.render_worker_count(5), 2)
+            self.assertEqual(main_mod.ffmpeg_threads_for_workers(2), 2)
+
+    def test_social_publish_download_blocks_redirects_to_protect_against_ssrf(self):
+        from unittest.mock import MagicMock, patch
+        from fastapi import HTTPException
+        from backend import social_publish
+
+        fake_resp = MagicMock()
+        fake_resp.status_code = 302
+        fake_resp.__enter__.return_value = fake_resp
+        fake_resp.__exit__.return_value = False
+        with patch.object(social_publish, "validate_publish_video_url", return_value="https://example.com/clip.mp4"):
+            with patch("backend.social_publish.requests.get", return_value=fake_resp) as mock_get:
+                with self.assertRaises(HTTPException) as ctx:
+                    social_publish._download_temp_mp4("https://example.com/clip.mp4")
+                self.assertEqual(ctx.exception.status_code, 400)
+                self.assertFalse(mock_get.call_args.kwargs.get("allow_redirects"))
+
+
 if __name__ == "__main__":
     unittest.main()

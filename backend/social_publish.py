@@ -32,6 +32,11 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
+try:
+    from backend.ssrf_guard import socket_guard_scope, validate_public_http_url
+except ImportError:
+    from ssrf_guard import socket_guard_scope, validate_public_http_url
+
 logger = logging.getLogger("clipz_social_publish")
 router = APIRouter(prefix="/api/publish", tags=["social-publish"])
 
@@ -139,30 +144,14 @@ def _pkce_pair() -> Tuple[str, str]:
 
 
 def validate_publish_video_url(video_url: str) -> str:
-    """Allow only HTTPS video URLs from trusted Clipz storage hosts (R2, Supabase, Modal) or public HTTPS hosts."""
+    """Allow only public HTTPS video URLs (strictly enforces SSRF & DNS protections)."""
     cleaned = (video_url or "").strip()
-    parsed = urlsplit(cleaned)
-    if parsed.scheme != "https" or not parsed.hostname:
+    if urlsplit(cleaned).scheme != "https":
         raise HTTPException(400, "Video URL must be a valid HTTPS link.")
-    host = parsed.hostname.lower()
-    if host in {"localhost", "127.0.0.1", "0.0.0.0", "::1"} or host.endswith(".local") or host.endswith(".internal"):
-        raise HTTPException(400, "Private or local video URLs cannot be published.")
     try:
-        ip = ipaddress.ip_address(host)
-        if not ip.is_global:
-            raise HTTPException(400, "Non-public IP addresses are not allowed.")
-    except ValueError:
-        try:
-            infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-            for info in infos:
-                addr = ipaddress.ip_address(info[4][0])
-                if not addr.is_global:
-                    raise HTTPException(400, "Video URL resolves to a private network address.")
-        except HTTPException:
-            raise
-        except Exception:
-            raise HTTPException(400, "Could not resolve video host.")
-    return cleaned
+        return validate_public_http_url(cleaned, allow_dns_failure=False)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 def _safe_return_path(return_to: str) -> str:
@@ -458,24 +447,34 @@ def _refresh_native_token_if_needed(conn: Dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 def _download_temp_mp4(video_url: str) -> str:
+    safe_url = validate_publish_video_url(video_url)
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
     tmp.close()
     total = 0
     max_bytes = 250 * 1024 * 1024  # 250 MB safety cap
-    with requests.get(video_url, stream=True, timeout=60, allow_redirects=True) as r:
-        if r.status_code != 200:
-            os.unlink(tmp.name)
-            raise HTTPException(502, f"Could not fetch clip MP4 (HTTP {r.status_code}).")
-        with open(tmp.name, "wb") as f:
-            for chunk in r.iter_content(chunk_size=1024 * 1024):
-                if not chunk:
-                    continue
-                total += len(chunk)
-                if total > max_bytes:
-                    os.unlink(tmp.name)
-                    raise HTTPException(413, "Clip exceeds 250 MB direct-upload limit.")
-                f.write(chunk)
-    return tmp.name
+    try:
+        with socket_guard_scope(enabled=True):
+            with requests.get(safe_url, stream=True, timeout=60, allow_redirects=False) as r:
+                if r.status_code in (301, 302, 303, 307, 308):
+                    raise HTTPException(400, "Video URL redirects are not permitted during direct publishing.")
+                if r.status_code != 200:
+                    raise HTTPException(502, f"Could not fetch clip MP4 (HTTP {r.status_code}).")
+                with open(tmp.name, "wb") as f:
+                    for chunk in r.iter_content(chunk_size=1024 * 1024):
+                        if not chunk:
+                            continue
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise HTTPException(413, "Clip exceeds 250 MB direct-upload limit.")
+                        f.write(chunk)
+        return tmp.name
+    except Exception:
+        try:
+            if os.path.exists(tmp.name):
+                os.unlink(tmp.name)
+        except OSError:
+            pass
+        raise
 
 
 def _publish_native_x(conn: Dict[str, Any], video_url: str, caption: str) -> Dict[str, Any]:
