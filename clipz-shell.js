@@ -331,9 +331,6 @@
                         ? `<p>${isReadyOnPhone ? "Downloaded automatically and ready to install" : `Upgrading from v${escUpdate(localName)}`}</p>
                            <ul class="clipz-update-list">${highlights.map((h) => `<li>${escUpdate(h)}</li>`).join("")}</ul>`
                         : `<p id="clipz-update-dialog-notes">You're currently on v${escUpdate(localName)}. ${escUpdate(meta.notes || "Update now for the latest improvements.")}</p>`;
-                    const techHtml = meta.details
-                        ? `<details class="clipz-update-details"><summary>Release details</summary><p>${escUpdate(meta.details)}</p></details>`
-                        : "";
                     const overlay = document.createElement("div");
                     overlay.id = "clipz-update-overlay";
                     overlay.className = "clipz-update-overlay";
@@ -342,7 +339,6 @@
                             <p class="clipz-update-dialog-eyebrow">What's new in v${escUpdate(meta.versionName)}</p>
                             <h3 id="clipz-update-dialog-title">${isReadyOnPhone ? `Clipz v${escUpdate(meta.versionName)} downloaded` : `Clipz v${escUpdate(meta.versionName)} is ready`}</h3>
                             ${bodyHtml}
-                            ${techHtml}
                             <div class="clipz-update-progress-wrap" id="clipz-update-progress-wrap">
                                 <div class="clipz-update-progress-track">
                                     <div class="clipz-update-progress-fill" id="clipz-update-progress-fill"></div>

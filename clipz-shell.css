@@ -414,21 +414,6 @@ body.clipz-old-apk .clipz-topbar {
     line-height: 1.45;
     color: #d6dde6;
 }
-.clipz-update-details {
-    margin: 0 0 14px;
-    font-size: 12px;
-    color: #8b96a4;
-}
-.clipz-update-details summary {
-    cursor: pointer;
-    color: #9aa5b1;
-    user-select: none;
-}
-.clipz-update-details p {
-    margin: 6px 0 0;
-    font-size: 12px;
-    color: #7d8896;
-}
 .clipz-update-progress-wrap {
     display: none;
     margin-bottom: 16px;

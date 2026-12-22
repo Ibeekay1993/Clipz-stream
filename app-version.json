@@ -3,12 +3,11 @@
   "versionName": "1.11",
   "apkUrl": "https://studio.claimspilot.online/clipz-android.apk",
   "highlights": [
-    "Silent automatic background update pre-download — future updates download on their own before prompting to install",
-    "Videos now download directly inside the app with a live 0-100% progress bar (never leaves to Chrome)",
-    "Fixed TikTok, X, YouTube, and Share buttons after saving a video or clip",
-    "Faster single-hop AI share captions and automatic login session refresh",
-    "Live Twitch and Kick broadcast capture and reliable screen-lock downloads"
+    "Videos download directly inside Clipz with a live progress bar",
+    "Direct TikTok, X, and phone sharing right after saving",
+    "Automatic background downloads for future updates",
+    "Faster AI share captions and automatic session refresh",
+    "Live Twitch and Kick capture plus steadier screen-lock downloads"
   ],
-  "notes": "Silent background update pre-downloading, in-app Downloads/Clipz saving with live 0-100% progress (no Chrome handoff), and reliable TikTok/X/Share buttons.",
-  "details": "Adds silent OkHttp APK pre-downloading in MainActivity, deduplicates native AlertDialog vs web update modal with sessionStorage dismiss state, adds ClipzNativeBridge.downloadRemoteMedia, declares Android <queries> packages for TikTok/X/YouTube/Instagram, and wraps MediaStore URIs in FileProvider + ClipData."
+  "notes": "In-app download progress, reliable TikTok and X sharing, and automatic background update downloads."
 }
