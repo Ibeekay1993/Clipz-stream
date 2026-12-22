@@ -14,6 +14,7 @@
         guide: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
         android: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>',
         menu: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>',
+        close: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
     };
 
     const CREATE_NAV = [
@@ -59,14 +60,27 @@
 
         document.body.classList.add("clipz-shell-body");
 
+        let nativeVerTag = "";
+        try {
+            if (window.ClipzNative && typeof window.ClipzNative.getVersion === "function") {
+                const v = String(window.ClipzNative.getVersion() || "").trim();
+                if (v) nativeVerTag = `<span class="clipz-sidebar-ver">v${v.replace(/[&<>"']/g, "")}</span>`;
+            }
+        } catch {}
+
         const sidebar = document.createElement("aside");
         sidebar.className = "clipz-sidebar";
         sidebar.setAttribute("aria-label", "Clipz navigation");
         sidebar.innerHTML = `
-            <a class="clipz-sidebar-brand" href="/" aria-label="Clipz home">
-                <img src="/clipz-logo.png" alt="Clipz logo" width="30" height="30">
-                <span>Clipz</span>
-            </a>
+            <div class="clipz-sidebar-header">
+                <a class="clipz-sidebar-brand" href="/" aria-label="Clipz home">
+                    <img src="/clipz-logo.png" alt="Clipz logo" width="28" height="28">
+                    <span>Clipz</span>
+                </a>
+                <button type="button" class="clipz-drawer-close" id="clipz-drawer-close" aria-label="Close menu">
+                    ${ICONS.close}
+                </button>
+            </div>
 
             <p class="clipz-nav-group-label">Create</p>
             <nav class="clipz-nav-list">
@@ -109,7 +123,10 @@
 
             <div class="clipz-sidebar-footer">
                 ${window.ClipzNative ? "" : `<a class="clipz-nav-item clipz-apk-link" href="/clipz-android.apk" download="Clipz-Android.apk">${ICONS.android}<span>Get Android App</span></a>`}
-                <span class="clipz-sidebar-status" id="clipz-sidebar-status">Guest · 24h local</span>
+                <div class="clipz-sidebar-meta">
+                    <span class="clipz-sidebar-status" id="clipz-sidebar-status">Guest · 24h local</span>
+                    ${nativeVerTag}
+                </div>
             </div>
         `;
 
@@ -128,7 +145,10 @@
                     ${ICONS.menu}
                 </button>
                 <div class="clipz-breadcrumb">
-                    <span>Clipz</span>
+                    <a class="clipz-topbar-brand" href="/">
+                        <img src="/clipz-logo.png" alt="" width="20" height="20">
+                        <span>Clipz</span>
+                    </a>
                     <span class="clipz-breadcrumb-sep">/</span>
                     <span class="clipz-breadcrumb-current" id="clipz-topbar-current">${pageTitle}</span>
                 </div>
@@ -149,6 +169,14 @@
 
         document.getElementById("clipz-menu-toggle")?.addEventListener("click", () => {
             document.body.classList.toggle("clipz-drawer-open");
+        });
+        document.getElementById("clipz-drawer-close")?.addEventListener("click", () => {
+            document.body.classList.remove("clipz-drawer-open");
+        });
+        document.addEventListener("keydown", (e) => {
+            if (e.key === "Escape" && document.body.classList.contains("clipz-drawer-open")) {
+                document.body.classList.remove("clipz-drawer-open");
+            }
         });
 
         sidebar.addEventListener("click", (e) => {

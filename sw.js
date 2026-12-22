@@ -1,5 +1,5 @@
 // Clipz PWA Service Worker — network-first shell with versioned cache cleanup & uncached installer/update checks
-const CACHE_NAME = "clipz-pwa-v8";
+const CACHE_NAME = "clipz-pwa-v9";
 const BYPASS_PATHS = new Set(["/app-version.json", "/clipz-android.apk", "/sw.js"]);
 
 self.addEventListener("install", () => {
