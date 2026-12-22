@@ -125,17 +125,17 @@ body[data-clipz-page="home"] .clipz-content {
 
 /* Minimal SaaS Launchpad Hub */
 .home-hub {
-    padding-top: clamp(16px, 5vh, 48px);
+    padding-top: clamp(36px, 8vh, 80px);
     display: grid;
-    gap: 18px;
+    gap: 0;
 }
 
 .home-hub h1 {
-    margin: 0;
-    font-size: clamp(26px, 3.6vw, 36px);
+    margin: 0 0 24px;
+    font-size: clamp(22px, 3.6vw, 36px);
     font-weight: 500;
-    line-height: 1.1;
-    letter-spacing: -0.03em;
+    line-height: 1.28;
+    letter-spacing: -0.025em;
     color: var(--text);
 }
 
@@ -144,7 +144,7 @@ body[data-clipz-page="home"] .clipz-content {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 6px 6px 6px 14px;
+    padding: 6px 8px 6px 14px;
     border-radius: 12px;
     background: var(--surface);
     border: 1px solid var(--hairline-strong);
@@ -156,13 +156,13 @@ body[data-clipz-page="home"] .clipz-content {
 .hero-launcher input {
     flex: 1;
     min-width: 0;
-    height: 38px;
+    height: 48px;
     border: 0;
     outline: none;
     background: transparent;
     color: var(--text);
     font: inherit;
-    font-size: 14px;
+    font-size: 14.5px;
 }
 .hero-launcher input::placeholder {
     color: var(--text-muted);
@@ -216,6 +216,7 @@ body[data-clipz-page="home"] .clipz-content {
 
 /* Single Row of 3 Tool Buttons */
 .tools-grid {
+    margin-top: 26px;
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 10px;
@@ -277,11 +278,25 @@ body[data-clipz-page="home"] .clipz-content {
 }
 
 .home-foot {
+    margin-top: 18px;
     display: flex;
     align-items: center;
     gap: 16px;
     flex-wrap: wrap;
-    padding-top: 2px;
+}
+.home-ad-slot {
+    margin-top: 24px;
+    min-height: 60px;
+    border-radius: 10px;
+    border: 1px solid var(--hairline);
+    background: var(--surface);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+.home-ad-slot[hidden] {
+    display: none;
 }
 .home-foot-link {
     font-size: 12.5px;
@@ -300,24 +315,26 @@ button:focus-visible {
 
 @media (max-width: 560px) {
     body[data-clipz-page="home"] .clipz-content {
-        padding: 12px 14px 24px;
+        padding: 16px 14px 28px;
     }
     .home-hub {
-        padding-top: 4px;
-        gap: 14px;
+        padding-top: 26px;
+        gap: 0;
     }
     .home-hub h1 {
-        font-size: 23px;
+        font-size: 24px;
+        margin-bottom: 22px;
     }
     .hero-launcher {
         flex-direction: column;
         align-items: stretch;
-        padding: 8px;
-        gap: 8px;
+        padding: 10px;
+        gap: 10px;
     }
     .hero-launcher input {
-        height: 36px;
-        padding: 0 4px;
+        height: 46px;
+        padding: 0 6px;
+        font-size: 14.5px;
     }
     .hero-launcher-controls {
         width: 100%;
@@ -331,7 +348,11 @@ button:focus-visible {
         height: 36px;
     }
     .tools-grid {
+        margin-top: 24px;
         gap: 8px;
+    }
+    .home-foot {
+        margin-top: 18px;
     }
     .tool-card {
         padding: 12px 10px;
