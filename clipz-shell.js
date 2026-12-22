@@ -279,14 +279,24 @@
 
                 // Show a clear centered update pop-up once per remote version
                 if (updateDismissedVersion !== remoteCode && !document.getElementById("clipz-update-overlay")) {
+                    const escUpdate = (s) => String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+                    const highlights = Array.isArray(meta.highlights) && meta.highlights.length ? meta.highlights : null;
+                    const bodyHtml = highlights
+                        ? `<p>Upgrading from v${escUpdate(localName)}</p>
+                           <ul class="clipz-update-list">${highlights.map((h) => `<li>${escUpdate(h)}</li>`).join("")}</ul>`
+                        : `<p id="clipz-update-dialog-notes">You're currently on v${escUpdate(localName)}. ${escUpdate(meta.notes || "Update now for the latest improvements.")}</p>`;
+                    const techHtml = meta.details
+                        ? `<details class="clipz-update-details"><summary>Release details</summary><p>${escUpdate(meta.details)}</p></details>`
+                        : "";
                     const overlay = document.createElement("div");
                     overlay.id = "clipz-update-overlay";
                     overlay.className = "clipz-update-overlay";
                     overlay.innerHTML = `
                         <div class="clipz-update-dialog" role="alertdialog" aria-modal="true" aria-labelledby="clipz-update-dialog-title">
-                            <p class="clipz-update-dialog-eyebrow">Update available</p>
-                            <h3 id="clipz-update-dialog-title">Clipz v${meta.versionName} is ready</h3>
-                            <p id="clipz-update-dialog-notes">You're currently on v${localName}. ${meta.notes || "Update now for the latest YouTube and app fixes."}</p>
+                            <p class="clipz-update-dialog-eyebrow">What's new in v${escUpdate(meta.versionName)}</p>
+                            <h3 id="clipz-update-dialog-title">Clipz v${escUpdate(meta.versionName)} is ready</h3>
+                            ${bodyHtml}
+                            ${techHtml}
                             <div class="clipz-update-progress-wrap" id="clipz-update-progress-wrap">
                                 <div class="clipz-update-progress-track">
                                     <div class="clipz-update-progress-fill" id="clipz-update-progress-fill"></div>

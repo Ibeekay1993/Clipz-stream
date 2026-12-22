@@ -50,6 +50,12 @@
         }
     }
 
+    function shouldPreferOnDevice(url) {
+        // Run YouTube on the phone's IP (free & avoids datacenter blocks);
+        // route TikTok/IG/X/Twitch/Kick to fast Modal servers first with on-device fallback.
+        return isYouTubeUrl(url);
+    }
+
     function callNative(fnName, args, onProgress) {
         if (!isAvailable() || typeof window.ClipzNative[fnName] !== "function") {
             return Promise.reject(new Error("Clipz Android native engine is not available."));
@@ -71,6 +77,7 @@
         isAvailable,
         isYouTubeUrl,
         isSupportedOnDeviceUrl,
+        shouldPreferOnDevice,
         inspectYouTube: (url) => callNative("inspectYouTube", [url]),
         downloadYouTube: (url, quality, onProgress, liveDurationSec = 120) => (
             typeof window.ClipzNative?.downloadMediaWithOptions === "function"

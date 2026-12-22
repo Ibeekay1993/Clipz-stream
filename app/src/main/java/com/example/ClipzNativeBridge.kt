@@ -139,8 +139,10 @@ class ClipzNativeBridge(
         req.addOption("--no-playlist")
         req.addOption("--no-warnings")
         req.addOption("--no-update")
-        req.addOption("--socket-timeout", "25")
-        req.addOption("--retries", "3")
+        req.addOption("--no-part")
+        req.addOption("--concurrent-fragments", "8")
+        req.addOption("--socket-timeout", "20")
+        req.addOption("--retries", "2")
 
         val ytdlpCacheDir = File(context.cacheDir, "ytdlp_cache")
         if (!ytdlpCacheDir.exists()) {
@@ -471,7 +473,7 @@ class ClipzNativeBridge(
                 workDir.listFiles()?.filter { it.name.startsWith("audio_only") }?.forEach { it.delete() }
                 val audioReq = YoutubeDLRequest(url)
                 applyCommonOptions(audioReq, url, useAltClient)
-                audioReq.addOption("-f", "bestaudio[abr<=96][ext=m4a]/bestaudio[ext=m4a]/bestaudio/worst")
+                audioReq.addOption("-f", "bestaudio[abr<=64][ext=m4a]/bestaudio[abr<=96][ext=m4a]/bestaudio[ext=m4a]/bestaudio/worst")
                 audioReq.addOption("-o", audioStem)
                 YoutubeDL.getInstance().execute(audioReq) { progress, _, _ ->
                     if (progress >= 0f) {
@@ -513,58 +515,82 @@ class ClipzNativeBridge(
             audioFile.delete()
             if (analyzedClips.length() == 0) return null
 
-            // Phase 3: Download ONLY the selected 30-60s video windows instead of the full 45-min video!
+            // Phase 3: Download selected clip windows in parallel (2 workers keep phone RAM safe while cutting wait time)
             val totalClips = analyzedClips.length()
-            emitMonotonicProgress(maxProgress, 44, "Selected $totalClips clips! Fetching selected video scenes...")
-            val sectionFiles = mutableListOf<File>()
+            emitMonotonicProgress(maxProgress, 44, "Selected $totalClips clips! Fetching selected video scenes...", "Clipz AI Studio")
+            val downloadedFiles = arrayOfNulls<File>(totalClips)
+            val offsetsArray = DoubleArray(totalClips)
+            val completedCount = AtomicInteger(0)
+            val secPool = Executors.newFixedThreadPool(minOf(2, totalClips).coerceAtLeast(1))
+            try {
+                val secFutures = (0 until totalClips).map { i ->
+                    val clipObj = analyzedClips.getJSONObject(i)
+                    val cStart = clipObj.optDouble("startSec", 0.0)
+                    val cEnd = clipObj.optDouble("endSec", cStart + 30.0)
+                    val padStart = maxOf(0.0, cStart - 1.5)
+                    val padEnd = maxOf(padStart + 4.0, cEnd + 1.5)
+                    offsetsArray[i] = maxOf(0.0, cStart - padStart)
+                    secPool.submit<File?> {
+                        val secFile = File(workDir, "section_$i.mp4")
+                        val rangeArg = String.format(Locale.US, "*%.2f-%.2f", padStart, padEnd)
+                        runWithYouTubeFallback(url) { useAltClient ->
+                            if (secFile.exists()) secFile.delete()
+                            val secReq = YoutubeDLRequest(url)
+                            applyCommonOptions(secReq, url, useAltClient)
+                            secReq.addOption(
+                                "-f",
+                                "best[height<=720][ext=mp4]/bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720]/best",
+                            )
+                            secReq.addOption("--download-sections", rangeArg)
+                            secReq.addOption("--merge-output-format", "mp4")
+                            secReq.addOption("-o", secFile.absolutePath)
+                            YoutubeDL.getInstance().execute(secReq, null)
+                        }
+                        val produced = if (secFile.exists() && secFile.length() > 20_000) {
+                            secFile
+                        } else {
+                            workDir.listFiles()?.firstOrNull { it.isFile && it.name.startsWith("section_$i") && it.length() > 20_000 }
+                        }
+                        if (produced != null) {
+                            val doneN = completedCount.incrementAndGet()
+                            val stepPct = 44 + ((doneN * 26) / totalClips)
+                            emitMonotonicProgress(maxProgress, stepPct, "Fetched clip $doneN of $totalClips on phone...", "Clipz AI Studio")
+                        }
+                        produced
+                    }
+                }
+                secFutures.forEachIndexed { idx, fut ->
+                    try {
+                        downloadedFiles[idx] = fut.get()
+                    } catch (secErr: Exception) {
+                        Log.w(TAG, "Section $idx download failed: ${secErr.message}")
+                    }
+                }
+            } finally {
+                secPool.shutdownNow()
+            }
+
+            // Keep any succeeded sections instead of discarding progress when one section hits an edge issue
+            val validIndices = (0 until totalClips).filter { downloadedFiles[it] != null }
+            if (validIndices.isEmpty()) return null
+            val sectionFiles = validIndices.map { downloadedFiles[it]!! }
+            val filteredClips = JSONArray()
             val offsetsArr = JSONArray()
-
-            for (i in 0 until totalClips) {
-                val clipObj = analyzedClips.getJSONObject(i)
-                val cStart = clipObj.optDouble("startSec", 0.0)
-                val cEnd = clipObj.optDouble("endSec", cStart + 30.0)
-                val padStart = maxOf(0.0, cStart - 1.5)
-                val padEnd = maxOf(padStart + 4.0, cEnd + 1.5)
-                val trimOffset = maxOf(0.0, cStart - padStart)
-                offsetsArr.put(trimOffset)
-
-                val secFile = File(workDir, "section_$i.mp4")
-                val rangeArg = String.format(Locale.US, "*%.2f-%.2f", padStart, padEnd)
-                runWithYouTubeFallback(url) { useAltClient ->
-                    if (secFile.exists()) secFile.delete()
-                    val secReq = YoutubeDLRequest(url)
-                    applyCommonOptions(secReq, url, useAltClient)
-                    secReq.addOption(
-                        "-f",
-                        "best[height<=720][ext=mp4]/bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720]/best",
-                    )
-                    secReq.addOption("--download-sections", rangeArg)
-                    secReq.addOption("--merge-output-format", "mp4")
-                    secReq.addOption("-o", secFile.absolutePath)
-                    YoutubeDL.getInstance().execute(secReq, null)
-                }
-
-                val produced = if (secFile.exists() && secFile.length() > 20_000) {
-                    secFile
-                } else {
-                    workDir.listFiles()?.firstOrNull { it.isFile && it.name.startsWith("section_$i") && it.length() > 20_000 }
-                        ?: return null
-                }
-                sectionFiles.add(produced)
-                val stepPct = 44 + (((i + 1) * 26) / totalClips)
-                emitMonotonicProgress(maxProgress, stepPct, "Fetched clip ${i + 1} of $totalClips on phone...")
+            validIndices.forEach { idx ->
+                filteredClips.put(analyzedClips.getJSONObject(idx))
+                offsetsArr.put(offsetsArray[idx])
             }
 
             // Phase 4: Upload ONLY those tiny clip cuts to /api/jobs/render-sections (~8-20 MB instead of 288 MB!)
             val totalSecMb = String.format(Locale.US, "%.1f", sectionFiles.sumOf { it.length() } / (1024f * 1024f))
-            emitMonotonicProgress(maxProgress, 72, "Sending $totalSecMb MB of selected clips to AI Studio...")
+            emitMonotonicProgress(maxProgress, 72, "Sending $totalSecMb MB of selected clips to AI Studio...", "Clipz AI Studio")
 
             val multiBuilder = MultipartBody.Builder().setType(MultipartBody.FORM)
             sectionFiles.forEachIndexed { idx, f ->
                 multiBuilder.addFormDataPart("files", "section_$idx.${f.extension.ifBlank { "mp4" }}", f.asRequestBody("video/mp4".toMediaType()))
             }
             multiBuilder
-                .addFormDataPart("clips_json", analyzedClips.toString())
+                .addFormDataPart("clips_json", filteredClips.toString())
                 .addFormDataPart("offsets_json", offsetsArr.toString())
                 .addFormDataPart("caption_style", captionStyle.ifBlank { "neon" })
                 .addFormDataPart("aspect_ratio", aspectRatio.ifBlank { "9:16" })
@@ -922,7 +948,7 @@ class ClipzNativeBridge(
     /** YouTube breaks often, so wait (bounded) for the self-update only when cache expired. */
     private fun awaitFreshExtractor(url: String) {
         if (isYouTube(url)) {
-            updateLatch.await(15, TimeUnit.SECONDS)
+            updateLatch.await(5, TimeUnit.SECONDS)
         }
     }
 

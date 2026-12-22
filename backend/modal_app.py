@@ -42,7 +42,7 @@ image = (
         "&& /usr/local/bin/deno install --allow-scripts=npm:@swc/core,npm:canvas --frozen || true"
     )
     .env({
-        "BUILD_ID": "20261222_v25",
+        "BUILD_ID": "20261222_v26",
         "SUPABASE_URL": "https://tmfpcjbskawwqjsxeoqs.supabase.co",
         "SUPABASE_KEY": "sb_publishable_jIPY8GPLnjhrJVqdmmDvlg_gbVrRxj6",
         "GROQ_API_KEY": os.getenv("GROQ_API_KEY", ""),
@@ -67,15 +67,15 @@ app = modal.App("clipz-stream")
 
 
 def _ensure_bgutil_pot_server():
-    """Start local bgutil PO-Token HTTP provider on 127.0.0.1:4416 once per container (best-effort)."""
+    """Launch local bgutil PO-Token HTTP provider on 127.0.0.1:4416 asynchronously on cold start."""
     if (os.getenv("ENABLE_BGUTIL_POT", "1") or "").strip() == "0":
         return
     import socket
     import subprocess
-    import time
+    import threading
 
     try:
-        with socket.create_connection(("127.0.0.1", 4416), timeout=0.2):
+        with socket.create_connection(("127.0.0.1", 4416), timeout=0.15):
             return
     except OSError:
         pass
@@ -85,22 +85,19 @@ def _ensure_bgutil_pot_server():
     main_ts = os.path.join(server_dir, "src", "main.ts")
     if not (os.path.exists(deno_bin) and os.path.exists(main_ts)):
         return
-    try:
-        subprocess.Popen(
-            [deno_bin, "run", "--allow-env", "--allow-net", "--allow-ffi=.", "--allow-read=.", "src/main.ts"],
-            cwd=server_dir,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        for _ in range(15):
-            time.sleep(0.2)
-            try:
-                with socket.create_connection(("127.0.0.1", 4416), timeout=0.2):
-                    return
-            except OSError:
-                continue
-    except Exception:
-        pass
+
+    def _spawn():
+        try:
+            subprocess.Popen(
+                [deno_bin, "run", "--allow-env", "--allow-net", "--allow-ffi=.", "--allow-read=.", "src/main.ts"],
+                cwd=server_dir,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            pass
+
+    threading.Thread(target=_spawn, daemon=True).start()
 
 
 # Cost guard (Modal bills per physical core-second, so 8 cores x every request adds up fast):

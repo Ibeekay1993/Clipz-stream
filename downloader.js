@@ -216,8 +216,14 @@ async function inspectVideoUrl(url) {
     showStatus("Inspecting video link & available formats...", false, true);
 
     try {
-        if (window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && window.ClipzAppBridge.isSupportedOnDeviceUrl(url)) {
-            showStatus("Inspecting video directly on your phone (zero server blocks)...", false, true);
+        const canNative = Boolean(window.ClipzAppBridge && window.ClipzAppBridge.isAvailable());
+        const preferPhone = canNative && (
+            typeof window.ClipzAppBridge.shouldPreferOnDevice === "function"
+                ? window.ClipzAppBridge.shouldPreferOnDevice(url)
+                : window.ClipzAppBridge.isYouTubeUrl(url)
+        );
+        if (preferPhone) {
+            showStatus("Inspecting YouTube video directly on your phone...", false, true);
             const data = await window.ClipzAppBridge.inspectYouTube(url);
             currentInspectedMedia = data;
             hideStatus();
@@ -237,8 +243,22 @@ async function inspectVideoUrl(url) {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-            const isYt = /(?:youtube\.com|youtu\.be)\//i.test(url);
-            if (isYt && !window.ClipzNative) {
+            if (canNative && window.ClipzAppBridge.isSupportedOnDeviceUrl(url)) {
+                showStatus("Trying direct phone inspection...", false, true);
+                const nativeData = await window.ClipzAppBridge.inspectYouTube(url);
+                currentInspectedMedia = nativeData;
+                hideStatus();
+                renderInspectedPreview(nativeData);
+                saveToHistory({
+                    url: nativeData.webpage_url || nativeData.url || url,
+                    title: nativeData.title || "Video",
+                    platform: nativeData.platform || "On-Device",
+                    savedAt: Date.now()
+                });
+                return;
+            }
+            const isYtErr = /(?:youtube\.com|youtu\.be)\//i.test(url);
+            if (isYtErr && !window.ClipzNative) {
                 throw new Error("YouTube links work free in the Clipz Android app (tap 'Get Android App' in the sidebar). On the web, TikTok, Instagram, X, Facebook, Twitch, and Kick links work directly.");
             }
             throw new Error(data.detail || "Could not fetch video details. Check that the link is public.");
@@ -332,13 +352,45 @@ function renderInspectedPreview(media) {
 let currentDownloadedLocalUri = "";
 let currentDownloadedFilename = "";
 let currentDownloadedRemoteUrl = "";
+let prefetchedCaptionText = "";
+
+async function prefetchDownloadedAiCaption(media) {
+    prefetchedCaptionText = "";
+    if (!media) return "";
+    try {
+        const resp = await fetch(`${MODAL_BASE_URL}/api/downloader/caption`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                title: media.title || "Video",
+                uploader: media.uploader || "",
+                platform: media.platform || "",
+                url: media.webpage_url || media.url || "",
+            }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data.text) {
+            prefetchedCaptionText = data.text;
+            const textarea = document.getElementById("dl-ai-caption-text");
+            if (textarea && (!textarea.value.trim() || textarea.value === "Writing AI caption...")) {
+                textarea.value = data.text;
+            }
+            return data.text;
+        }
+    } catch (_err) {}
+    return "";
+}
 
 async function generateDownloadedAiCaption(force = false) {
     const box = document.getElementById("dl-ai-caption-box");
     const textarea = document.getElementById("dl-ai-caption-text");
     if (!box || !textarea || !currentInspectedMedia) return;
     box.style.display = "grid";
-    if (!force && textarea.value.trim()) return;
+    if (!force && prefetchedCaptionText) {
+        textarea.value = prefetchedCaptionText;
+        return;
+    }
+    if (!force && textarea.value.trim() && textarea.value !== "Writing AI caption...") return;
     textarea.value = "Writing AI caption...";
     try {
         const resp = await fetch(`${MODAL_BASE_URL}/api/downloader/caption`, {
@@ -353,6 +405,7 @@ async function generateDownloadedAiCaption(force = false) {
         });
         const data = await resp.json().catch(() => ({}));
         if (resp.ok && data.text) {
+            prefetchedCaptionText = data.text;
             textarea.value = data.text;
         } else {
             textarea.value = currentInspectedMedia.title || "";
@@ -420,7 +473,10 @@ function openDownloadModal({ title, stage, pct = 5, done = false, error = false,
         if (titleEl) titleEl.textContent = "Saved to Downloads";
         if (subEl) subEl.textContent = title || "Your file is ready.";
         if (actionsEl) actionsEl.style.display = "flex";
-        const canNativeShare = Boolean(currentDownloadedLocalUri && window.ClipzAppBridge && typeof window.ClipzAppBridge.shareLocalUri === "function");
+        const bridgeReady = Boolean(window.ClipzAppBridge && window.ClipzAppBridge.isAvailable());
+        const canNativeLocal = Boolean(currentDownloadedLocalUri && bridgeReady && typeof window.ClipzAppBridge.shareLocalUri === "function");
+        const canNativeRemote = Boolean(currentDownloadedRemoteUrl && bridgeReady && typeof window.ClipzAppBridge.shareVideoFile === "function");
+        const canNativeShare = canNativeLocal || canNativeRemote;
         const canWebShare = typeof navigator.share === "function" && Boolean(currentDownloadedRemoteUrl);
         if (shareBtn) shareBtn.style.display = (canNativeShare || canWebShare) ? "inline-flex" : "none";
         if (ttBtn) ttBtn.style.display = canNativeShare ? "inline-flex" : "none";
@@ -459,6 +515,20 @@ async function shareDownloadedMedia(targetApp = "") {
             return;
         }
     }
+    if (currentDownloadedRemoteUrl && window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && typeof window.ClipzAppBridge.shareVideoFile === "function") {
+        try {
+            await window.ClipzAppBridge.shareVideoFile({
+                videoUrl: currentDownloadedRemoteUrl,
+                title: currentInspectedMedia?.title || "Clipz Video",
+                caption: caption || currentInspectedMedia?.title || "",
+                targetApp: targetApp || "",
+            });
+            return;
+        } catch (err) {
+            showStatus(err.message || "Could not open share menu.", true);
+            return;
+        }
+    }
     if (navigator.share && currentDownloadedRemoteUrl) {
         try {
             await navigator.share({
@@ -486,6 +556,7 @@ async function downloadMediaOption(qualityId, btnEl) {
     const liveSec = Number(liveDurEl?.value || 120);
     const captionTa = document.getElementById("dl-ai-caption-text");
     if (captionTa) captionTa.value = "";
+    prefetchDownloadedAiCaption(currentInspectedMedia);
     const mediaTitle = currentInspectedMedia.title || "Video";
     openDownloadModal({
         title: mediaTitle,
@@ -495,7 +566,13 @@ async function downloadMediaOption(qualityId, btnEl) {
 
     try {
         const targetUrl = currentInspectedMedia.url || currentInspectedMedia.webpage_url;
-        if (window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && window.ClipzAppBridge.isSupportedOnDeviceUrl(targetUrl)) {
+        const canNative = Boolean(window.ClipzAppBridge && window.ClipzAppBridge.isAvailable());
+        const preferPhone = canNative && (
+            typeof window.ClipzAppBridge.shouldPreferOnDevice === "function"
+                ? window.ClipzAppBridge.shouldPreferOnDevice(targetUrl)
+                : window.ClipzAppBridge.isYouTubeUrl(targetUrl)
+        );
+        const runNativeDownload = async () => {
             let highestPct = 6;
             const res = await window.ClipzAppBridge.downloadYouTube(
                 targetUrl,
@@ -520,24 +597,32 @@ async function downloadMediaOption(qualityId, btnEl) {
                 filename: res.filename || "clipz_video.mp4",
             });
             showStatus(`Saved to phone: ${savedLoc}`, false, false);
+        };
+
+        if (preferPhone) {
+            await runNativeDownload();
             return;
         }
         openDownloadModal({
             title: mediaTitle,
-            stage: currentInspectedMedia.is_live ? `Recording ${liveSec}s live window on server...` : "Fetching file on server...",
+            stage: currentInspectedMedia.is_live ? `Recording ${liveSec}s live window on server...` : "Preparing fast server download...",
             pct: 35,
         });
         const res = await fetch(`${MODAL_BASE_URL}/api/downloader/fetch`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-                url: currentInspectedMedia.url || currentInspectedMedia.webpage_url,
+                url: targetUrl,
                 quality: qualityId,
                 live_duration_sec: liveSec,
             })
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
+            if (canNative && window.ClipzAppBridge.isSupportedOnDeviceUrl(targetUrl)) {
+                await runNativeDownload();
+                return;
+            }
             throw new Error(data.detail || "Download failed. Try another quality or link.");
         }
         const dlUrl = data.download_url;
@@ -546,10 +631,11 @@ async function downloadMediaOption(qualityId, btnEl) {
         triggerBrowserDownload(dlUrl, data.filename || "clipz_video.mp4");
         openDownloadModal({
             title: `${data.filename || "Video"} (${formatBytes(data.size_bytes)})`,
-            stage: "Download started in your browser",
+            stage: "Download started",
             pct: 100,
             done: true,
             remoteUrl: dlUrl,
+            filename: data.filename || "clipz_video.mp4",
         });
         showStatus(`Download started: ${data.filename} (${formatBytes(data.size_bytes)})`, false, false);
     } catch (err) {

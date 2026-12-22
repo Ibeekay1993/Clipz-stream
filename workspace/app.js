@@ -153,6 +153,11 @@
                             <i class="fa-solid fa-scissors"></i> Clip
                         </a>
                     ` : ""}
+                    ${x.kind !== "draft" ? `
+                        <a class="secondary compact-btn" href="/workspace/?view=drafts&captureTitle=${encodeURIComponent(x.title || "")}&captureText=${encodeURIComponent(x.body || "")}&captureUrl=${encodedUrl}">
+                            <i class="fa-solid fa-wand-magic-sparkles"></i> Draft with AI
+                        </a>
+                    ` : ""}
                     ${x.kind === "draft" ? `
                         <button type="button" class="secondary compact-btn" data-edit="${esc(x.id)}">
                             <i class="fa-solid fa-pen"></i> Edit
@@ -762,7 +767,7 @@
                             });
                             const renderData = await renderResp.json().catch(() => ({}));
                             if (!renderResp.ok || !renderData.job_id) throw new Error(renderData.detail || "Render start failed.");
-                            window.setTimeout(() => poll(renderData.job_id).catch((err) => { status.textContent = err.message; }), 2500);
+                            window.setTimeout(() => poll(renderData.job_id).catch((err) => { status.textContent = err.message; }), 1200);
                             return;
                         }
                         result.innerHTML =
@@ -982,10 +987,11 @@
             if (targetView === "drafts") {
                 const aiForm = document.getElementById("ai-form");
                 const draftForm = document.getElementById("draft-form");
-                if (aiForm && sharedText) aiForm.elements.source_text.value = sharedText;
+                const draftSource = [sharedTitle, sharedText, sharedUrl].filter(Boolean).join("\n\n");
+                if (aiForm && draftSource) aiForm.elements.source_text.value = draftSource;
                 if (draftForm) {
                     if (sharedTitle) draftForm.elements.title.value = sharedTitle;
-                    if (sharedText) draftForm.elements.body.value = sharedText;
+                    if (draftSource) draftForm.elements.body.value = sharedText || sharedUrl;
                 }
             } else {
                 const form = document.getElementById("capture-form");

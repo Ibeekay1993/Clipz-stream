@@ -1,6 +1,14 @@
 {
-  "versionCode": 9,
-  "versionName": "1.8",
+  "versionCode": 10,
+  "versionName": "1.9",
   "apkUrl": "https://studio.claimspilot.online/clipz-android.apk",
-  "notes": "Live Twitch/Kick broadcast window capture, foreground background-lock protection (stops screen-lock DNS drops), AI share captions, matching emerald brand icon, and native clip download."
+  "highlights": [
+    "Faster video fetching and parallel clip downloads",
+    "Working AI share captions and Draft Studio fixes",
+    "Live Twitch and Kick broadcast capture",
+    "More reliable background downloads when your screen locks",
+    "Matching emerald brand icon"
+  ],
+  "notes": "Faster parallel clip downloads, working AI share captions, live Twitch/Kick capture, more reliable background downloads, and matching emerald icon.",
+  "details": "Adds parallel section downloads, ultra-fast bilinear rendering, non-YouTube Modal fast routing, foreground data-sync lock protection against EAI_NODATA DNS drops, and live Groq model discovery."
 }

@@ -855,9 +855,14 @@ async function handleYoutubeSubmit(event) {
     const aspectRatio = document.getElementById('aspect-ratio') ? document.getElementById('aspect-ratio').value : '9:16';
     const trackingMode = document.getElementById('tracking-mode') ? document.getElementById('tracking-mode').value : 'smart';
     const liveDurationSec = parseInt(document.getElementById('live-duration-sec')?.value || '120', 10) || 120;
-    const onDevice = window.ClipzAppBridge && window.ClipzAppBridge.isAvailable() && window.ClipzAppBridge.isSupportedOnDeviceUrl(url);
+    const canNative = Boolean(window.ClipzAppBridge && window.ClipzAppBridge.isAvailable());
+    const onDevicePreferred = canNative && (
+        typeof window.ClipzAppBridge.shouldPreferOnDevice === 'function'
+            ? window.ClipzAppBridge.shouldPreferOnDevice(url)
+            : window.ClipzAppBridge.isYouTubeUrl(url)
+    );
     const isYt = /(?:youtube\.com|youtu\.be)\//i.test(url);
-    if (!onDevice && isYt && (!WEB_YOUTUBE_CLOUD_IMPORT || !clipzYoutubeServerEnabled)) {
+    if (!onDevicePreferred && isYt && (!WEB_YOUTUBE_CLOUD_IMPORT || !clipzYoutubeServerEnabled)) {
         showError(
             "Commercial tools like Vizard and OpusClip pay for rotating proxies out of paid monthly plans. To keep Clipz 100% free, YouTube links run on your phone inside the Clipz Android app. On the web, upload the video file directly or paste a TikTok, Instagram, X, Facebook, Twitch, or Kick link.",
             { title: "Use the Clipz Android App for YouTube", hideRetry: true, showApk: true }
@@ -867,26 +872,29 @@ async function handleYoutubeSubmit(event) {
     highestJobProgress = 0;
     clearActiveJob();
     showProgress("Preparing your video...", 5);
+    const runNativeClip = async () => {
+        const authHeader = (getAuthHeaders().Authorization || '').replace(/^Bearer\s+/i, '');
+        const nativeData = await window.ClipzAppBridge.clipYouTubeOnDevice(
+            {
+                url,
+                numClips,
+                clipDuration,
+                captionStyle: selectedCaptionStyle,
+                aspectRatio,
+                trackingMode,
+                burnCaptions: burnCaptionsEnabled,
+                authToken: authHeader,
+                liveDurationSec,
+            },
+            (pct, msg) => showProgress(msg || "Fetching video on phone...", pct || 15),
+        );
+        const nativeJobId = nativeData.job_id;
+        if (!nativeJobId) throw new Error("Invalid response from processing engine.");
+        pollJobStatus(nativeJobId);
+    };
     try {
-        if (onDevice) {
-            const authHeader = (getAuthHeaders().Authorization || '').replace(/^Bearer\s+/i, '');
-            const nativeData = await window.ClipzAppBridge.clipYouTubeOnDevice(
-                {
-                    url,
-                    numClips,
-                    clipDuration,
-                    captionStyle: selectedCaptionStyle,
-                    aspectRatio,
-                    trackingMode,
-                    burnCaptions: burnCaptionsEnabled,
-                    authToken: authHeader,
-                    liveDurationSec,
-                },
-                (pct, msg) => showProgress(msg || "Fetching video on phone...", pct || 15),
-            );
-            const nativeJobId = nativeData.job_id;
-            if (!nativeJobId) throw new Error("Invalid response from processing engine.");
-            pollJobStatus(nativeJobId);
+        if (onDevicePreferred) {
+            await runNativeClip();
             return;
         }
         const response = await fetch(`${MODAL_BASE_URL}/api/jobs/create`, {
@@ -905,6 +913,10 @@ async function handleYoutubeSubmit(event) {
             })
         });
         if (!response.ok) {
+            if (canNative && window.ClipzAppBridge.isSupportedOnDeviceUrl(url)) {
+                await runNativeClip();
+                return;
+            }
             const errText = await response.text();
             throw new Error(errText || "Server processing error.");
         }
@@ -1031,7 +1043,7 @@ function pollJobStatus(jobId) {
                     showError("Processing interrupted: job not found on server. Please retry.");
                     return;
                 }
-                pollingTimer = setTimeout(tick, 2500);
+                pollingTimer = setTimeout(tick, 1400);
                 return;
             }
             if (!response.ok) {
@@ -1043,7 +1055,7 @@ function pollJobStatus(jobId) {
                     showError("Lost connection to the video server. Please retry.");
                     return;
                 }
-                pollingTimer = setTimeout(tick, 3000);
+                pollingTimer = setTimeout(tick, 1800);
                 return;
             }
 
@@ -1072,7 +1084,7 @@ function pollJobStatus(jobId) {
                 return;
             }
             showProgress(job.current_step || "Processing...", job.progress || 10);
-            pollingTimer = setTimeout(tick, 2500);
+            pollingTimer = setTimeout(tick, 1200);
         } catch (e) {
             console.warn("Polling error:", e);
             consecutiveErrors += 1;

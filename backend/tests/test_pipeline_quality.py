@@ -532,5 +532,79 @@ class SsrfAndLiveCaptureTests(unittest.TestCase):
                 os.environ["MONID_API_KEY"] = old_key
 
 
+class SpeedAndAiModelTests(unittest.TestCase):
+    def test_fast_render_filters_and_preset_avoid_slow_lanczos_unsharp(self):
+        from backend.main import quality_frame_filter, render_quality_args, ffmpeg_threads_for_workers
+
+        vf = quality_frame_filter("(in_w-out_w)/2", aspect_ratio="9:16")
+        self.assertIn("flags=bilinear", vf)
+        self.assertNotIn("lanczos", vf)
+        self.assertNotIn("unsharp", vf)
+
+        args = render_quality_args()
+        self.assertIn("ultrafast", args)
+        self.assertGreaterEqual(ffmpeg_threads_for_workers(4), 1)
+
+    def test_validate_rendered_mp4_checks_ftyp_and_moov_without_spawning_ffprobe(self):
+        import os, tempfile
+        from unittest.mock import patch
+        from backend.main import validate_rendered_mp4
+
+        with tempfile.TemporaryDirectory() as tmpd:
+            good_mp4 = os.path.join(tmpd, "clip.mp4")
+            with open(good_mp4, "wb") as f:
+                f.write(b"\x00\x00\x00\x18ftypisom" + (b"\x00" * 512) + b"\x00\x00\x00\x08moov" + (b"\x00" * 1024))
+            with patch("backend.main.subprocess.run") as sub_run:
+                validate_rendered_mp4(good_mp4, expected_min_duration=1.0)
+                sub_run.assert_not_called()
+
+    def test_resolve_groq_chat_models_discovers_live_models_and_skips_404_hardcode(self):
+        from types import SimpleNamespace
+        from backend import groq_models
+
+        groq_models._GROQ_CHAT_MODELS_CACHE.clear()
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(
+                list=lambda: SimpleNamespace(
+                    data=[
+                        SimpleNamespace(id="whisper-large-v3-turbo"),
+                        SimpleNamespace(id="llama-3.1-8b-instant"),
+                        SimpleNamespace(id="qwen/qwen3-32b"),
+                    ]
+                )
+            )
+        )
+        resolved = groq_models.resolve_groq_chat_models(fake_client)
+        self.assertIn("llama-3.1-8b-instant", resolved)
+        self.assertIn("qwen/qwen3-32b", resolved)
+        self.assertNotIn("whisper-large-v3-turbo", resolved)
+        self.assertNotIn("llama-3.3-70b-versatile", resolved)
+        self.assertEqual(
+            groq_models.strip_reasoning_blocks("<think>hidden steps</think>\nFinal clean draft"),
+            "Final clean draft",
+        )
+        groq_models._GROQ_CHAT_MODELS_CACHE.clear()
+
+    def test_inspect_cache_eliminates_duplicate_ytdlp_extract_info(self):
+        from unittest.mock import patch
+        import backend.main as main_mod
+
+        main_mod._MEDIA_INSPECT_CACHE.clear()
+        sample_info = {
+            "title": "Fast Sample",
+            "uploader": "Clipz",
+            "duration": 30,
+            "webpage_url": "https://www.tiktok.com/@u/video/123456",
+            "formats": [{"height": 1080, "vcodec": "h264", "acodec": "aac", "filesize": 5000000}],
+        }
+        with patch("backend.main._run_yt_dlp_with_fallback", return_value=sample_info) as mock_ydl:
+            first = main_mod._inspect_media_sync("https://www.tiktok.com/@u/video/123456")
+            second = main_mod._inspect_media_sync("https://www.tiktok.com/@u/video/123456")
+            self.assertEqual(first["title"], "Fast Sample")
+            self.assertEqual(second["title"], "Fast Sample")
+            self.assertEqual(mock_ydl.call_count, 1)
+        main_mod._MEDIA_INSPECT_CACHE.clear()
+
+
 if __name__ == "__main__":
     unittest.main()

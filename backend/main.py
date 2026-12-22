@@ -33,6 +33,11 @@ try:
 except ImportError:
     import monid_api
 
+try:
+    from backend.groq_models import resolve_groq_chat_models, strip_reasoning_blocks
+except ImportError:
+    from groq_models import resolve_groq_chat_models, strip_reasoning_blocks
+
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("backend_core")
@@ -217,16 +222,16 @@ R2_PUBLIC_BASE_URL = (os.getenv("R2_PUBLIC_BASE_URL") or "").strip().rstrip("/")
 
 
 def make_clip_poster(mp4_path: str) -> Optional[str]:
-    """Write <clip>.jpg beside <clip>.mp4 (one frame ~0.7s in). Used as the card poster in the app."""
+    """Write <clip>.jpg beside <clip>.mp4 (fast input seek). Used as the card poster in the app."""
     try:
         jpg_path = os.path.splitext(mp4_path)[0] + ".jpg"
         if os.path.exists(jpg_path):
             return jpg_path
         ffmpeg_bin = resolve_media_binary("FFMPEG_BINARY", "ffmpeg")
         subprocess.run(
-            [ffmpeg_bin, "-y", "-ss", "0.7", "-i", mp4_path, "-frames:v", "1",
-             "-vf", "scale=540:-2", "-q:v", "4", jpg_path],
-            check=True, capture_output=True, timeout=30,
+            [ffmpeg_bin, "-y", "-ss", "0.5", "-i", mp4_path, "-frames:v", "1",
+             "-vf", "scale=540:-2:flags=fast_bilinear", "-q:v", "5", jpg_path],
+            check=True, capture_output=True, timeout=20,
         )
         return jpg_path if os.path.exists(jpg_path) else None
     except Exception as e:
@@ -235,7 +240,7 @@ def make_clip_poster(mp4_path: str) -> Optional[str]:
 
 
 def upload_clip_to_r2(local_path: str, folder: str = "guest") -> Optional[str]:
-    """Upload a rendered MP4 clip to Cloudflare R2 when R2 credentials are configured."""
+    """Upload a rendered MP4 clip and poster thumbnail concurrently to Cloudflare R2."""
     poster_path = make_clip_poster(local_path)
     if not (R2_ENDPOINT_URL and R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY and R2_BUCKET_NAME and R2_PUBLIC_BASE_URL):
         return None
@@ -248,23 +253,32 @@ def upload_clip_to_r2(local_path: str, folder: str = "guest") -> Optional[str]:
             aws_secret_access_key=R2_SECRET_ACCESS_KEY,
             region_name="auto",
         )
-        object_key = f"{folder.strip('/')}/{os.path.basename(local_path)}"
-        s3.upload_file(
-            local_path,
-            R2_BUCKET_NAME,
-            object_key,
-            ExtraArgs={"ContentType": "video/mp4"},
-        )
-        if poster_path and os.path.exists(poster_path):
-            try:
+        clean_folder = folder.strip("/")
+        object_key = f"{clean_folder}/{os.path.basename(local_path)}"
+
+        def _upload_mp4():
+            s3.upload_file(local_path, R2_BUCKET_NAME, object_key, ExtraArgs={"ContentType": "video/mp4"})
+
+        def _upload_poster():
+            if poster_path and os.path.exists(poster_path):
                 s3.upload_file(
                     poster_path,
                     R2_BUCKET_NAME,
-                    f"{folder.strip('/')}/{os.path.basename(poster_path)}",
+                    f"{clean_folder}/{os.path.basename(poster_path)}",
                     ExtraArgs={"ContentType": "image/jpeg"},
                 )
-            except Exception as pe:
-                logger.warning(f"Clip poster upload skipped: {pe}")
+
+        if poster_path and os.path.exists(poster_path):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                f_mp4 = pool.submit(_upload_mp4)
+                f_jpg = pool.submit(_upload_poster)
+                f_mp4.result()
+                try:
+                    f_jpg.result()
+                except Exception as pe:
+                    logger.warning(f"Clip poster upload skipped: {pe}")
+        else:
+            _upload_mp4()
         return f"{R2_PUBLIC_BASE_URL}/{object_key}"
     except Exception as e:
         logger.warning(f"Cloudflare R2 clip upload error: {e}")
@@ -362,44 +376,42 @@ def resolve_media_binary(env_name: str, executable: str) -> str:
     return shutil.which(executable) or executable
 
 def render_quality_args() -> List[str]:
-    """Fast, crisp HD x264 defaults; override with env vars for quality or cost tuning."""
-    preset = os.getenv("CLIP_RENDER_PRESET", "superfast").strip() or "superfast"
-    crf = os.getenv("CLIP_RENDER_CRF", "20").strip() or "20"
+    """High-throughput HD x264 defaults (ultrafast avoids heavy CPU lookahead while preserving clean detail)."""
+    preset = os.getenv("CLIP_RENDER_PRESET", "ultrafast").strip() or "ultrafast"
+    crf = os.getenv("CLIP_RENDER_CRF", "21").strip() or "21"
     return [
         "-c:v", "libx264",
         "-preset", preset,
         "-crf", crf,
+        "-tune", "fastdecode",
         "-profile:v", "high",
         "-level", "4.2",
         "-x264-params", "keyint=60:min-keyint=30:scenecut=40",
-        "-maxrate", os.getenv("CLIP_RENDER_MAXRATE", "8M"),
-        "-bufsize", os.getenv("CLIP_RENDER_BUFSIZE", "16M"),
+        "-maxrate", os.getenv("CLIP_RENDER_MAXRATE", "6M"),
+        "-bufsize", os.getenv("CLIP_RENDER_BUFSIZE", "12M"),
     ]
 
 def quality_frame_filter(crop_x_expr: str = "(in_w-out_w)/2", aspect_ratio: str = "9:16") -> str:
-    """Create a 9:16, 1:1, or 16:9 frame without upscaling beyond the source's available detail."""
+    """Create a 9:16, 1:1, or 16:9 frame using fast bilinear scaling (avoids heavy CPU unsharp/lanczos bottlenecks)."""
     ratio = (aspect_ratio or "9:16").strip()
     if ratio == "1:1":
         return (
             "setpts=PTS-STARTPTS,"
             f"crop=w='min(iw,ih)':h='min(iw,ih)':x='{crop_x_expr}':y='(ih-oh)/2',"
-            "scale=w='min(1080,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,"
-            "unsharp=5:5:0.45:3:3:0.20,"
+            "scale=w='min(1080,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear,"
             "setsar=1"
         )
     if ratio == "16:9":
         return (
             "setpts=PTS-STARTPTS,"
             "crop=w='min(iw,ih*16/9)':h='min(ih,iw*9/16)':x='(iw-ow)/2':y='(ih-oh)/2',"
-            "scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,"
-            "unsharp=5:5:0.45:3:3:0.20,"
+            "scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear,"
             "setsar=1"
         )
     return (
         "setpts=PTS-STARTPTS,"
         f"crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='{crop_x_expr}':y='(ih-oh)/2',"
-        "scale=w='min(1080,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,"
-        "unsharp=5:5:0.45:3:3:0.20,"
+        "scale=w='min(1080,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear,"
         "setsar=1"
     )
 
@@ -758,13 +770,17 @@ def _find_downloaded_media_file(base_path: str, min_bytes: int = 50_000) -> Opti
     return None
 
 
-def _pot_server_alive() -> bool:
+def _pot_server_alive(wait_sec: float = 0.0) -> bool:
     import socket
-    try:
-        with socket.create_connection(("127.0.0.1", 4416), timeout=0.25):
-            return True
-    except OSError:
-        return False
+    deadline = time.time() + max(0.0, wait_sec)
+    while True:
+        try:
+            with socket.create_connection(("127.0.0.1", 4416), timeout=0.2):
+                return True
+        except OSError:
+            if time.time() >= deadline:
+                return False
+            time.sleep(0.15)
 
 
 def _yt_dlp_base_opts(is_youtube: bool = False, use_cookies: bool = True) -> dict:
@@ -772,9 +788,10 @@ def _yt_dlp_base_opts(is_youtube: bool = False, use_cookies: bool = True) -> dic
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        "retries": 3,
+        "retries": 2,
         "fragment_retries": 3,
-        "socket_timeout": 45,
+        "concurrent_fragment_downloads": 8,
+        "socket_timeout": 25,
         "continuedl": True,
         "http_headers": {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -793,7 +810,7 @@ def _yt_dlp_base_opts(is_youtube: bool = False, use_cookies: bool = True) -> dic
             yt_args["po_token"] = [po_token]
         if yt_args:
             extractor_args["youtube"] = yt_args
-        if _pot_server_alive():
+        if _pot_server_alive(wait_sec=1.2 if os.path.exists("/opt/bgutil-ytdlp-pot-provider/server/src/main.ts") else 0.0):
             extractor_args["youtubepot-bgutilhttp"] = {"base_url": ["http://127.0.0.1:4416"]}
         if extractor_args:
             opts["extractor_args"] = extractor_args
@@ -1383,13 +1400,24 @@ def get_duration(video_path: str) -> float:
         logger.warning(f"Could not probe video duration for {video_path}: {e}")
         return 0.0
 
+_MEDIA_PROBE_CACHE: Dict[Tuple[str, int, int], dict] = {}
+_MEDIA_PROBE_LOCK = threading.Lock()
+
+
 def probe_source_media(path: str) -> dict:
-    """Return validated source-media metadata for render diagnostics."""
+    """Return validated source-media metadata, memoized by file path + size + mtime to avoid redundant ffprobe spawns."""
     if not path or not os.path.isfile(path):
         raise RuntimeError("The source video file is missing or unavailable.")
-    size_bytes = os.path.getsize(path)
+    st = os.stat(path)
+    size_bytes = st.st_size
     if size_bytes <= 1024:
         raise RuntimeError(f"The source video file is empty or incomplete ({size_bytes} bytes).")
+
+    cache_key = (os.path.abspath(path), int(size_bytes), int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))))
+    with _MEDIA_PROBE_LOCK:
+        cached = _MEDIA_PROBE_CACHE.get(cache_key)
+        if cached:
+            return dict(cached)
 
     ffprobe_bin = resolve_media_binary("FFPROBE_BINARY", "ffprobe")
     result = subprocess.run(
@@ -1416,7 +1444,7 @@ def probe_source_media(path: str) -> dict:
     if duration <= 0:
         raise RuntimeError("The selected source has an invalid or unavailable duration.")
 
-    return {
+    out_meta = {
         "path": path,
         "size_bytes": size_bytes,
         "duration": duration,
@@ -1424,6 +1452,11 @@ def probe_source_media(path: str) -> dict:
         "audio_streams": len(audio_streams),
         "format_name": (payload.get("format") or {}).get("format_name"),
     }
+    with _MEDIA_PROBE_LOCK:
+        if len(_MEDIA_PROBE_CACHE) >= 128:
+            _MEDIA_PROBE_CACHE.clear()
+        _MEDIA_PROBE_CACHE[cache_key] = dict(out_meta)
+    return out_meta
 
 
 def validate_rendered_mp4(path: str, expected_min_duration: float = 0.5) -> None:
@@ -1434,8 +1467,19 @@ def validate_rendered_mp4(path: str, expected_min_duration: float = 0.5) -> None
         raise Exception(f"Rendered MP4 is too small ({size} bytes)")
     with open(path, "rb") as f:
         header = f.read(32)
-    if b"ftyp" not in header:
-        raise Exception("Rendered file does not look like an MP4")
+        if b"ftyp" not in header:
+            raise Exception("Rendered file does not look like an MP4")
+        # Fast-start MP4 places moov right at the front; verify without spawning another ffprobe unless strict mode requested.
+        if os.getenv("VALIDATE_RENDER_FFPROBE", "0").strip() != "1":
+            f.seek(0)
+            front = f.read(min(size, 262_144))
+            if b"moov" in front:
+                return
+            if size > 262_144:
+                f.seek(max(0, size - 262_144))
+                if b"moov" in f.read():
+                    return
+            raise Exception("Rendered MP4 is missing its moov container header")
 
     ffprobe_bin = os.getenv("FFPROBE_BINARY") or shutil.which("ffprobe")
     if not ffprobe_bin:
@@ -1474,6 +1518,11 @@ def render_worker_count(requested_clips: int) -> int:
         workers = 4
     workers = max(1, min(workers, 6))
     return min(workers, max(1, requested_clips))
+
+
+def ffmpeg_threads_for_workers(worker_count: int) -> int:
+    cores = max(2, int(os.cpu_count() or 4))
+    return max(1, cores // max(1, worker_count))
 
 
 def parse_duration_target(pref: str) -> Tuple[float, float, float]:
@@ -1898,8 +1947,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 # ============================================================================
 # TIER 3: DELIVERY LAYER (FFmpeg OpenCV Face-Tracking Crop & Supabase)
 # ============================================================================
-def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fps: float = 1.5) -> list:
-    """Track active speaker face center with fast downscaled multi-cascade detection (320px width)."""
+def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fps: float = 1.0) -> list:
+    """Track active speaker face center with fast downscaled multi-cascade detection (256px width)."""
     try:
         import cv2
         import numpy as np
@@ -1919,7 +1968,7 @@ def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fp
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         orig_w = cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 1920.0
         orig_h = cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 1080.0
-        target_w = min(320, int(orig_w))
+        target_w = min(256, int(orig_w))
         scale = target_w / max(1.0, orig_w)
         target_h = max(1, int(orig_h * scale))
         width = float(target_w)
@@ -1943,19 +1992,19 @@ def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fp
             small = cv2.resize(frame, (target_w, target_h), interpolation=cv2.INTER_AREA) if scale < 0.99 else frame
             gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
             
-            # 1. Frontal face detection
+            # 1. Frontal face detection (fast pyramid scaleFactor=1.22)
             faces = []
             if frontal_cascade:
-                faces = list(frontal_cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=4, minSize=(20, 20)))
+                faces = list(frontal_cascade.detectMultiScale(gray, scaleFactor=1.22, minNeighbors=4, minSize=(18, 18)))
             
-            # 2. Profile face detection fallback (right and left profile)
+            # 2. Profile face detection fallback when frontal misses
             if not faces and profile_cascade:
-                profiles = profile_cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=3, minSize=(20, 20))
+                profiles = profile_cascade.detectMultiScale(gray, scaleFactor=1.22, minNeighbors=3, minSize=(18, 18))
                 if len(profiles) > 0:
                     faces = list(profiles)
-                else:
+                elif tracked_x is None or (len(points) % 2 == 0):
                     gray_flipped = cv2.flip(gray, 1)
-                    left_profiles = profile_cascade.detectMultiScale(gray_flipped, scaleFactor=1.15, minNeighbors=3, minSize=(20, 20))
+                    left_profiles = profile_cascade.detectMultiScale(gray_flipped, scaleFactor=1.22, minNeighbors=3, minSize=(18, 18))
                     if len(left_profiles) > 0:
                         frame_w = gray.shape[1]
                         faces = [(frame_w - (px + pw), py, pw, ph) for (px, py, pw, ph) in left_profiles]
@@ -2102,8 +2151,8 @@ def upload_user_clip_to_supabase(local_path: str, user_id: str, access_token: st
         logger.warning(f"Supabase user clip upload error: {e}")
         return None
 
-def transcode_and_upload(src: str, start: float, end: float, out: str, words: List[dict] = None, burn_captions: bool = False, caption_style: str = "neon", user_id: str = None, access_token: str = None, aspect_ratio: str = "9:16", tracking_mode: str = "smart") -> str:
-    """Render a source-detail-preserving 9:16, 1:1, or 16:9 clip with OpenCV face tracking and high-bitrate audio."""
+def transcode_and_upload(src: str, start: float, end: float, out: str, words: List[dict] = None, burn_captions: bool = False, caption_style: str = "neon", user_id: str = None, access_token: str = None, aspect_ratio: str = "9:16", tracking_mode: str = "smart", source_info: Optional[dict] = None, ffmpeg_threads: int = 2) -> str:
+    """Render a vertical/square/landscape clip with fast OpenCV speaker tracking and AAC speech normalization."""
     dur = end - start
 
     # 1. Analyze face positions for dynamic speaker tracking (for vertical/square crops)
@@ -2130,20 +2179,22 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
     else:
         vf = f"{crop_filter},fps=30"
 
+    threads_arg = str(max(1, int(ffmpeg_threads or 2)))
+
     def run_render(filter_graph: str, label: str):
         has_audio = True
         try:
-            info = probe_source_media(src)
+            info = source_info or probe_source_media(src)
             has_audio = info.get("audio_streams", 0) > 0
         except Exception:
             has_audio = True
         audio_args = [
-            "-af", "asetpts=PTS-STARTPTS,loudnorm=I=-16:TP=-1.5:LRA=11",
-            "-c:a", "aac", "-b:a", "256k", "-ar", "48000"
+            "-af", "asetpts=PTS-STARTPTS,dynaudnorm=f=150:g=15:p=0.9",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000"
         ] if has_audio else ["-an"]
         cmd = [
             resolve_media_binary("FFMPEG_BINARY", "ffmpeg"), "-y", "-hide_banner", "-loglevel", "error",
-            "-threads", "2",
+            "-threads", threads_arg,
             "-ss", str(max(0.0, start - 1.5)), "-i", src, "-ss", str(min(1.5, start)), "-t", str(dur),
             "-vf", filter_graph, *render_quality_args(),
             *audio_args, "-movflags", "+faststart", "-pix_fmt", "yuv420p", out
@@ -2299,42 +2350,7 @@ Return ONLY a JSON object with key "clips". Each clip must have:
         logger.error(f"Gemini Flash analysis error: {e}")
         return []
 
-_GROQ_CHAT_MODELS_CACHE: List[str] = []
-
-
-def _resolve_groq_chat_models(client: Any) -> List[str]:
-    """Return preferred Groq chat models, falling back to live models listed by client.models.list()."""
-    global _GROQ_CHAT_MODELS_CACHE
-    env_model = (os.getenv("CLIPZ_SELECTOR_MODEL") or "").strip()
-    preferred = [
-        m for m in [
-            env_model,
-            "llama-3.3-70b-versatile",
-            "openai/gpt-oss-120b",
-            "openai/gpt-oss-20b",
-            "meta-llama/llama-4-scout-17b-16e-instruct",
-            "qwen/qwen3-32b",
-            "llama-3.1-8b-instant",
-        ] if m
-    ]
-    if _GROQ_CHAT_MODELS_CACHE:
-        return list(dict.fromkeys(preferred + _GROQ_CHAT_MODELS_CACHE))
-    try:
-        listed = client.models.list()
-        live_ids = [
-            m.id for m in (getattr(listed, "data", None) or [])
-            if getattr(m, "id", None)
-            and not any(skip in m.id.lower() for skip in ("whisper", "tts", "guard", "embed", "playai", "orpheus"))
-        ]
-        _GROQ_CHAT_MODELS_CACHE = live_ids
-        # Prefer models that actually exist on this Groq account first!
-        matched_preferred = [m for m in preferred if m in live_ids]
-        remaining = [m for m in live_ids if m not in matched_preferred]
-        if matched_preferred or remaining:
-            return matched_preferred + remaining
-    except Exception as le:
-        logger.warning(f"Could not list Groq models: {le}")
-    return list(dict.fromkeys(preferred))
+_resolve_groq_chat_models = resolve_groq_chat_models
 
 
 def llama_analyze_chunks(chunks: List[Chunk], n: int) -> List[dict]:
@@ -2542,7 +2558,13 @@ def push_job_update(job_id: str, progress: int, current_step: str, status: str =
     should_commit = bool(status in ("completed", "failed") or safe_progress <= 5)
     _save_jobs_to_disk(commit_volume=should_commit)
 
-    if effective_user_id and effective_token and job_id:
+    should_sync_supa = bool(
+        effective_user_id
+        and effective_token
+        and job_id
+        and (status in ("completed", "failed") or safe_progress <= 5 or (safe_progress - existing_prog) >= 12)
+    )
+    if should_sync_supa:
         try:
             supabase_row = {k: v for k, v in data.items() if k != "_updated_at"}
             persist_job_to_supabase(supabase_row, effective_token)
@@ -2675,13 +2697,25 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
     update_job(55, "Rendering downloadable MP4 clips...")
     clips_out = [None] * len(chosen_chunks)
     clip_errors = []
+    source_meta_cached = None
+    try:
+        source_meta_cached = probe_source_media(vpath)
+    except Exception:
+        source_meta_cached = None
+    workers_n = render_worker_count(len(chosen_chunks))
+    per_worker_threads = ffmpeg_threads_for_workers(workers_n)
 
     def process_selected_chunk(index_and_tuple):
         i, (chunk, title_text) = index_and_tuple
         fname = f"clip_{uuid.uuid4().hex[:8]}_{i}.mp4"
         fpath = os.path.join(CLIPS_DIR, fname)
         try:
-            clip_url = transcode_and_upload(vpath, chunk.start, chunk.end, fpath, words=chunk.words, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode)
+            clip_url = transcode_and_upload(
+                vpath, chunk.start, chunk.end, fpath,
+                words=chunk.words, burn_captions=burn_captions, caption_style=caption_style,
+                user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio,
+                tracking_mode=tracking_mode, source_info=source_meta_cached, ffmpeg_threads=per_worker_threads,
+            )
             if clip_url.startswith("/clips/"):
                 clip_url = f"{base}{clip_url}"
 
@@ -2707,7 +2741,7 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
             logger.error(f"Failed to render selected chunk {i}: {e}")
             return i, None, str(e)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=render_worker_count(len(chosen_chunks))) as executor:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers_n) as executor:
         futures = [executor.submit(process_selected_chunk, item) for item in enumerate(chosen_chunks)]
         completed_count = 0
         total_chunks = max(1, len(chosen_chunks))
@@ -2742,7 +2776,7 @@ async def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: 
                     resolve_media_binary("FFMPEG_BINARY", "ffmpeg"), "-y", "-hide_banner", "-loglevel", "error",
                     "-ss", str(max(0.0, chunk.start)), "-i", vpath, "-t", str(chunk.duration),
                     "-vf", basic_filter, *render_quality_args(),
-                    "-af", "asetpts=PTS-STARTPTS,loudnorm=I=-16:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-movflags", "+faststart", "-pix_fmt", "yuv420p", fpath
+                    "-af", "asetpts=PTS-STARTPTS,dynaudnorm=f=150:g=15:p=0.9", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", "-pix_fmt", "yuv420p", fpath
                 ]
                 subprocess.run(cmd, capture_output=True, text=True, check=True)
                 if os.path.exists(ass_path):
@@ -3002,6 +3036,9 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                     full_video_cache["path"] = download_video_ingest(url, RAW_UPLOADS_DIR)
                 return full_video_cache["path"]
 
+        workers_n = render_worker_count(len(clips))
+        per_worker_threads = ffmpeg_threads_for_workers(workers_n)
+
         def process_clip(i, clip):
             fname = f"clip_{uuid.uuid4().hex[:8]}_{i}.mp4"
             fpath = os.path.join(CLIPS_DIR, fname)
@@ -3051,7 +3088,7 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                             except Exception as w_err:
                                 logger.warning(f"Whisper clip transcription fallback for clip {i}: {w_err}")
 
-                    clip_url = transcode_and_upload(sec_path, adj_start, adj_end, fpath, words=w_for_clip, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode)
+                    clip_url = transcode_and_upload(sec_path, adj_start, adj_end, fpath, words=w_for_clip, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, source_info=source_info, ffmpeg_threads=per_worker_threads)
                 else:
                     source_info = probe_source_media(vpath)
                     start_sec = max(0.0, float(clip['startSec']))
@@ -3070,7 +3107,7 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                         source_info["audio_streams"], start_sec, end_sec,
                     )
                     words_for_render = source_captions_from_clip(clip, start_sec) if burn_captions else []
-                    clip_url = transcode_and_upload(vpath, start_sec, end_sec, fpath, words=words_for_render, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode)
+                    clip_url = transcode_and_upload(vpath, start_sec, end_sec, fpath, words=words_for_render, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, source_info=source_info, ffmpeg_threads=per_worker_threads)
 
                 if clip_url.startswith("/clips/"):
                     clip_url = f"{base}{clip_url}"
@@ -3081,7 +3118,7 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                 logger.error(f"Failed to transcode chunk {i}: {e}")
                 return i, None, str(e)
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=render_worker_count(len(clips))) as executor:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers_n) as executor:
             futures = {executor.submit(process_clip, i, c): i for i, c in enumerate(clips)}
             for future in concurrent.futures.as_completed(futures):
                 idx, res_data, *err = future.result()
@@ -3494,6 +3531,9 @@ def execute_sections_render_bg(
         clip_errors = []
         total = max(1, len(section_entries))
 
+        workers_n = render_worker_count(total)
+        per_worker_threads = ffmpeg_threads_for_workers(workers_n)
+
         def _render_section(i: int, entry: dict):
             fpath_in = entry["file_path"]
             meta = entry["meta"]
@@ -3530,6 +3570,8 @@ def execute_sections_render_bg(
                     access_token=access_token,
                     aspect_ratio=aspect_ratio,
                     tracking_mode=tracking_mode,
+                    source_info=info,
+                    ffmpeg_threads=per_worker_threads,
                 )
                 if clip_url.startswith("/clips/"):
                     clip_url = f"{base}{clip_url}"
@@ -3665,12 +3707,12 @@ async def render_uploaded_sections_api(
 async def serve_clip(filename: str, download: bool = False, name: Optional[str] = None):
     if os.path.basename(filename) != filename or ".." in filename:
         raise HTTPException(400, "Invalid clip filename")
-    if modal_volume:
+    path = os.path.join(CLIPS_DIR, filename)
+    if not os.path.exists(path) and modal_volume:
         try:
             modal_volume.reload()
         except Exception as ve:
             logger.warning(f"Modal volume reload note before serving clip: {ve}")
-    path = os.path.join(CLIPS_DIR, filename)
     if not os.path.exists(path):
         raise HTTPException(404, "Clip not found")
 
@@ -3813,7 +3855,42 @@ def detect_media_platform(url: str, extractor: str = "") -> str:
     return "Web Video"
 
 
+_MEDIA_INSPECT_CACHE: Dict[str, Tuple[float, dict, dict]] = {}
+_MEDIA_INSPECT_LOCK = threading.Lock()
+
+
+def _get_cached_inspect(url: str, max_age: float = 300.0) -> Optional[Tuple[dict, dict]]:
+    now = time.time()
+    with _MEDIA_INSPECT_LOCK:
+        entry = _MEDIA_INSPECT_CACHE.get(url)
+        if not entry:
+            return None
+        ts, payload, raw_info = entry
+        if now - ts > max_age:
+            del _MEDIA_INSPECT_CACHE[url]
+            return None
+        return dict(payload), dict(raw_info)
+
+
+def _set_cached_inspect(url: str, payload: dict, raw_info: dict) -> None:
+    now = time.time()
+    with _MEDIA_INSPECT_LOCK:
+        if len(_MEDIA_INSPECT_CACHE) >= 128:
+            stale = [k for k, (ts, _, _) in _MEDIA_INSPECT_CACHE.items() if now - ts > 300.0]
+            for k in stale:
+                del _MEDIA_INSPECT_CACHE[k]
+            if len(_MEDIA_INSPECT_CACHE) >= 128:
+                oldest = sorted(_MEDIA_INSPECT_CACHE.items(), key=lambda kv: kv[1][0])[:32]
+                for k, _ in oldest:
+                    _MEDIA_INSPECT_CACHE.pop(k, None)
+        _MEDIA_INSPECT_CACHE[url] = (now, dict(payload), dict(raw_info))
+
+
 def _inspect_media_sync(url: str) -> dict:
+    cached = _get_cached_inspect(url)
+    if cached:
+        return cached[0]
+
     is_yt = is_youtube_url(url)
     info = _run_yt_dlp_with_fallback(
         {"skip_download": True},
@@ -3884,7 +3961,7 @@ def _inspect_media_sync(url: str) -> dict:
         "filesize_bytes": _estimate_size(None, is_audio=True),
     })
 
-    return {
+    result_payload = {
         "url": url,
         "webpage_url": info.get("webpage_url") or url,
         "title": info.get("title") or f"{platform} Video",
@@ -3897,6 +3974,8 @@ def _inspect_media_sync(url: str) -> dict:
         "no_watermark": platform in ("TikTok", "Instagram", "Pinterest", "Facebook", "X (Twitter)"),
         "options": options,
     }
+    _set_cached_inspect(url, result_payload, info)
+    return result_payload
 
 
 def _fetch_media_sync(
@@ -3911,12 +3990,15 @@ def _fetch_media_sync(
     file_token = f"dl_{uuid.uuid4().hex[:10]}"
     is_audio = quality == "audio_mp3"
 
-    # Preflight metadata inspection to handle active Twitch/Kick livestreams without hanging 600s
-    info = _run_yt_dlp_with_fallback(
-        {"skip_download": True},
-        is_yt,
-        lambda ydl: ydl.extract_info(url, download=False),
-    )
+    # Reuse recent inspect metadata so clicking Save skips duplicate yt-dlp extract_info calls.
+    cached = _get_cached_inspect(url)
+    info = cached[1] if cached else None
+    if info is None:
+        info = _run_yt_dlp_with_fallback(
+            {"skip_download": True},
+            is_yt,
+            lambda ydl: ydl.extract_info(url, download=False),
+        )
     if info and "entries" in info and info["entries"]:
         info = next((e for e in info["entries"] if e), info)
     if info and info.get("has_drm"):
@@ -3948,16 +4030,17 @@ def _fetch_media_sync(
                 }],
             }
         else:
+            # Prefer pre-muxed single-stream MP4 before split video+audio DASH streams to eliminate unnecessary ffmpeg muxing.
             if quality == "720p_mp4":
-                fmt = "bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720][ext=mp4]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720]/best"
+                fmt = "best[height<=720][ext=mp4][vcodec!=none][acodec!=none]/best[height<=720][ext=mp4]/bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720]/best"
             elif quality == "480p_mp4":
-                fmt = "bestvideo[height<=480][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=480][ext=mp4]/bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480]/best"
+                fmt = "best[height<=480][ext=mp4][vcodec!=none][acodec!=none]/best[height<=480][ext=mp4]/bestvideo[height<=480][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480]/best"
             else:
-                fmt = "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/bestvideo+bestaudio/best"
+                fmt = "best[height<=1080][ext=mp4][vcodec!=none][acodec!=none]/best[height<=1080][ext=mp4]/bestvideo[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
             extra_opts = {
                 "format": fmt,
                 "merge_output_format": "mp4",
-                "concurrent_fragment_downloads": 8,
+                "concurrent_fragment_downloads": 12,
                 "outtmpl": out_file,
             }
 
@@ -3966,9 +4049,11 @@ def _fetch_media_sync(
             extra_opts["force_keyframes_at_cuts"] = False
 
         try:
-            info = _run_yt_dlp_with_fallback(extra_opts, is_yt, lambda ydl: ydl.extract_info(url, download=True))
-            if info and "entries" in info and info["entries"]:
-                info = next((e for e in info["entries"] if e), info)
+            dl_info = _run_yt_dlp_with_fallback(extra_opts, is_yt, lambda ydl: ydl.extract_info(url, download=True))
+            if dl_info and "entries" in dl_info and dl_info["entries"]:
+                dl_info = next((e for e in dl_info["entries"] if e), dl_info)
+            if dl_info:
+                info = dl_info
         except Exception:
             if is_yt:
                 fb_path = download_via_fallback(url, DOWNLOADS_DIR, video_id=extract_youtube_id(url), audio_only=is_audio)
@@ -3993,10 +4078,7 @@ def _fetch_media_sync(
     platform = detect_media_platform(url, info.get("extractor_key") or info.get("extractor") or "")
 
     if modal_volume:
-        try:
-            modal_volume.commit()
-        except Exception as ve:
-            logger.warning(f"Modal volume commit note after media download: {ve}")
+        threading.Thread(target=modal_volume.commit, daemon=True).start()
 
     return {
         "file_id": file_id,
@@ -4073,54 +4155,86 @@ async def downloader_caption_api(body: DownloaderCaptionRequest, request: Reques
 
     transcript_hint = ""
     if body.url and is_youtube_url(body.url):
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         try:
-            words = await run_in_threadpool(fetch_youtube_transcript_words, body.url)
+            fut = pool.submit(fetch_youtube_transcript_words, body.url)
+            words = fut.result(timeout=2.5)
             if words:
                 transcript_hint = " ".join(w["word"] for w in words[:80])
         except Exception:
             transcript_hint = ""
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     api_key = (os.getenv("GROQ_API_KEY") or "").strip()
     if api_key:
-        try:
-            client = Groq(api_key=api_key)
-            prompt = (
-                f"Write a short, scroll-stopping social media post caption ({tone} tone) and 3-4 clean lowercase hashtags "
-                f"for sharing a video on X, TikTok, and YouTube Shorts.\n"
-                f"Title: {title}\nCreator: {uploader or 'Unknown'}\nPlatform: {platform or 'Video'}\n"
-            )
-            if transcript_hint:
-                prompt += f"Opening transcript excerpt: {transcript_hint}\n"
-            prompt += (
-                'Respond ONLY as valid JSON: {"caption": "...", "hashtags": ["#tag1", "#tag2", "#tag3"]}. '
-                "Keep caption under 200 characters, natural, zero cringe filler."
-            )
-            completion = await run_in_threadpool(
-                lambda: client.chat.completions.create(
-                    model="llama-3.3-70b-versatile",
-                    messages=[
-                        {"role": "system", "content": "Return compact valid JSON only."},
-                        {"role": "user", "content": prompt},
-                    ],
-                    temperature=0.65,
-                    max_tokens=220,
+        client = Groq(api_key=api_key)
+        prompt = (
+            f"Write a short, scroll-stopping social media post caption ({tone} tone) and 3-4 clean lowercase hashtags "
+            f"for sharing a video on X, TikTok, and YouTube Shorts.\n"
+            f"Title: {title}\nCreator: {uploader or 'Unknown'}\nPlatform: {platform or 'Video'}\n"
+        )
+        if transcript_hint:
+            prompt += f"Opening transcript excerpt: {transcript_hint}\n"
+        prompt += (
+            'Respond ONLY as valid JSON with keys "caption" (under 180 characters, no inline hashtags) '
+            'and "hashtags" (array of 3-4 concise lowercase topic tags such as ["#saas", "#growth", "#shorts"]).'
+        )
+        for model_name in resolve_groq_chat_models(client, env_var="CLIPZ_WRITING_MODEL")[:4]:
+            try:
+                completion = await run_in_threadpool(
+                    lambda mn=model_name: client.chat.completions.create(
+                        model=mn,
+                        messages=[
+                            {"role": "system", "content": "Return compact valid JSON only with no explanation or think tags."},
+                            {"role": "user", "content": prompt},
+                        ],
+                        response_format={"type": "json_object"},
+                        temperature=0.6,
+                        max_tokens=200,
+                    )
                 )
-            )
-            raw = (completion.choices[0].message.content or "").strip()
-            match = re.search(r"\{.*\}", raw, re.S)
-            if match:
-                parsed = json.loads(match.group(0))
-                cap = str(parsed.get("caption") or "").strip()
-                tags = [str(t).strip() for t in (parsed.get("hashtags") or []) if str(t).strip().startswith("#")][:5]
-                if cap:
-                    return {"caption": cap, "hashtags": tags, "text": f"{cap}\n\n{' '.join(tags)}".strip()}
-        except Exception as exc:
-            logger.warning(f"Downloader caption generation fallback: {exc}")
+                raw = strip_reasoning_blocks(completion.choices[0].message.content or "")
+                match = re.search(r"\{[\s\S]*\}", raw)
+                if match:
+                    parsed = json.loads(match.group(0))
+                    cap = re.sub(r"(?:\s+#[A-Za-z0-9_]+)+\s*$", "", str(parsed.get("caption") or "").strip()).strip()
+                    tags: List[str] = []
+                    for raw_t in (parsed.get("hashtags") or []):
+                        clean_t = re.sub(r"[^a-zA-Z0-9_]", "", str(raw_t or "").lstrip("#")).lower()
+                        if 2 <= len(clean_t) <= 28 and not re.fullmatch(r"tag\d+", clean_t):
+                            tag = f"#{clean_t}"
+                            if tag not in tags:
+                                tags.append(tag)
+                        if len(tags) >= 5:
+                            break
+                    if not tags:
+                        tags = [
+                            f"#{w.lower()}"
+                            for w in re.findall(r"[a-zA-Z]{4,}", title)
+                            if w.lower() not in _STOPWORDS_FOR_TAGS
+                        ][:3] or ["#shorts"]
+                    if cap:
+                        return {
+                            "caption": cap,
+                            "hashtags": tags,
+                            "text": f"{cap}\n\n{' '.join(tags)}".strip(),
+                            "ai_generated": True,
+                            "model": model_name,
+                        }
+            except Exception as exc:
+                logger.warning(f"Downloader caption model {model_name} fallback: {exc}")
 
-    fallback_tags = [
-        f"#{re.sub(r'[^a-zA-Z0-9]', '', w).lower()}"
-        for w in re.findall(r"[a-zA-Z]{4,}", title)[:3]
-    ]
+    fallback_tags: List[str] = []
+    for w in re.findall(r"[a-zA-Z]{4,}", title):
+        lw = w.lower()
+        if lw in _STOPWORDS_FOR_TAGS or lw in {"this", "that", "from", "with", "your", "have", "what", "when", "will", "just", "over", "into"}:
+            continue
+        tag = f"#{lw}"
+        if tag not in fallback_tags:
+            fallback_tags.append(tag)
+        if len(fallback_tags) >= 3:
+            break
     if "#shorts" not in fallback_tags:
         fallback_tags.append("#shorts")
     credit = f" (via {uploader})" if uploader else ""
@@ -4129,6 +4243,7 @@ async def downloader_caption_api(body: DownloaderCaptionRequest, request: Reques
         "caption": fallback_caption,
         "hashtags": fallback_tags,
         "text": f"{fallback_caption}\n\n{' '.join(fallback_tags)}".strip(),
+        "ai_generated": False,
     }
 
 
@@ -4247,12 +4362,12 @@ async def serve_downloaded_media(file_id: str, name: Optional[str] = None):
     """Serve a downloaded video/audio file with Content-Disposition: attachment."""
     if os.path.basename(file_id) != file_id or ".." in file_id:
         raise HTTPException(400, "Invalid file identifier.")
-    if modal_volume:
+    path = os.path.join(DOWNLOADS_DIR, file_id)
+    if not os.path.exists(path) and modal_volume:
         try:
             modal_volume.reload()
         except Exception as ve:
             logger.warning(f"Modal volume reload note before serving download: {ve}")
-    path = os.path.join(DOWNLOADS_DIR, file_id)
     if not os.path.exists(path):
         raise HTTPException(404, "Downloaded file has expired or was not found.")
     dl_name = name or file_id

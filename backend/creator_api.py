@@ -1,11 +1,18 @@
 """Authenticated AI writing endpoints for Clipz Desk. Provider secrets stay server-side."""
+import logging
 import os
 import requests
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from groq import Groq
 
+try:
+    from backend.groq_models import resolve_groq_chat_models, strip_reasoning_blocks
+except ImportError:
+    from groq_models import resolve_groq_chat_models, strip_reasoning_blocks
+
 router = APIRouter(prefix="/api/creator", tags=["creator"])
+logger = logging.getLogger("backend_core")
 
 class GenerateRequest(BaseModel):
     task: str = Field(default="post", max_length=40)
@@ -68,19 +75,23 @@ async def generate_creator_content(body: GenerateRequest, request: Request):
     )
     try:
         client = Groq(api_key=api_key)
-        completion = client.chat.completions.create(
-            model=os.getenv("CLIPZ_WRITING_MODEL", "llama-3.3-70b-versatile"),
-            messages=[
-                {"role": "system", "content": "Follow the task. Return only the finished draft, with no preamble."},
-                {"role": "user", "content": prompt},
-            ],
-            temperature=0.7,
-            max_tokens=1800,
-        )
-        generated = (completion.choices[0].message.content or "").strip()
-        if not generated:
-            raise HTTPException(502, "The AI provider returned an empty draft.")
-        return {"text": generated, "task": task, "platform": body.platform}
+        for model_name in resolve_groq_chat_models(client, env_var="CLIPZ_WRITING_MODEL")[:4]:
+            try:
+                resp = client.chat.completions.create(
+                    model=model_name,
+                    messages=[
+                        {"role": "system", "content": "Follow the task. Return only the finished draft, with no <think> tags or preamble."},
+                        {"role": "user", "content": prompt},
+                    ],
+                    temperature=0.7,
+                    max_tokens=1800,
+                )
+                generated = strip_reasoning_blocks(resp.choices[0].message.content if resp else "")
+                if generated:
+                    return {"text": generated, "task": task, "platform": body.platform, "model": model_name}
+            except Exception as model_err:
+                logger.warning(f"Creator draft model {model_name} failed: {model_err}")
+        raise HTTPException(502, "The AI provider returned an empty draft.")
     except HTTPException:
         raise
     except Exception:
