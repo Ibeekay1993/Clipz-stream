@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#0f1318">
-    <meta name="description" content="Quick guide to clipping vertical videos, downloading clean HD media, and publishing directly from Clipz.">
+    <meta name="description" content="Install the Clipz Android app, create video clips, download supported media, and manage drafts in Workspace.">
     <title>Clipz — How to use</title>
     <link rel="icon" type="image/png" href="/clipz-logo.png">
     <link rel="manifest" href="/manifest.webmanifest">
@@ -13,128 +13,293 @@
     <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/clipz-shell.css">
     <style>
-        .guide-shell { max-width: 860px; width: 100%; padding: 8px 0 36px; display: grid; gap: 20px; }
-        .guide-hero h1 { margin: 0 0 8px; font-size: clamp(24px, 3.6vw, 34px); font-weight: 500; letter-spacing: -0.025em; }
-        .guide-hero p { margin: 0; font-size: 14.5px; color: var(--text-secondary); max-width: 560px; line-height: 1.55; }
-        .guide-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-        .guide-card {
-            background: var(--surface);
-            border: 1px solid var(--hairline);
-            border-radius: 12px;
-            padding: 18px;
+        .guide-shell {
+            width: 100%;
+            max-width: 1040px;
+            padding: 8px 0 40px;
             display: grid;
+            gap: 32px;
+        }
+        .guide-hero {
+            display: flex;
+            align-items: flex-end;
+            justify-content: space-between;
+            gap: 24px;
+            padding: 8px 0 24px;
+            border-bottom: 1px solid var(--hairline);
+        }
+        .guide-hero-copy { max-width: 620px; }
+        .guide-eyebrow {
+            margin: 0 0 8px;
+            color: var(--accent-bright);
+            font-size: 13px;
+            font-weight: 500;
+        }
+        .guide-hero h1 {
+            margin: 0 0 10px;
+            font-size: clamp(28px, 3.4vw, 36px);
+            font-weight: 500;
+            line-height: 1.2;
+            letter-spacing: -0.025em;
+        }
+        .guide-hero p:not(.guide-eyebrow) {
+            margin: 0;
+            max-width: 580px;
+            color: var(--text-secondary);
+            font-size: 15px;
+            line-height: 1.55;
+        }
+        .guide-actions {
+            display: flex;
+            flex-shrink: 0;
             gap: 8px;
-            align-content: start;
+        }
+        .guide-button {
+            min-height: 40px;
+            padding: 0 14px;
+            border: 1px solid var(--hairline-strong);
+            border-radius: 8px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--text);
+            background: var(--surface);
+            font-size: 13px;
+            font-weight: 500;
+            text-decoration: none;
+            transition: background-color 140ms var(--ease), border-color 140ms var(--ease);
+        }
+        .guide-button:hover { background: var(--raised); }
+        .guide-button-primary {
+            color: #0b0e12;
+            background: #eef2f6;
+            border-color: transparent;
+            font-weight: 600;
+        }
+        .guide-button-primary:hover { background: #fff; }
+        .guide-app-panel {
+            padding: 24px;
+            border: 1px solid var(--hairline-strong);
+            border-radius: 16px;
+            background: var(--surface);
+            display: grid;
+            grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
+            gap: 32px;
+            align-items: start;
+        }
+        .guide-app-copy h2,
+        .guide-section-heading h2 {
+            margin: 0 0 8px;
+            font-size: 20px;
+            font-weight: 500;
+            line-height: 1.3;
+        }
+        .guide-app-copy p:not(.guide-eyebrow) {
+            margin: 0;
+            color: var(--text-secondary);
+            font-size: 14px;
+            line-height: 1.55;
+        }
+        .guide-app-link,
+        .guide-tool-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            margin-top: 16px;
+            color: var(--accent-bright);
+            font-size: 13px;
+            font-weight: 500;
+            text-decoration: none;
+        }
+        .guide-app-link:hover,
+        .guide-tool-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+        .guide-install-steps {
+            margin: 0;
+            padding: 0;
+            list-style: none;
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 16px;
+        }
+        .guide-install-steps li {
+            padding-top: 12px;
+            border-top: 1px solid var(--hairline-strong);
         }
         .guide-num {
             font-family: "Geist Mono", ui-monospace, monospace;
-            font-size: 11.5px;
-            color: var(--accent-bright);
+            font-size: 12px;
+            color: var(--text-muted);
         }
-        .guide-card h2 { margin: 0; font-size: 16px; font-weight: 600; color: var(--text); }
-        .guide-card p { margin: 0; font-size: 13.5px; color: var(--text-secondary); line-height: 1.5; }
-        .guide-list { margin: 4px 0 0; padding-left: 18px; color: var(--text-secondary); font-size: 13px; line-height: 1.6; }
-        .guide-link {
-            justify-self: start;
-            margin-top: 4px;
-            font-size: 13px;
+        .guide-install-steps strong {
+            display: block;
+            margin: 8px 0 4px;
+            font-size: 14px;
             font-weight: 500;
-            color: var(--accent-bright);
-            text-decoration: none;
+            color: var(--text);
         }
-        .guide-link:hover { text-decoration: underline; text-underline-offset: 3px; }
-        @media (max-width: 680px) {
-            .guide-grid { grid-template-columns: minmax(0, 1fr); }
-            .guide-steps { grid-template-columns: minmax(0, 1fr); }
+        .guide-install-steps p {
+            margin: 0;
+            color: var(--text-secondary);
+            font-size: 13px;
+            line-height: 1.5;
         }
-        .guide-steps {
+        .guide-app-note {
+            margin: 18px 0 0;
+            padding-top: 14px;
+            border-top: 1px solid var(--hairline);
+            color: var(--text-secondary);
+            font-size: 13px;
+            line-height: 1.5;
+        }
+        .guide-tools {
+            display: grid;
+            gap: 16px;
+        }
+        .guide-section-heading {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 16px;
+        }
+        .guide-section-heading h2 { margin: 0; }
+        .guide-section-heading p {
+            margin: 0;
+            color: var(--text-muted);
+            font-size: 13px;
+        }
+        .guide-grid {
             display: grid;
             grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 10px;
+            gap: 24px;
         }
-        .guide-step-pill {
-            background: var(--surface);
+        .guide-card {
+            min-width: 0;
+            padding-top: 16px;
+            border-top: 1px solid var(--hairline-strong);
+        }
+        .guide-card h3 {
+            margin: 8px 0;
+            font-size: 16px;
+            font-weight: 500;
+            line-height: 1.35;
+        }
+        .guide-card p {
+            margin: 0;
+            color: var(--text-secondary);
+            font-size: 13.5px;
+            line-height: 1.55;
+        }
+        .guide-card .guide-tool-link { margin-top: 12px; }
+        .guide-browser-note {
+            margin: 0;
+            padding: 14px 16px;
             border: 1px solid var(--hairline);
             border-radius: 10px;
-            padding: 12px 14px;
-            display: grid;
-            gap: 4px;
+            background: var(--bg-deep);
+            color: var(--text-secondary);
+            font-size: 13px;
+            line-height: 1.5;
         }
-        .guide-step-pill strong { font-size: 13.5px; color: var(--text); }
-        .guide-step-pill span { font-size: 12.5px; color: var(--text-secondary); line-height: 1.45; }
+        .guide-browser-note strong { color: var(--text); font-weight: 500; }
+        a:focus-visible {
+            outline: 2px solid var(--accent-bright);
+            outline-offset: 3px;
+        }
+        @media (max-width: 760px) {
+            .guide-hero { align-items: flex-start; flex-direction: column; }
+            .guide-app-panel { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+            .guide-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (min-width: 761px) and (max-width: 1100px) {
+            .guide-app-panel { grid-template-columns: minmax(0, 1fr); }
+        }
+        @media (max-width: 560px) {
+            .guide-shell { gap: 24px; padding-top: 4px; }
+            .guide-hero { gap: 20px; padding-bottom: 20px; }
+            .guide-hero h1 { font-size: 28px; }
+            .guide-actions { width: 100%; }
+            .guide-actions .guide-button { flex: 1; }
+            .guide-app-panel { padding: 18px; gap: 20px; }
+            .guide-install-steps { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+            .guide-install-steps li { display: grid; grid-template-columns: 32px minmax(0, 1fr); column-gap: 8px; }
+            .guide-install-steps .guide-num { grid-row: span 2; padding-top: 8px; }
+            .guide-install-steps strong { margin: 4px 0; }
+            .guide-section-heading { align-items: flex-start; flex-direction: column; gap: 4px; }
+            .guide-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+        }
     </style>
 </head>
 <body data-clipz-page="guide" data-clipz-title="How to use">
     <main id="clipz-page-root" class="guide-shell">
         <section class="guide-hero">
-            <h1>How to use Clipz</h1>
-            <p>Every tool works right away in guest mode. Sign in free anytime to raise your daily limits and sync Workspace drafts across devices.</p>
-        </section>
-
-        <section class="guide-steps" aria-label="Quick workflow">
-            <div class="guide-step-pill">
-                <span class="guide-num">Step 01</span>
-                <strong>Copy or share a link</strong>
-                <span>Clipz detects copied links automatically, or share straight from YouTube, TikTok, and X.</span>
+            <div class="guide-hero-copy">
+                <p class="guide-eyebrow">Getting started</p>
+                <h1>Turn a video into a clip</h1>
+                <p>Choose a supported video link or upload a file, set your clip preferences, then download or share the result.</p>
             </div>
-            <div class="guide-step-pill">
-                <span class="guide-num">Step 02</span>
-                <strong>Auto-frame &amp; caption</strong>
-                <span>Active speaker framing, broadcast loudness, and synced captions out of the box.</span>
-            </div>
-            <div class="guide-step-pill">
-                <span class="guide-num">Step 03</span>
-                <strong>Save clean or publish</strong>
-                <span>Download HD MP4 / MP3 cleanly or share directly to your social accounts.</span>
+            <div class="guide-actions">
+                <a class="guide-button guide-button-primary" href="/studio.html">Open Clip Studio</a>
+                <a class="guide-button" href="/clipz-android.apk" download="Clipz-Android.apk">Get Android app</a>
             </div>
         </section>
 
-        <section class="guide-grid">
-            <article class="guide-card">
-                <span class="guide-num">01 · Studio</span>
-                <h2>Clip a video</h2>
-                <p>Turn interviews, podcasts, and livestreams into short vertical or square clips with automatic framing and synced word captions.</p>
-                <ul class="guide-list">
-                    <li>Pick <strong>Video Link</strong> (in Android APK for YouTube, or TikTok/IG/X/Twitch/Kick) or <strong>Upload Video</strong> (any MP4, MKV, WEBM, MOV up to 1 GB).</li>
-                    <li>Select caption style, clip count, length, aspect ratio (9:16, 1:1, 16:9), and framing mode.</li>
-                    <li>Tap <strong>Generate clips</strong> to transcribe, select top moments, frame speakers, and render HD MP4s.</li>
-                </ul>
-                <a class="guide-link" href="/studio.html">Open Clip a video &rarr;</a>
-            </article>
+        <section class="guide-app-panel" aria-labelledby="guide-app-title">
+            <div class="guide-app-copy">
+                <p class="guide-eyebrow">Android app</p>
+                <h2 id="guide-app-title">Use the APK you downloaded</h2>
+                <p>Install Clipz on your Android phone to process YouTube links on-device. Open the downloaded APK and follow Android’s install prompt.</p>
+                <a class="guide-app-link" href="/clipz-android.apk" download="Clipz-Android.apk">Download the Clipz APK <span aria-hidden="true">&rarr;</span></a>
+            </div>
+            <div>
+                <ol class="guide-install-steps" aria-label="Install and use the Android app">
+                    <li>
+                        <span class="guide-num">01</span>
+                        <strong>Open the APK</strong>
+                        <p>Tap Clipz-Android.apk in your downloads or browser notification.</p>
+                    </li>
+                    <li>
+                        <span class="guide-num">02</span>
+                        <strong>Install Clipz</strong>
+                        <p>Confirm Android’s prompt. If asked, allow installs from the app you used to download it.</p>
+                    </li>
+                    <li>
+                        <span class="guide-num">03</span>
+                        <strong>Create your clips</strong>
+                        <p>Open Clipz, paste a YouTube link in Clip Studio, choose settings, and tap Generate clips.</p>
+                    </li>
+                </ol>
+                <p class="guide-app-note">When rendering finishes, download a clip to Downloads/Clipz or use Share to send it to another app.</p>
+            </div>
+        </section>
 
-            <article class="guide-card">
-                <span class="guide-num">02 · Saver</span>
-                <h2>Download a video</h2>
-                <p>Save public videos cleanly in 1080p HD MP4, 720p, Data Saver 480p, or audio-only MP3 with zero pop-up ads.</p>
-                <ul class="guide-list">
-                    <li>Copy any link first and Clipz offers to inspect it automatically when you open the page.</li>
-                    <li>Pick your format to open the live download progress popup and save directly to Downloads/Clipz.</li>
-                    <li>Send any inspected link straight to Clipz Studio or save it into your Content Inbox.</li>
-                </ul>
-                <a class="guide-link" href="/downloader.html">Open Download video &rarr;</a>
-            </article>
+        <section class="guide-tools" aria-labelledby="guide-tools-title">
+            <div class="guide-section-heading">
+                <h2 id="guide-tools-title">Choose what you want to do</h2>
+                <p>Use the tool that matches your next step</p>
+            </div>
+            <div class="guide-grid">
+                <article class="guide-card">
+                    <span class="guide-num">01 · Create</span>
+                    <h3>Clip a video</h3>
+                    <p>Paste a supported link or upload an MP4, MKV, WEBM, or MOV file. Choose the clip count, length, aspect ratio, captions, and framing, then select Generate clips.</p>
+                    <a class="guide-tool-link" href="/studio.html">Open Clip Studio <span aria-hidden="true">&rarr;</span></a>
+                </article>
 
-            <article class="guide-card">
-                <span class="guide-num">03 · Share &amp; Export</span>
-                <h2>Share clips to TikTok, X &amp; Shorts</h2>
-                <p>Every generated clip comes with ready-to-post caption copy, hashtags, and SRT subtitles.</p>
-                <ul class="guide-list">
-                    <li><strong>Android App:</strong> Tap Share to send the actual MP4 file straight to TikTok, X, YouTube Shorts, or WhatsApp — Clipz copies your caption automatically so you can paste it in one tap.</li>
-                    <li><strong>Cloud Direct Post (optional):</strong> Connect X, TikTok, or YouTube OAuth keys inside Workspace Connections for 1-click browser publishing.</li>
-                </ul>
-                <a class="guide-link" href="/workspace/?view=connections">Open Connections &rarr;</a>
-            </article>
+                <article class="guide-card">
+                    <span class="guide-num">02 · Save</span>
+                    <h3>Download a video</h3>
+                    <p>Paste a supported public link, inspect the available formats, and choose an MP4 quality or MP3 audio option to start the download.</p>
+                    <a class="guide-tool-link" href="/downloader.html">Open Downloader <span aria-hidden="true">&rarr;</span></a>
+                </article>
 
-            <article class="guide-card">
-                <span class="guide-num">04 · Workspace &amp; App</span>
-                <h2>Creator Workspace &amp; Android App</h2>
-                <p>Keep links, AI drafts, publishing schedules, and media organized in one place.</p>
-                <ul class="guide-list">
-                    <li>Save interesting video URLs into <strong>Content inbox</strong> and turn them into posts in <strong>Draft studio</strong>.</li>
-                    <li>Use the <strong>Clipz Android App</strong> for free YouTube link clipping, Downloads/Clipz saving, and 1-tap Share &rarr; Clipz directly from YouTube or TikTok.</li>
-                </ul>
-                <a class="guide-link" href="/workspace/?view=overview">Open Creator Workspace &rarr;</a>
-            </article>
+                <article class="guide-card">
+                    <span class="guide-num">03 · Organize</span>
+                    <h3>Manage drafts and accounts</h3>
+                    <p>Save video links to your Content Inbox, prepare posts in Draft Studio, and manage connected social accounts from your Workspace.</p>
+                    <a class="guide-tool-link" href="/workspace/?view=overview">Open Workspace <span aria-hidden="true">&rarr;</span></a>
+                </article>
+            </div>
+            <p class="guide-browser-note"><strong>Using Clipz in a browser?</strong> YouTube link processing is available in the Android app. On the web, upload a video file or use a supported non-YouTube link.</p>
         </section>
     </main>
 
