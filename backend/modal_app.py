@@ -43,7 +43,7 @@ image = (
         "&& /usr/local/bin/deno install --allow-scripts=npm:@swc/core,npm:canvas --frozen || true"
     )
     .env({
-        "BUILD_ID": "20261224_v29",
+        "BUILD_ID": "20261224_v30",
         "SUPABASE_URL": "https://tmfpcjbskawwqjsxeoqs.supabase.co",
         "SUPABASE_KEY": "sb_publishable_jIPY8GPLnjhrJVqdmmDvlg_gbVrRxj6",
         "GROQ_API_KEY": os.getenv("GROQ_API_KEY", ""),

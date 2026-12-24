@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import List, Tuple, Dict, Optional, Any
 from enum import Enum
 import threading
+import copy
 from urllib.parse import parse_qs, urlsplit
 import logging
 import concurrent.futures
@@ -938,7 +939,7 @@ def _norm_public_https_url(raw_url: str, base_origin: str = "") -> str:
 MAX_TIKTOK_FALLBACK_BYTES = 512 * 1024 * 1024
 
 
-def _resolve_tiktok_public_api(url: str) -> Optional[dict]:
+def _resolve_tiktok_public_api(url: str, include_hd: bool = False) -> Optional[dict]:
     """
     Resolve public TikTok video metadata & direct CDN MP4 URLs when yt-dlp web
     scraping receives datacenter geo/classification blocks (e.g. status 10231)
@@ -948,10 +949,13 @@ def _resolve_tiktok_public_api(url: str) -> Optional[dict]:
         return None
     try:
         safe_url = validate_public_http_url(url, allow_dns_failure=False)
+        req_params = {"url": safe_url}
+        if include_hd:
+            req_params["hd"] = "1"
         with socket_guard_scope(enabled=True):
             resp = requests.get(
                 "https://www.tikwm.com/api/",
-                params={"url": safe_url, "hd": "1"},
+                params=req_params,
                 headers={
                     "User-Agent": (
                         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -1130,6 +1134,102 @@ def _download_tiktok_public_media(
                 pass
 
 
+def _inspect_tiktok_parallel(url: str) -> Optional[dict]:
+    """
+    Race Chrome-impersonated yt-dlp against the fast public TikTok API concurrently.
+    Returns yt-dlp immediately when healthy (~1.8s), or the concurrent public API
+    (~2.0-4.2s) if TikTok withholds SSR streams (10231 / audience gate), avoiding
+    any sequential wait penalty.
+    """
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="tt_inspect")
+    yt_fut = pool.submit(
+        lambda: _run_yt_dlp_with_fallback(
+            {"skip_download": True, "writesubtitles": False, "writeautomaticsub": False, "ignore_no_formats_error": True},
+            False,
+            lambda ydl: ydl.extract_info(url, download=False),
+            source_url=url,
+        )
+    )
+    api_fut = pool.submit(lambda: _resolve_tiktok_public_api(url, include_hd=False))
+
+    def _valid_yt(raw: Any) -> Optional[dict]:
+        if not isinstance(raw, dict):
+            return None
+        entry = raw
+        if "entries" in entry and entry["entries"]:
+            entry = next((e for e in entry["entries"] if e), entry)
+        has_media = bool(entry.get("formats")) or bool(entry.get("is_live") or entry.get("live_status") == "is_live")
+        return entry if has_media else None
+
+    try:
+        done, pending = concurrent.futures.wait(
+            [yt_fut, api_fut], timeout=25.0, return_when=concurrent.futures.FIRST_COMPLETED
+        )
+        yt_err: Optional[Exception] = None
+
+        if yt_fut in done:
+            try:
+                res = _valid_yt(yt_fut.result())
+                if res:
+                    return res
+            except Exception as exc:
+                yt_err = exc
+
+        if api_fut in done:
+            try:
+                api_res = api_fut.result()
+            except Exception:
+                api_res = None
+            if api_res:
+                if yt_fut in pending:
+                    w_grace, _ = concurrent.futures.wait([yt_fut], timeout=0.35)
+                    if yt_fut in w_grace:
+                        try:
+                            res = _valid_yt(yt_fut.result())
+                            if res:
+                                return res
+                        except Exception as exc:
+                            yt_err = exc
+                return api_res
+
+        for rem in list(pending):
+            w_rem, _ = concurrent.futures.wait([rem], timeout=20.0)
+            if rem not in w_rem:
+                continue
+            try:
+                val = rem.result()
+                if rem is yt_fut:
+                    res = _valid_yt(val)
+                    if res:
+                        return res
+                elif val:
+                    return val
+            except Exception as exc:
+                if rem is yt_fut:
+                    yt_err = exc
+
+        if yt_err is not None:
+            raise yt_err
+        return None
+    finally:
+        for fut in (yt_fut, api_fut):
+            fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _download_via_cached_info_or_extract(ydl, cached_info: Optional[dict], url: str):
+    """Download directly from cached inspect formats (skipping duplicate webpage scrape), falling back to extract_info on stale URLs."""
+    if isinstance(cached_info, dict) and cached_info.get("formats") and not cached_info.get("_clipz_tiktok_streams"):
+        pre_info = copy.deepcopy(cached_info)
+        for stale_key in ("requested_formats", "requested_downloads", "requested_subtitles", "format", "format_id", "ext"):
+            pre_info.pop(stale_key, None)
+        try:
+            return ydl.process_ie_result(pre_info, download=True)
+        except Exception as reuse_exc:
+            logger.warning("Cached inspect download fell back to fresh extraction: %s", str(reuse_exc)[:120])
+    return ydl.extract_info(url, download=True)
+
+
 def _run_yt_dlp_with_fallback(extra_opts: dict, is_youtube: bool, runner, source_url: str = ""):
     """Run yt-dlp inside thread-scoped SSRF guard with PO-Token priority & cookie/TikTok API retries."""
     proxy = (os.getenv("YTDLP_PROXY") or "").strip()
@@ -1287,17 +1387,33 @@ def download_video_ingest(
         push_job_update(job_id, progress=8, current_step="Importing video from YouTube..." if is_youtube else "Checking video source & stream status...")
 
     try:
-        # Preflight info check detects active Twitch/Kick livestreams & DRM before starting an unbounded transfer.
-        info = _run_yt_dlp_with_fallback(
-            {"skip_download": True},
-            is_youtube,
-            lambda ydl: ydl.extract_info(url, download=False),
-            source_url=url,
-        )
+        is_tt = is_tiktok_url(url)
+        cached = _get_cached_inspect(url)
+        info = cached[1] if cached else None
+        if info is None:
+            # Preflight info check detects active Twitch/Kick livestreams & DRM before starting an unbounded transfer.
+            info = _inspect_tiktok_parallel(url) if is_tt else _run_yt_dlp_with_fallback(
+                {"skip_download": True},
+                is_youtube,
+                lambda ydl: ydl.extract_info(url, download=False),
+                source_url=url,
+            )
         if info and "entries" in info and info["entries"]:
             info = next((e for e in info["entries"] if e), info)
         if info and info.get("has_drm"):
             raise RuntimeError("This video is DRM-protected and cannot be downloaded or clipped.")
+
+        if isinstance(info, dict) and info.get("_clipz_tiktok_streams"):
+            _download_tiktok_public_media(
+                info,
+                out_file,
+                quality="best_mp4",
+                start_sec=start_sec,
+                end_sec=end_sec,
+            )
+            if job_id:
+                push_job_update(job_id, progress=20, current_step="Video import completed successfully.")
+            return out_file
 
         is_live = bool(info and (info.get("is_live") or info.get("live_status") == "is_live"))
         if is_live:
@@ -1322,7 +1438,12 @@ def download_video_ingest(
                 push_job_update(job_id, progress=12, current_step="Downloading selected broadcast window...")
 
         logger.info("Starting yt-dlp ingestion for %s", "YouTube" if is_youtube else "non-YouTube source")
-        _run_yt_dlp_with_fallback(extra_opts, is_youtube, lambda ydl: ydl.download([url]), source_url=url)
+        _run_yt_dlp_with_fallback(
+            extra_opts,
+            is_youtube,
+            lambda ydl: _download_via_cached_info_or_extract(ydl, info, url),
+            source_url=url,
+        )
         downloaded = _find_downloaded_media_file(out_file, min_bytes=50_000)
         if not downloaded:
             raise RuntimeError("The downloader finished without producing a valid video file.")
@@ -4256,23 +4377,17 @@ def _inspect_media_sync(url: str) -> dict:
 
     is_yt = is_youtube_url(url)
     is_tt = is_tiktok_url(url)
-    info = None
-    try:
+    if is_tt:
+        info = _inspect_tiktok_parallel(url)
+    else:
         info = _run_yt_dlp_with_fallback(
             {"skip_download": True, "writesubtitles": False, "writeautomaticsub": False, "ignore_no_formats_error": True},
             is_yt,
             lambda ydl: ydl.extract_info(url, download=False),
             source_url=url,
         )
-    except Exception:
-        if not is_tt:
-            raise
     if info and "entries" in info and info["entries"]:
         info = next((e for e in info["entries"] if e), info)
-    if is_tt and (not info or (not info.get("formats") and not (info.get("is_live") or info.get("live_status") == "is_live"))):
-        tt_fallback = _resolve_tiktok_public_api(url)
-        if tt_fallback:
-            info = tt_fallback
     if not info:
         raise RuntimeError("No downloadable media found at this link.")
 
@@ -4366,23 +4481,15 @@ def _fetch_media_sync(
     file_token = f"dl_{uuid.uuid4().hex[:10]}"
     is_audio = quality == "audio_mp3"
 
-    # Reuse recent inspect metadata so clicking Save skips duplicate yt-dlp extract_info calls.
     cached = _get_cached_inspect(url)
     info = cached[1] if cached else None
     if info is None:
-        try:
-            info = _run_yt_dlp_with_fallback(
-                {"skip_download": True, "writesubtitles": False, "writeautomaticsub": False},
-                is_yt,
-                lambda ydl: ydl.extract_info(url, download=False),
-                source_url=url,
-            )
-        except Exception:
-            if not is_tt:
-                raise
-            info = _resolve_tiktok_public_api(url)
-            if not info:
-                raise
+        info = _inspect_tiktok_parallel(url) if is_tt else _run_yt_dlp_with_fallback(
+            {"skip_download": True, "writesubtitles": False, "writeautomaticsub": False},
+            is_yt,
+            lambda ydl: ydl.extract_info(url, download=False),
+            source_url=url,
+        )
     if info and "entries" in info and info["entries"]:
         info = next((e for e in info["entries"] if e), info)
     if info and info.get("has_drm"):
@@ -4441,7 +4548,12 @@ def _fetch_media_sync(
             extra_opts["force_keyframes_at_cuts"] = False
 
         try:
-            dl_info = _run_yt_dlp_with_fallback(extra_opts, is_yt, lambda ydl: ydl.extract_info(url, download=True), source_url=url)
+            dl_info = _run_yt_dlp_with_fallback(
+                extra_opts,
+                is_yt,
+                lambda ydl: _download_via_cached_info_or_extract(ydl, info, url),
+                source_url=url,
+            )
             if dl_info and "entries" in dl_info and dl_info["entries"]:
                 dl_info = next((e for e in dl_info["entries"] if e), dl_info)
             if dl_info:

@@ -734,6 +734,41 @@ class EngineeringArchitectureTests(unittest.TestCase):
         # Spoofed HTTP media URL must be stripped safely by SSRF validation.
         self.assertEqual(main_mod._norm_public_https_url("http://127.0.0.1/video.mp4"), "")
 
+    def test_tiktok_parallel_inspect_prefers_fast_winner_and_reuses_cached_info(self):
+        import time
+        from unittest import mock
+        from backend import main as main_mod
+
+        url = "https://www.tiktok.com/@creator/video/7106594312292453675"
+        fast_yt = {"id": "7106594312292453675", "title": "Fast YT", "formats": [{"format_id": "h264", "url": "https://cdn.example/a.mp4"}]}
+        fallback_api = {"id": "7106594312292453675", "title": "Fallback API", "formats": [{"format_id": "play"}], "_clipz_tiktok_streams": {"play": "https://cdn.example/a.mp4"}}
+
+        def _slow_api(*_a, **_kw):
+            time.sleep(0.25)
+            return fallback_api
+
+        # Case 1: yt-dlp wins immediately without waiting on slow public API.
+        t0 = time.monotonic()
+        with mock.patch.object(main_mod, "_run_yt_dlp_with_fallback", return_value=fast_yt):
+            with mock.patch.object(main_mod, "_resolve_tiktok_public_api", side_effect=_slow_api):
+                out = main_mod._inspect_tiktok_parallel(url)
+        self.assertEqual(out["title"], "Fast YT")
+        self.assertLess(time.monotonic() - t0, 0.22)
+
+        # Case 2: yt-dlp fails with 10231; already-running concurrent API wins seamlessly.
+        with mock.patch.object(main_mod, "_run_yt_dlp_with_fallback", side_effect=RuntimeError("status code 10231")):
+            with mock.patch.object(main_mod, "_resolve_tiktok_public_api", return_value=fallback_api):
+                out2 = main_mod._inspect_tiktok_parallel(url)
+        self.assertEqual(out2["title"], "Fallback API")
+
+        # Case 3: cached info download uses process_ie_result cleanly and skips duplicate extract_info.
+        fake_ydl = mock.MagicMock()
+        fake_ydl.process_ie_result.return_value = {"id": "7106594312292453675"}
+        res = main_mod._download_via_cached_info_or_extract(fake_ydl, fast_yt, url)
+        self.assertEqual(res["id"], "7106594312292453675")
+        fake_ydl.process_ie_result.assert_called_once()
+        fake_ydl.extract_info.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
