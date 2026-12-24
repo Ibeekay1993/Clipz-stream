@@ -98,6 +98,47 @@
         return data;
     }
 
+    async function schedulePost({ platform, videoUrl, scheduledFor, title, caption, provider = "auto", privacy = "public" }) {
+        if (!isSignedIn()) {
+            if (window.ClipzAuth && typeof window.ClipzAuth.openAuthModal === "function") {
+                window.ClipzAuth.openAuthModal("signin");
+            }
+            throw new Error("Sign in to Clipz first to schedule posts.");
+        }
+        const r = await fetch(`${backendBase()}/api/publish/schedule`, {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({
+                platform,
+                video_url: videoUrl,
+                scheduled_for: scheduledFor,
+                title: title || "",
+                caption: caption || "",
+                provider,
+                privacy,
+            }),
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.detail || "Could not schedule post.");
+        return data;
+    }
+
+    async function getScheduledPosts() {
+        if (!isSignedIn()) return { scheduled: [] };
+        const r = await fetch(`${backendBase()}/api/publish/scheduled`, { headers: authHeaders() });
+        if (!r.ok) return { scheduled: [] };
+        return r.json();
+    }
+
+    async function cancelScheduledPost(scheduleId) {
+        const r = await fetch(`${backendBase()}/api/publish/scheduled/${encodeURIComponent(scheduleId)}`, {
+            method: "DELETE",
+            headers: authHeaders(),
+        });
+        if (!r.ok) throw new Error("Could not cancel scheduled post.");
+        return r.json();
+    }
+
     function ensureModalStyles() {
         if (document.getElementById("clipz-publish-modal-css")) return;
         const style = document.createElement("style");
@@ -215,6 +256,11 @@
                     <textarea id="cp-caption" class="cp-textarea" placeholder="Write the post text that accompanies your MP4 video...">${esc(caption || title)}</textarea>
                 </div>
 
+                <div class="cp-field">
+                    <label for="cp-schedule-at"><span>Schedule for later (optional)</span><span style="font-size:11px;color:#8490a0;">Auto-posted when connected</span></label>
+                    <input id="cp-schedule-at" type="datetime-local" class="cp-input">
+                </div>
+
                 <div class="cp-status" id="cp-status">
                     Uploads the actual MP4 video file directly (not a link). Manage connected accounts anytime in Workspace -> Connections.
                 </div>
@@ -242,6 +288,7 @@
         const connectBtn = backdrop.querySelector("#cp-connect-btn");
         const submitBtn = backdrop.querySelector("#cp-submit-btn");
         const statusEl = backdrop.querySelector("#cp-status");
+        const schedEl = backdrop.querySelector("#cp-schedule-at");
 
         const refreshUi = () => {
             const meta = PLATFORMS.find((p) => p.id === selectedPlatform) || PLATFORMS[0];
@@ -254,7 +301,12 @@
             const canNativeConnect = meta.native && !isConn && Boolean(statusData.capabilities?.native?.[selectedPlatform]);
             connectBtn.style.display = canNativeConnect ? "inline-flex" : "none";
             connectBtn.textContent = `Connect ${meta.label}`;
-            if (!hasCloudKey && hasNativeShareBridge) {
+            const hasScheduleTime = Boolean(schedEl && schedEl.value);
+            if (hasScheduleTime) {
+                submitBtn.textContent = `Schedule ${meta.label} post`;
+                statusEl.className = "cp-status";
+                statusEl.textContent = "Queues this MP4 in Scheduled Posts and publishes automatically at your chosen time.";
+            } else if (!hasCloudKey && hasNativeShareBridge) {
                 submitBtn.textContent = `Share MP4 to ${meta.label} app`;
                 statusEl.className = "cp-status";
                 statusEl.textContent = `Opens ${meta.label} on your phone with the actual MP4 video ready and your caption copied to clipboard.`;
@@ -276,6 +328,7 @@
         });
 
         captionEl.addEventListener("input", refreshUi);
+        if (schedEl) schedEl.addEventListener("change", refreshUi);
         refreshUi();
 
         connectBtn.addEventListener("click", async () => {
@@ -290,6 +343,33 @@
         });
 
         submitBtn.addEventListener("click", async () => {
+            const schedLocal = schedEl ? schedEl.value : "";
+            if (schedLocal) {
+                submitBtn.disabled = true;
+                submitBtn.textContent = "Scheduling...";
+                statusEl.className = "cp-status";
+                try {
+                    const isoUtc = new Date(schedLocal).toISOString();
+                    const res = await schedulePost({
+                        platform: selectedPlatform,
+                        videoUrl,
+                        scheduledFor: isoUtc,
+                        title: backdrop.querySelector("#cp-title").value.trim(),
+                        caption: captionEl.value.trim(),
+                        provider: backdrop.querySelector("#cp-provider").value,
+                        privacy: backdrop.querySelector("#cp-privacy").value,
+                    });
+                    statusEl.className = "cp-status ok";
+                    statusEl.innerHTML = `Scheduled for ${esc(new Date(res.job.scheduled_for).toLocaleString())}. View anytime in <a href="/workspace/?view=scheduled" style="color:#5ec285;text-decoration:underline;">Workspace -> Scheduled</a>.`;
+                    submitBtn.textContent = "Scheduled";
+                } catch (err) {
+                    statusEl.className = "cp-status err";
+                    statusEl.textContent = err.message || "Could not schedule post.";
+                    submitBtn.disabled = false;
+                    refreshUi();
+                }
+                return;
+            }
             const hasCloudKey = Boolean(
                 connMap[selectedPlatform] ||
                 statusData.capabilities?.native?.[selectedPlatform] ||
@@ -352,6 +432,9 @@
         PLATFORMS,
         getStatus,
         getHistory,
+        schedulePost,
+        getScheduledPosts,
+        cancelScheduledPost,
         connect,
         disconnect,
         publishVideo,

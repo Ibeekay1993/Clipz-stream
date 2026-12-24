@@ -561,6 +561,13 @@
                             <button type="button" class="dl-paste-btn" id="dl-copy-caption-btn" style="height: 26px; font-size: 11px; padding: 0 8px;" onclick="copyDownloadedAiCaption()">Copy</button>
                         </div>
                     </div>
+                    <div style="display: flex; gap: 5px; flex-wrap: wrap;" id="dl-caption-tones">
+                        <button type="button" class="dl-paste-btn" style="height: 24px; font-size: 11px; padding: 0 8px;" onclick="setDownloaderCaptionTone('punchy', this)">Punchy</button>
+                        <button type="button" class="dl-paste-btn" style="height: 24px; font-size: 11px; padding: 0 8px;" onclick="setDownloaderCaptionTone('viral hook', this)">Viral Hook</button>
+                        <button type="button" class="dl-paste-btn" style="height: 24px; font-size: 11px; padding: 0 8px;" onclick="setDownloaderCaptionTone('storytelling', this)">Story</button>
+                        <button type="button" class="dl-paste-btn" style="height: 24px; font-size: 11px; padding: 0 8px;" onclick="setDownloaderCaptionTone('funny witty', this)">Funny</button>
+                        <button type="button" class="dl-paste-btn" style="height: 24px; font-size: 11px; padding: 0 8px;" onclick="setDownloaderCaptionTone('educational', this)">Educational</button>
+                    </div>
                     <textarea id="dl-ai-caption-text" class="dl-ai-caption-text" placeholder="Generating share caption..."></textarea>
                 </div>
                 <div class="dl-modal-actions" id="dl-modal-actions" style="display: none;">

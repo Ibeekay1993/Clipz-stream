@@ -93,6 +93,8 @@ GUEST_DAILY_CLIP_LIMIT = int(os.getenv("GUEST_DAILY_CLIP_LIMIT", "5"))
 USER_DAILY_CLIP_LIMIT = int(os.getenv("USER_DAILY_CLIP_LIMIT", "25"))
 GUEST_DAILY_DOWNLOAD_LIMIT = int(os.getenv("GUEST_DAILY_DOWNLOAD_LIMIT", "25"))
 USER_DAILY_DOWNLOAD_LIMIT = int(os.getenv("USER_DAILY_DOWNLOAD_LIMIT", "100"))
+FREE_GUEST_DAILY_MINUTES = int(os.getenv("FREE_GUEST_DAILY_MINUTES", "90"))
+FREE_USER_DAILY_MINUTES = int(os.getenv("FREE_USER_DAILY_MINUTES", "240"))
 LOCAL_STORAGE_TTL_SECONDS = int(os.getenv("CLIPZ_LOCAL_TTL_HOURS", "24")) * 3600
 
 
@@ -170,6 +172,40 @@ def enforce_daily_quota(
         hits.append(now)
         _RATE_LIMIT_BUCKETS[key] = hits
         return max(0, limit - len(hits))
+
+
+def enforce_minute_quota(
+    request: Optional[Request],
+    user_id: Optional[str] = None,
+    duration_sec: float = 0.0,
+    guest_minutes: int = FREE_GUEST_DAILY_MINUTES,
+    user_minutes: int = FREE_USER_DAILY_MINUTES,
+) -> int:
+    """Meter free-tier usage by source minutes without adding paywalls during testing."""
+    import math
+    mins = max(1, int(math.ceil(max(0.0, float(duration_sec or 0.0)) / 60.0))) if duration_sec else 1
+    limit = user_minutes if user_id else guest_minutes
+    actor = f"user:{user_id}" if user_id else f"ip:{_client_ip(request)}"
+    key = f"daily:minutes:{actor}"
+    now = time.time()
+    cutoff = now - 86400
+    with _RATE_LIMIT_LOCK:
+        _sweep_rate_limit_buckets_locked(now)
+        kept = [ts for ts in _RATE_LIMIT_BUCKETS.get(key, []) if ts > cutoff]
+        if len(kept) + mins > limit:
+            hint = (
+                f"Sign in free for up to {user_minutes} minutes every 24h."
+                if not user_id
+                else "Your 24-hour free minute allowance resets automatically."
+            )
+            raise HTTPException(
+                status_code=429,
+                detail=f"Free daily video budget reached ({limit} mins/24h). {hint}",
+                headers={"Retry-After": "3600"},
+            )
+        kept.extend([now] * mins)
+        _RATE_LIMIT_BUCKETS[key] = kept
+        return max(0, limit - len(kept))
 
 
 def cleanup_stale_storage_files(
@@ -384,9 +420,11 @@ if not _STORAGE_ROOT and os.path.exists("/root/storage"):
 RAW_UPLOADS_DIR = os.path.join(_STORAGE_ROOT, "raw_uploads") if _STORAGE_ROOT else "raw_uploads"
 CLIPS_DIR = os.path.join(_STORAGE_ROOT, "clips") if _STORAGE_ROOT else "clips"
 DOWNLOADS_DIR = os.path.join(_STORAGE_ROOT, "downloads") if _STORAGE_ROOT else "downloads"
+BRAND_LOGOS_DIR = os.path.join(_STORAGE_ROOT, "brand_logos") if _STORAGE_ROOT else "brand_logos"
 os.makedirs(RAW_UPLOADS_DIR, exist_ok=True)
 os.makedirs(CLIPS_DIR, exist_ok=True)
 os.makedirs(DOWNLOADS_DIR, exist_ok=True)
+os.makedirs(BRAND_LOGOS_DIR, exist_ok=True)
 
 # Supabase Initialization
 SUPABASE_URL = os.getenv("SUPABASE_URL")
@@ -478,6 +516,10 @@ class ProcessRequest(BaseModel):
     tracking_mode: Optional[str] = "smart"
     burn_captions: bool = True
     caption_style: Optional[str] = "neon"
+    trim_mode: Optional[str] = "natural"
+    subtitle_language: Optional[str] = "auto"
+    brand_logo_id: Optional[str] = ""
+    brand_accent: Optional[str] = ""
     user_id: Optional[str] = None
     live_duration_sec: int = 120
     start_sec: Optional[float] = None
@@ -490,6 +532,10 @@ class RenderRequest(BaseModel):
     tracking_mode: Optional[str] = "smart"
     burn_captions: bool = True
     caption_style: Optional[str] = "neon"
+    trim_mode: Optional[str] = "natural"
+    subtitle_language: Optional[str] = "auto"
+    brand_logo_id: Optional[str] = ""
+    brand_accent: Optional[str] = ""
     user_id: Optional[str] = None
 
 class AuthRequest(BaseModel):
@@ -2258,14 +2304,281 @@ def fill_requested_chunks(chosen: List[Tuple[Chunk, str]], n: int, candidates: L
     chosen.sort(key=lambda x: x[0].start)
     return chosen[:n]
 
-def generate_ass_file(words: List[dict], clip_start_sec: float, ass_out_path: str, clip_end_sec: float = None, style: str = "neon"):
-    """Generate clean, readable ASS word-highlighted captions with tight 2-3 word grouping and smooth timing."""
-    if style == "yellow":
-        highlight_color = "&H0026D9FF&"  # Punchy amber-yellow (BGR)
-    elif style == "white":
-        highlight_color = "&H00FFFFFF&"  # Clean crisp white
-    else:  # "neon" (Brand emerald)
-        highlight_color = "&H0085C25E&"  # Vibrant emerald (BGR)
+_BRAND_LOGO_ID_RE = re.compile(r"^logo_[a-f0-9]{12}\.png$")
+_HEX_COLOR_RE = re.compile(r"^#?([0-9A-Fa-f]{6})$")
+_FILLER_TOKENS = frozenset({"um", "uh", "erm", "uhm", "hmm", "ah", "mhm"})
+
+SUPPORTED_SUBTITLE_LANGUAGES: Dict[str, str] = {
+    "auto": "Original",
+    "original": "Original",
+    "en": "English",
+    "es": "Spanish",
+    "fr": "French",
+    "pt": "Portuguese",
+    "de": "German",
+    "ar": "Arabic",
+    "hi": "Hindi",
+}
+
+CAPTION_STYLE_SPECS: Dict[str, Dict[str, Any]] = {
+    "neon": {
+        "font_size": 52, "primary": "&H00F2F4F7", "highlight": "&H0085C25E&",
+        "outline_color": "&H00080A0D", "back_color": "&H80000000", "border_style": 1,
+        "outline": 4.2, "shadow": 2.0, "margin_v": 255, "uppercase": False,
+    },
+    "yellow": {
+        "font_size": 52, "primary": "&H00F2F4F7", "highlight": "&H0026D9FF&",
+        "outline_color": "&H00080A0D", "back_color": "&H80000000", "border_style": 1,
+        "outline": 4.2, "shadow": 2.0, "margin_v": 255, "uppercase": False,
+    },
+    "white": {
+        "font_size": 52, "primary": "&H00EAECEF", "highlight": "&H00FFFFFF&",
+        "outline_color": "&H00080A0D", "back_color": "&H80000000", "border_style": 1,
+        "outline": 4.2, "shadow": 2.0, "margin_v": 255, "uppercase": False,
+    },
+    "hormozi": {
+        "font_size": 52, "primary": "&H00FFFFFF", "highlight": "&H0026D9FF&",
+        "outline_color": "&H00121418", "back_color": "&HD0101218", "border_style": 3,
+        "outline": 8.0, "shadow": 0.0, "margin_v": 265, "uppercase": True,
+    },
+    "glass": {
+        "font_size": 50, "primary": "&H00F2F4F7", "highlight": "&H0085C25E&",
+        "outline_color": "&H9910141C", "back_color": "&H9910141C", "border_style": 3,
+        "outline": 7.5, "shadow": 0.0, "margin_v": 250, "uppercase": False,
+    },
+    "fire": {
+        "font_size": 52, "primary": "&H00FFF6F2", "highlight": "&H00365AFF&",
+        "outline_color": "&H000C0A12", "back_color": "&H80000000", "border_style": 1,
+        "outline": 4.6, "shadow": 2.2, "margin_v": 260, "uppercase": True,
+    },
+    "cyan": {
+        "font_size": 52, "primary": "&H00F2F4F7", "highlight": "&H00FFE500&",
+        "outline_color": "&H00081018", "back_color": "&H80000000", "border_style": 1,
+        "outline": 4.4, "shadow": 2.0, "margin_v": 255, "uppercase": False,
+    },
+    "cinema": {
+        "font_size": 44, "primary": "&H00ECEFF4", "highlight": "&H00B8D4F5&",
+        "outline_color": "&H00101216", "back_color": "&H660A0C10", "border_style": 1,
+        "outline": 2.6, "shadow": 1.4, "margin_v": 185, "uppercase": False,
+    },
+}
+
+
+def normalize_brand_accent(raw: Optional[str]) -> str:
+    m = _HEX_COLOR_RE.match(str(raw or "").strip())
+    return f"#{m.group(1).upper()}" if m else ""
+
+
+def _hex_to_ass_bgr(hex_color: str) -> str:
+    m = _HEX_COLOR_RE.match(str(hex_color or "").strip())
+    if not m:
+        return "&H0085C25E&"
+    h = m.group(1).upper()
+    return f"&H00{h[4:6]}{h[2:4]}{h[0:2]}&"
+
+
+def resolve_brand_logo_path(logo_id: Optional[str]) -> Optional[str]:
+    clean = str(logo_id or "").strip()
+    if not _BRAND_LOGO_ID_RE.match(clean):
+        return None
+    path = os.path.join(BRAND_LOGOS_DIR, clean)
+    if not os.path.exists(path) and modal_volume:
+        try:
+            modal_volume.reload()
+        except Exception:
+            pass
+    return path if os.path.isfile(path) else None
+
+
+def normalize_trim_mode(raw: Optional[str]) -> str:
+    val = str(raw or "natural").strip().lower()
+    return val if val in ("natural", "tight", "clean") else "natural"
+
+
+def normalize_subtitle_language(raw: Optional[str]) -> str:
+    val = str(raw or "auto").strip().lower()
+    return val if val in SUPPORTED_SUBTITLE_LANGUAGES else "auto"
+
+
+def compute_pacing_keep_segments(
+    clip_start: float,
+    clip_end: float,
+    words: Optional[List[dict]],
+    trim_mode: str = "natural",
+) -> Tuple[List[Tuple[float, float]], List[dict]]:
+    """
+    Compact dead-air silences (>0.60s) and optional hesitation fillers while preserving
+    exact ASS caption word sync on the edited timeline.
+    """
+    mode = normalize_trim_mode(trim_mode)
+    dur = max(0.0, float(clip_end) - float(clip_start))
+    if mode == "natural" or not words or dur < 4.0:
+        return [(float(clip_start), float(clip_end))], list(words or [])
+
+    window_words: List[dict] = []
+    for w in words:
+        w_text = str(w.get("word") or "").strip()
+        if not w_text:
+            continue
+        w_s = float(w.get("startMs", 0)) / 1000.0
+        w_e = max(w_s + 0.08, float(w.get("endMs", int(w_s * 1000) + 160)) / 1000.0)
+        if w_e <= clip_start or w_s >= clip_end:
+            continue
+        cs = max(float(clip_start), w_s)
+        ce = min(float(clip_end), max(cs + 0.06, w_e))
+        if mode == "clean":
+            tok = re.sub(r"[^a-zA-Z]", "", w_text).lower()
+            if tok in _FILLER_TOKENS and (ce - cs) <= 0.75:
+                continue
+        window_words.append({"word": w_text, "s": cs, "e": ce})
+
+    if len(window_words) < 4:
+        return [(float(clip_start), float(clip_end))], list(words)
+
+    raw_segs: List[List[float]] = []
+    for item in window_words:
+        pad_s = max(float(clip_start), item["s"] - 0.14)
+        pad_e = min(float(clip_end), item["e"] + 0.14)
+        if not raw_segs:
+            raw_segs.append([pad_s, pad_e])
+        elif pad_s - raw_segs[-1][1] <= 0.60:
+            raw_segs[-1][1] = max(raw_segs[-1][1], pad_e)
+        else:
+            raw_segs.append([pad_s, pad_e])
+
+    # Cap concat graph complexity cleanly (max 12 intervals) by merging shortest gaps first.
+    while len(raw_segs) > 12:
+        min_idx = min(range(len(raw_segs) - 1), key=lambda k: raw_segs[k + 1][0] - raw_segs[k][1])
+        raw_segs[min_idx][1] = raw_segs[min_idx + 1][1]
+        del raw_segs[min_idx + 1]
+
+    segments = [(round(a, 3), round(b, 3)) for a, b in raw_segs if (b - a) >= 0.25]
+    total_kept = sum(b - a for a, b in segments)
+    if not segments or total_kept < 3.0 or (len(segments) == 1 and total_kept >= dur - 0.35) or total_kept >= dur - 0.35:
+        return [(float(clip_start), float(clip_end))], list(words)
+
+    offsets: List[float] = []
+    acc = 0.0
+    for s_k, e_k in segments:
+        offsets.append(acc)
+        acc += (e_k - s_k)
+
+    remapped_words: List[dict] = []
+    for item in window_words:
+        mid = (item["s"] + item["e"]) / 2.0
+        for idx, (s_k, e_k) in enumerate(segments):
+            if s_k - 0.05 <= mid <= e_k + 0.05:
+                rel_s = max(0.0, item["s"] - s_k)
+                rel_e = min(e_k - s_k, max(rel_s + 0.08, item["e"] - s_k))
+                out_s = offsets[idx] + rel_s
+                out_e = offsets[idx] + rel_e
+                remapped_words.append({
+                    "word": item["word"],
+                    "startMs": int(round(out_s * 1000)),
+                    "endMs": int(round(out_e * 1000)),
+                })
+                break
+
+    if len(remapped_words) < 3:
+        return [(float(clip_start), float(clip_end))], list(words)
+    return segments, remapped_words
+
+
+def _remap_face_points_for_segments(face_pts: list, clip_start: float, segments: List[Tuple[float, float]]) -> list:
+    if not face_pts or len(segments) <= 1:
+        return face_pts
+    offsets = []
+    acc = 0.0
+    for s_k, e_k in segments:
+        offsets.append(acc)
+        acc += (e_k - s_k)
+    mapped = []
+    for t_rel, x_norm in face_pts:
+        t_abs = float(clip_start) + float(t_rel)
+        for idx, (s_k, e_k) in enumerate(segments):
+            if s_k <= t_abs <= e_k:
+                mapped.append((round(offsets[idx] + (t_abs - s_k), 2), x_norm))
+                break
+    return mapped or face_pts
+
+
+def translate_clip_words_preserve_timing(words: List[dict], target_language: str) -> List[dict]:
+    """Translate clip subtitle phrases into target_language via Groq while preserving word timing slots."""
+    lang_code = normalize_subtitle_language(target_language)
+    target_name = SUPPORTED_SUBTITLE_LANGUAGES.get(lang_code, "Original")
+    if target_name == "Original" or not words:
+        return words
+    api_key = (os.getenv("GROQ_API_KEY") or "").strip()
+    if not api_key:
+        return words
+
+    # Group into natural 10-word / punctuation-delimited phrases so translation reads naturally.
+    groups: List[List[dict]] = []
+    cur: List[dict] = []
+    for w in words:
+        cur.append(w)
+        txt = str(w.get("word") or "")
+        if len(cur) >= 10 or re.search(r"[.!?,;]$", txt):
+            groups.append(cur)
+            cur = []
+    if cur:
+        groups.append(cur)
+
+    phrases = [" ".join(str(x.get("word") or "").strip() for x in g).strip() for g in groups]
+    if not phrases:
+        return words
+
+    try:
+        client = Groq(api_key=api_key)
+        prompt = (
+            f"Translate each numbered subtitle line accurately into natural, punchy conversational {target_name}. "
+            f"Keep line length concise for vertical video captions.\n"
+            f"Input lines ({len(phrases)}): {json.dumps(phrases, ensure_ascii=False)}\n"
+            'Respond ONLY with JSON object {"lines": ["translated 1", ...]} having the EXACT same array length.'
+        )
+        for model_name in resolve_groq_chat_models(client, env_var="CLIPZ_WRITING_MODEL")[:3]:
+            try:
+                comp = client.chat.completions.create(
+                    model=model_name,
+                    messages=[
+                        {"role": "system", "content": "Return compact valid JSON only matching the input count."},
+                        {"role": "user", "content": prompt},
+                    ],
+                    response_format={"type": "json_object"},
+                    temperature=0.3,
+                    max_tokens=1024,
+                )
+                parsed = parse_json_object(comp.choices[0].message.content or "") or {}
+                lines = parsed.get("lines")
+                if isinstance(lines, list) and len(lines) == len(groups):
+                    out_words: List[dict] = []
+                    for g, tr_line in zip(groups, lines):
+                        g_start = int(g[0].get("startMs", 0))
+                        g_end = max(g_start + 150, int(g[-1].get("endMs", g_start + 300)))
+                        tokens = str(tr_line or "").strip().split()
+                        if not tokens:
+                            out_words.extend(g)
+                            continue
+                        step = (g_end - g_start) / max(1, len(tokens))
+                        for idx, tok in enumerate(tokens):
+                            ws = int(round(g_start + idx * step))
+                            we = int(round(g_start + (idx + 1) * step))
+                            out_words.append({"word": tok, "startMs": ws, "endMs": max(ws + 60, we)})
+                    if out_words:
+                        return out_words
+            except Exception:
+                continue
+    except Exception as exc:
+        logger.warning("Subtitle translation skipped (%s): %s", target_name, exc)
+    return words
+
+
+def generate_ass_file(words: List[dict], clip_start_sec: float, ass_out_path: str, clip_end_sec: float = None, style: str = "neon", brand_accent: Optional[str] = None):
+    """Generate clean, readable ASS word-highlighted captions with 8 designer presets & optional brand color."""
+    spec = CAPTION_STYLE_SPECS.get(str(style or "neon").strip().lower(), CAPTION_STYLE_SPECS["neon"])
+    accent_norm = normalize_brand_accent(brand_accent)
+    highlight_color = _hex_to_ass_bgr(accent_norm) if accent_norm else spec["highlight"]
+    uppercase = bool(spec.get("uppercase"))
 
     header = f"""[Script Info]
 ScriptType: v4.00+
@@ -2275,7 +2588,7 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,DejaVu Sans,52,&H00F2F4F7,{highlight_color},&H00080A0D,&H80000000,-1,0,0,0,100,100,0.4,0,1,4.2,2.0,2,46,46,255,1
+Style: Default,DejaVu Sans,{spec["font_size"]},{spec["primary"]},{highlight_color},{spec["outline_color"]},{spec["back_color"]},-1,0,0,0,100,100,0.4,0,{spec["border_style"]},{spec["outline"]},{spec["shadow"]},2,46,46,{spec["margin_v"]},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -2370,7 +2683,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
             formatted_words = []
             for j, w in enumerate(group):
-                word_str = ass_escape(w["word"])
+                raw_piece = ass_escape(w["word"])
+                word_str = raw_piece.upper() if uppercase else raw_piece
                 if not word_str:
                     continue
                 if j == idx:
@@ -2612,61 +2926,132 @@ def upload_user_clip_to_supabase(local_path: str, user_id: str, access_token: st
         logger.warning(f"Supabase user clip upload error: {e}")
         return None
 
-def transcode_and_upload(src: str, start: float, end: float, out: str, words: List[dict] = None, burn_captions: bool = False, caption_style: str = "neon", user_id: str = None, access_token: str = None, aspect_ratio: str = "9:16", tracking_mode: str = "smart", source_info: Optional[dict] = None, ffmpeg_threads: int = 2) -> str:
-    """Render a vertical/square/landscape clip with fast OpenCV speaker tracking and AAC speech normalization."""
-    dur = end - start
+def transcode_and_upload(src: str, start: float, end: float, out: str, words: List[dict] = None, burn_captions: bool = False, caption_style: str = "neon", user_id: str = None, access_token: str = None, aspect_ratio: str = "9:16", tracking_mode: str = "smart", source_info: Optional[dict] = None, ffmpeg_threads: int = 2, trim_mode: str = "natural", subtitle_language: str = "auto", brand_logo_id: Optional[str] = None, brand_accent: Optional[str] = None) -> str:
+    """Render a clip with speaker tracking, optional pause/filler compaction, brand logo, and translated ASS captions."""
+    norm_trim = normalize_trim_mode(trim_mode)
+    norm_lang = normalize_subtitle_language(subtitle_language)
+    keep_segments, compacted_words = compute_pacing_keep_segments(start, end, words, trim_mode=norm_trim)
+    is_compacted = len(keep_segments) > 1 or (keep_segments and abs((keep_segments[0][1] - keep_segments[0][0]) - (end - start)) > 0.35)
+    total_dur = max(1.0, sum(e_k - s_k for s_k, e_k in keep_segments))
 
     # 1. Analyze face positions for dynamic speaker tracking (for vertical/square crops)
     if (aspect_ratio or "9:16") == "16:9" or (tracking_mode or "smart") == "center":
         crop_x_expr = "(in_w-out_w)/2"
     else:
         face_pts = analyze_face_centers(src, start, end, aspect_ratio=aspect_ratio)
+        if is_compacted:
+            face_pts = _remap_face_points_for_segments(face_pts, start, keep_segments)
         crop_x_expr = build_dynamic_crop_x_expr(face_pts, tracking_mode=tracking_mode)
         logger.info(f"OpenCV Face Tracking ({tracking_mode}) generated {len(face_pts)} face samples. Crop X expr: {crop_x_expr[:60]}...")
 
-    # 2. Generate ASS subtitles when captions are enabled.
+    # 2. Generate ASS subtitles when captions are enabled (after compaction & optional translation).
     ass_path = out + ".ass"
     use_subtitles = False
     if burn_captions:
-        if not words:
+        active_words = list(compacted_words if is_compacted else (words or []))
+        if not active_words:
             raise Exception("Captions were requested, but no timestamped words were available.")
-        generate_ass_file(words, start, ass_path, end, style=caption_style)
+        if norm_lang not in ("auto", "original"):
+            active_words = translate_clip_words_preserve_timing(active_words, norm_lang)
+        if is_compacted:
+            generate_ass_file(active_words, 0.0, ass_path, total_dur, style=caption_style, brand_accent=brand_accent)
+        else:
+            generate_ass_file(active_words, start, ass_path, end, style=caption_style, brand_accent=brand_accent)
         use_subtitles = os.path.exists(ass_path)
 
+    logo_path = resolve_brand_logo_path(brand_logo_id)
     crop_filter = quality_frame_filter(crop_x_expr, aspect_ratio=aspect_ratio)
-    if use_subtitles:
-        escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
-        vf = f"{crop_filter},subtitles='{escaped_ass}',fps=30"
-    else:
-        vf = f"{crop_filter},fps=30"
-
+    escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
     threads_arg = str(max(1, int(ffmpeg_threads or 2)))
 
-    def run_render(filter_graph: str, label: str):
+    def run_render(filter_crop: str, label: str, allow_complex: bool = True):
         has_audio = True
         try:
             info = source_info or probe_source_media(src)
             has_audio = info.get("audio_streams", 0) > 0
         except Exception:
             has_audio = True
-        audio_args = [
-            "-af", "asetpts=PTS-STARTPTS,dynaudnorm=f=150:g=15:p=0.9",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "48000"
-        ] if has_audio else ["-an"]
-        cmd = [
-            resolve_media_binary("FFMPEG_BINARY", "ffmpeg"), "-y", "-hide_banner", "-loglevel", "error",
-            "-threads", threads_arg,
-            "-ss", str(max(0.0, start - 1.5)), "-i", src, "-ss", str(min(1.5, start)), "-t", str(dur),
-            "-vf", filter_graph, *render_quality_args(),
-            *audio_args, "-movflags", "+faststart", "-pix_fmt", "yuv420p", out
-        ]
+
+        ffmpeg_bin = resolve_media_binary("FFMPEG_BINARY", "ffmpeg")
+        if not (allow_complex and (len(keep_segments) > 1 or logo_path)):
+            seg_s, seg_e = keep_segments[0] if keep_segments else (start, end)
+            vf_single = f"{filter_crop},subtitles='{escaped_ass}',fps=30" if use_subtitles else f"{filter_crop},fps=30"
+            audio_args = (
+                ["-af", "asetpts=PTS-STARTPTS,dynaudnorm=f=150:g=15:p=0.9", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+                if has_audio else ["-an"]
+            )
+            cmd = [
+                ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                "-threads", threads_arg,
+                "-ss", str(max(0.0, seg_s - 1.5)), "-i", src,
+                "-ss", str(min(1.5, seg_s)), "-t", str(max(1.0, seg_e - seg_s)),
+                "-vf", vf_single, *render_quality_args(),
+                *audio_args, "-movflags", "+faststart", "-pix_fmt", "yuv420p", out,
+            ]
+        else:
+            in_seek = max(0.0, float(start) - 1.5)
+            max_e = max(e_k for _, e_k in keep_segments)
+            read_dur = max(2.0, (max_e - in_seek) + 1.0)
+            fc_parts: List[str] = []
+            if len(keep_segments) > 1:
+                concat_ins = []
+                for k, (s_k, e_k) in enumerate(keep_segments):
+                    rs = max(0.0, s_k - in_seek)
+                    re_ = max(rs + 0.25, e_k - in_seek)
+                    fc_parts.append(f"[0:v]trim=start={rs:.3f}:end={re_:.3f},setpts=PTS-STARTPTS[vk{k}]")
+                    if has_audio:
+                        fc_parts.append(f"[0:a]atrim=start={rs:.3f}:end={re_:.3f},asetpts=PTS-STARTPTS[ak{k}]")
+                        concat_ins.append(f"[vk{k}][ak{k}]")
+                    else:
+                        concat_ins.append(f"[vk{k}]")
+                a_cnt = 1 if has_audio else 0
+                a_out = "[acomp]" if has_audio else ""
+                fc_parts.append(f"{''.join(concat_ins)}concat=n={len(keep_segments)}:v=1:a={a_cnt}[vraw]{a_out}")
+                video_in = "[vraw]"
+            else:
+                seg_s, seg_e = keep_segments[0]
+                rs = max(0.0, seg_s - in_seek)
+                re_ = max(rs + 1.0, seg_e - in_seek)
+                fc_parts.append(f"[0:v]trim=start={rs:.3f}:end={re_:.3f},setpts=PTS-STARTPTS[vraw]")
+                if has_audio:
+                    fc_parts.append(f"[0:a]atrim=start={rs:.3f}:end={re_:.3f},asetpts=PTS-STARTPTS[acomp]")
+                video_in = "[vraw]"
+
+            fc_parts.append(f"{video_in}{filter_crop}[vcrop]")
+            cur_v = "[vcrop]"
+            cmd = [
+                ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                "-threads", threads_arg,
+                "-ss", str(in_seek), "-t", str(read_dur), "-i", src,
+            ]
+            if logo_path:
+                cmd.extend(["-i", logo_path])
+                fc_parts.append("[1:v]scale='min(144,iw)':-2:flags=bilinear,format=rgba,colorchannelmixer=aa=0.88[wm]")
+                fc_parts.append(f"{cur_v}[wm]overlay=main_w-overlay_w-26:28:format=auto[vlogo]")
+                cur_v = "[vlogo]"
+
+            if use_subtitles:
+                fc_parts.append(f"{cur_v}subtitles='{escaped_ass}',fps=30[vout]")
+            else:
+                fc_parts.append(f"{cur_v}fps=30[vout]")
+
+            if has_audio:
+                fc_parts.append("[acomp]dynaudnorm=f=150:g=15:p=0.9[aout]")
+
+            cmd.extend(["-filter_complex", ";".join(fc_parts), "-map", "[vout]"])
+            if has_audio:
+                cmd.extend(["-map", "[aout]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"])
+            else:
+                cmd.append("-an")
+            cmd.extend([*render_quality_args(), "-movflags", "+faststart", "-pix_fmt", "yuv420p", out])
+
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
         if res.returncode != 0:
             raise Exception(f"{label} FFmpeg transcode failed: {res.stderr[-300:] if res.stderr else 'Unknown error'}")
-        validate_rendered_mp4(out, max(0.5, min(dur, 1.0)))
+        validate_rendered_mp4(out, max(0.5, min(total_dur, 1.0)))
 
     try:
-        run_render(vf, "Advanced")
+        run_render(crop_filter, "Advanced", allow_complex=True)
     except Exception as primary_error:
         logger.warning(f"Advanced render failed; retrying basic fallback: {primary_error}")
         try:
@@ -2674,11 +3059,16 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
                 os.remove(out)
         except Exception:
             pass
-        fallback_filter = quality_frame_filter('(in_w-out_w)/2', aspect_ratio=aspect_ratio)
-        if use_subtitles:
-            fallback_filter += f",subtitles='{escaped_ass}'"
-        fallback_filter += ",fps=30"
-        run_render(fallback_filter, "Fallback")
+        # If compaction/logo complex graph failed, keep subtitles synced safely on uncompacted fallback when needed
+        fallback_crop = quality_frame_filter("(in_w-out_w)/2", aspect_ratio=aspect_ratio)
+        if is_compacted and burn_captions and words:
+            try:
+                fb_words = translate_clip_words_preserve_timing(list(words), norm_lang) if norm_lang not in ("auto", "original") else list(words)
+                generate_ass_file(fb_words, start, ass_path, end, style=caption_style, brand_accent=brand_accent)
+                keep_segments[:] = [(start, end)]
+            except Exception:
+                pass
+        run_render(fallback_crop, "Fallback", allow_complex=False)
 
     if os.path.exists(ass_path):
         try: os.remove(ass_path)
@@ -2716,6 +3106,8 @@ def _render_centered_fallback_clip(
     user_id: Optional[str] = None,
     access_token: Optional[str] = None,
     base: str = "",
+    subtitle_language: str = "auto",
+    brand_accent: Optional[str] = None,
 ) -> str:
     """Shared safe centered-crop FFmpeg fallback + cloud upload path with bounded timeout & temp cleanup."""
     ass_path = out_path + ".ass"
@@ -2724,7 +3116,9 @@ def _render_centered_fallback_clip(
         if burn_captions:
             if not words:
                 raise Exception("Captions were requested, but no timestamped words were available.")
-            generate_ass_file(words, cut_start, ass_path, cut_start + cut_dur, style=caption_style)
+            norm_lang = normalize_subtitle_language(subtitle_language)
+            fb_words = translate_clip_words_preserve_timing(list(words), norm_lang) if norm_lang not in ("auto", "original") else list(words)
+            generate_ass_file(fb_words, cut_start, ass_path, cut_start + cut_dur, style=caption_style, brand_accent=brand_accent)
             escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
             basic_filter += f",subtitles='{escaped_ass}'"
         basic_filter += ",fps=30"
@@ -3019,22 +3413,53 @@ def _load_jobs_from_disk(force_reload: bool = False):
         except Exception as e:
             logger.warning(f"Could not load jobs from disk: {e}")
 
-def persist_job_to_supabase(data: dict, access_token: str) -> None:
-    if not (SUPABASE_URL and SUPABASE_KEY and access_token):
+def _supabase_service_key() -> str:
+    return (os.getenv("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+
+
+def _supabase_rest_headers(access_token: Optional[str] = None) -> Dict[str, str]:
+    bearer = _supabase_service_key() or (access_token or "").strip() or (SUPABASE_KEY or "")
+    return {
+        "apikey": SUPABASE_KEY or bearer,
+        "Authorization": f"Bearer {bearer}",
+        "Content-Type": "application/json",
+    }
+
+
+def persist_job_to_supabase(data: dict, access_token: Optional[str] = None) -> None:
+    svc = _supabase_service_key()
+    if not (SUPABASE_URL and SUPABASE_KEY and (access_token or svc)):
         return
+    headers = {**_supabase_rest_headers(access_token), "Prefer": "resolution=merge-duplicates"}
     res = requests.post(
         f"{SUPABASE_URL.rstrip('/')}/rest/v1/jobs",
-        headers={
-            "apikey": SUPABASE_KEY,
-            "Authorization": f"Bearer {access_token}",
-            "Content-Type": "application/json",
-            "Prefer": "resolution=merge-duplicates",
-        },
+        headers=headers,
         json=data,
-        timeout=30,
+        timeout=12,
     )
     if res.status_code >= 400:
         raise Exception(f"{res.status_code}: {res.text[:300]}")
+
+
+def fetch_job_from_supabase(job_id: str, caller_token: Optional[str] = None) -> Optional[dict]:
+    """Fetch a durable job record from Supabase Postgres across distributed Modal containers."""
+    svc = _supabase_service_key()
+    if not (SUPABASE_URL and SUPABASE_KEY and (caller_token or svc)):
+        return None
+    try:
+        res = requests.get(
+            f"{SUPABASE_URL.rstrip('/')}/rest/v1/jobs",
+            headers=_supabase_rest_headers(caller_token),
+            params={"job_id": f"eq.{job_id}", "select": "*", "limit": "1"},
+            timeout=10,
+        )
+        if res.status_code == 200:
+            rows = res.json()
+            if isinstance(rows, list) and rows:
+                return rows[0]
+    except Exception as e:
+        logger.warning(f"Failed to fetch job status from Supabase DB ({job_id}): {e}")
+    return None
 
 def push_job_update(job_id: str, progress: int, current_step: str, status: str = None, result: dict = None, error: str = None, user_id: str = None, access_token: str = None):
     if not JOBS and os.path.exists(JOBS_FILE):
@@ -3081,14 +3506,15 @@ def push_job_update(job_id: str, progress: int, current_step: str, status: str =
     _save_jobs_to_disk(commit_volume=should_commit)
 
     should_sync_supa = bool(
-        effective_user_id
-        and effective_token
-        and job_id
+        job_id
+        and ((effective_user_id and effective_token) or _supabase_service_key())
         and (status in ("completed", "failed") or safe_progress <= 5 or (safe_progress - existing_prog) >= 12)
     )
     if should_sync_supa:
         try:
+            from datetime import datetime, timezone
             supabase_row = {k: v for k, v in data.items() if k != "_updated_at"}
+            supabase_row["updated_at"] = datetime.now(timezone.utc).isoformat()
             persist_job_to_supabase(supabase_row, effective_token)
         except Exception as e:
             logger.warning(f"Failed to persist job status in Supabase Postgres ({job_id}): {e}")
@@ -3142,7 +3568,7 @@ def build_social_caption_and_hashtags(title_text: str, chunk: Chunk) -> Tuple[st
     return caption[:400], [f"#{t}" for t in clean_tags]
 
 
-def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: str = None, burn_captions: bool = True, user_id: str = None, access_token: str = None, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart") -> dict:
+def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: str = None, burn_captions: bool = True, user_id: str = None, access_token: str = None, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart", trim_mode: str = "natural", subtitle_language: str = "auto", brand_logo_id: str = "", brand_accent: str = "") -> dict:
     def update_job(prog: int, step: str):
         if job_id:
             push_job_update(job_id, prog, step, user_id=user_id, access_token=access_token)
@@ -3237,6 +3663,8 @@ def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: str = 
                 words=chunk.words, burn_captions=burn_captions, caption_style=caption_style,
                 user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio,
                 tracking_mode=tracking_mode, source_info=source_meta_cached, ffmpeg_threads=per_worker_threads,
+                trim_mode=trim_mode, subtitle_language=subtitle_language,
+                brand_logo_id=brand_logo_id, brand_accent=brand_accent,
             )
             if clip_url.startswith("/clips/"):
                 clip_url = f"{base}{clip_url}"
@@ -3289,6 +3717,7 @@ def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: str = 
                     vpath, chunk.start, chunk.duration, fpath,
                     words=chunk.words, burn_captions=burn_captions, caption_style=caption_style,
                     aspect_ratio=aspect_ratio, user_id=user_id, access_token=access_token, base=base,
+                    subtitle_language=subtitle_language, brand_accent=brand_accent,
                 )
                 captions = response_captions_for_chunk(chunk)
                 social_caption, hashtags = build_social_caption_and_hashtags(title_text, chunk)
@@ -3425,13 +3854,17 @@ def run_youtube_transcript_first_pipeline(url: str, n: int, base: str, job_id: s
     return {"url": url, "duration": words[-1]["endMs"] / 1000.0 if words else 0, "clips": clips_out, "status": "needs_review"}
 
 
-def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart", live_duration_sec: int = 120, start_sec: Optional[float] = None, end_sec: Optional[float] = None):
+def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart", live_duration_sec: int = 120, start_sec: Optional[float] = None, end_sec: Optional[float] = None, trim_mode: str = "natural", subtitle_language: str = "auto", brand_logo_id: str = "", brand_accent: str = ""):
     try:
         if is_youtube_url(url) and start_sec is None and end_sec is None:
             try:
                 res = run_youtube_transcript_first_pipeline(url, n, base, job_id, user_id=user_id, access_token=access_token, clip_duration=clip_duration)
                 res["aspect_ratio"] = aspect_ratio
                 res["tracking_mode"] = tracking_mode
+                res["trim_mode"] = trim_mode
+                res["subtitle_language"] = subtitle_language
+                res["brand_logo_id"] = brand_logo_id
+                res["brand_accent"] = brand_accent
                 push_job_update(job_id, progress=100, current_step="Complete", status="completed", result=res, user_id=user_id, access_token=access_token)
                 return
             except Exception as fast_err:
@@ -3489,23 +3922,34 @@ def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = 
                     }
                     for i, (chunk, title_text) in enumerate(chosen_chunks)
                 ]
-                res = {"url": url, "duration": words[-1]["endMs"] / 1000.0 if words else 0, "clips": clips_out, "status": "needs_review", "aspect_ratio": aspect_ratio, "tracking_mode": tracking_mode}
+                res = {
+                    "url": url,
+                    "duration": words[-1]["endMs"] / 1000.0 if words else 0,
+                    "clips": clips_out,
+                    "status": "needs_review",
+                    "aspect_ratio": aspect_ratio,
+                    "tracking_mode": tracking_mode,
+                    "trim_mode": trim_mode,
+                    "subtitle_language": subtitle_language,
+                    "brand_logo_id": brand_logo_id,
+                    "brand_accent": brand_accent,
+                }
                 push_job_update(job_id, progress=100, current_step="Complete", status="completed", result=res, user_id=user_id, access_token=access_token)
                 return
             except Exception as audio_err:
                 logger.warning(f"Audio-first fast path failed ({audio_err}); falling back to full yt-dlp video ingest...")
                 push_job_update(job_id, progress=15, current_step="Downloading video stream for clipping...", user_id=user_id, access_token=access_token)
                 vpath = download_video_ingest(url, RAW_UPLOADS_DIR, job_id, live_duration_sec=live_duration_sec, start_sec=start_sec, end_sec=end_sec)
-                execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode)
+                execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, trim_mode=trim_mode, subtitle_language=subtitle_language, brand_logo_id=brand_logo_id, brand_accent=brand_accent)
                 return
 
         vpath = download_video_ingest(url, RAW_UPLOADS_DIR, job_id, live_duration_sec=live_duration_sec, start_sec=start_sec, end_sec=end_sec)
-        execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode)
+        execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, trim_mode=trim_mode, subtitle_language=subtitle_language, brand_logo_id=brand_logo_id, brand_accent=brand_accent)
     except Exception as e:
         logger.error(f"URL job {job_id} failed: {e}")
         push_job_update(job_id, progress=0, current_step="Failed", status="failed", error=str(e), user_id=user_id, access_token=access_token)
 
-def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart"):
+def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart", trim_mode: str = "natural", subtitle_language: str = "auto", brand_logo_id: str = "", brand_accent: str = ""):
     full_video_cache = {"path": None, "lock": threading.Lock()}
     downloaded_sections: List[str] = []
     try:
@@ -3579,7 +4023,7 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                             except Exception as w_err:
                                 logger.warning(f"Whisper clip transcription fallback for clip {i}: {w_err}")
 
-                    clip_url = transcode_and_upload(sec_path, adj_start, adj_end, fpath, words=w_for_clip, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, source_info=source_info, ffmpeg_threads=per_worker_threads)
+                    clip_url = transcode_and_upload(sec_path, adj_start, adj_end, fpath, words=w_for_clip, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, source_info=source_info, ffmpeg_threads=per_worker_threads, trim_mode=trim_mode, subtitle_language=subtitle_language, brand_logo_id=brand_logo_id, brand_accent=brand_accent)
                 else:
                     source_info = probe_source_media(vpath)
                     start_sec = max(0.0, float(clip['startSec']))
@@ -3598,7 +4042,7 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                         source_info["audio_streams"], start_sec, end_sec,
                     )
                     words_for_render = source_captions_from_clip(clip, start_sec) if burn_captions else []
-                    clip_url = transcode_and_upload(vpath, start_sec, end_sec, fpath, words=words_for_render, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, source_info=source_info, ffmpeg_threads=per_worker_threads)
+                    clip_url = transcode_and_upload(vpath, start_sec, end_sec, fpath, words=words_for_render, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, source_info=source_info, ffmpeg_threads=per_worker_threads, trim_mode=trim_mode, subtitle_language=subtitle_language, brand_logo_id=brand_logo_id, brand_accent=brand_accent)
 
                 if clip_url.startswith("/clips/"):
                     clip_url = f"{base}{clip_url}"
@@ -3644,6 +4088,7 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                         sec_path, cut_start, cut_dur, fpath,
                         words=words_for_retry, burn_captions=burn_captions, caption_style=caption_style,
                         aspect_ratio=aspect_ratio, user_id=user_id, access_token=access_token, base=base,
+                        subtitle_language=subtitle_language, brand_accent=brand_accent,
                     )
                     clip['clip_url'] = clip_url
                     clip['clipUrl'] = clip_url
@@ -3685,9 +4130,9 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
             except OSError:
                 pass
 
-def execute_job_bg(job_id: str, vpath: str, url_or_name: str, n: int, base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart"):
+def execute_job_bg(job_id: str, vpath: str, url_or_name: str, n: int, base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart", trim_mode: str = "natural", subtitle_language: str = "auto", brand_logo_id: str = "", brand_accent: str = ""):
     try:
-        res = run_pipeline(vpath, url_or_name, n, base, job_id, burn_captions=burn_captions, user_id=user_id, access_token=access_token, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode)
+        res = run_pipeline(vpath, url_or_name, n, base, job_id, burn_captions=burn_captions, user_id=user_id, access_token=access_token, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, trim_mode=trim_mode, subtitle_language=subtitle_language, brand_logo_id=brand_logo_id, brand_accent=brand_accent)
         push_job_update(job_id, progress=100, current_step="Complete", status="completed", result=res, user_id=user_id, access_token=access_token)
     except Exception as e:
         logger.error(f"Job {job_id} failed: {e}")
@@ -3711,7 +4156,7 @@ async def process_video_api(body: ProcessRequest, request: Request):
     vpath = None
     try:
         vpath = await run_in_threadpool(download_video_ingest, safe_url, RAW_UPLOADS_DIR)
-        return await run_in_threadpool(run_pipeline, vpath, safe_url, max(1, min(body.num_clips, 30)), base, None, body.burn_captions, user_id, access_token, body.clip_duration)
+        return await run_in_threadpool(run_pipeline, vpath, safe_url, max(1, min(body.num_clips, 30)), base, None, body.burn_captions, user_id, access_token, body.clip_duration, body.caption_style or "neon", body.aspect_ratio or "9:16", body.tracking_mode or "smart", body.trim_mode or "natural", body.subtitle_language or "auto", body.brand_logo_id or "", body.brand_accent or "")
     except HTTPException:
         raise
     except Exception as e:
@@ -3746,7 +4191,7 @@ def create_render_job_api(body: RenderRequest, background_tasks: BackgroundTasks
         access_token=access_token
     )
 
-    background_tasks.add_task(execute_render_job_bg, job_id, safe_source, body.clips, base, user_id, access_token, body.burn_captions, body.caption_style or "neon", body.aspect_ratio or "9:16", body.tracking_mode or "smart")
+    background_tasks.add_task(execute_render_job_bg, job_id, safe_source, body.clips, base, user_id, access_token, body.burn_captions, body.caption_style or "neon", body.aspect_ratio or "9:16", body.tracking_mode or "smart", body.trim_mode or "natural", body.subtitle_language or "auto", body.brand_logo_id or "", body.brand_accent or "")
     logger.info(f"Queued render background task for job {job_id}")
 
     return {"job_id": job_id, "status": "processing"}
@@ -3758,6 +4203,7 @@ def create_job_api(body: ProcessRequest, background_tasks: BackgroundTasks, requ
     base = str(request.base_url).rstrip("/") if request else "https://ibeekay1993--clipz-stream-fastapi-app.modal.run"
     user_id, access_token = verify_request_user(request, body.user_id)
     enforce_daily_quota(request, "clipping", user_id=user_id, guest_limit=GUEST_DAILY_CLIP_LIMIT, user_limit=USER_DAILY_CLIP_LIMIT)
+    enforce_minute_quota(request, user_id=user_id, duration_sec=float(body.live_duration_sec or 120) if body.start_sec is None else max(60.0, float((body.end_sec or 120) - (body.start_sec or 0))))
     maybe_schedule_storage_sweep()
     job_id = uuid.uuid4().hex[:12]
 
@@ -3788,6 +4234,10 @@ def create_job_api(body: ProcessRequest, background_tasks: BackgroundTasks, requ
         max(20, min(int(body.live_duration_sec or 120), 600)),
         body.start_sec,
         body.end_sec,
+        body.trim_mode or "natural",
+        body.subtitle_language or "auto",
+        body.brand_logo_id or "",
+        body.brand_accent or "",
     )
     logger.info(f"Queued URL background task for job {job_id}")
 
@@ -3801,12 +4251,16 @@ def get_job_status(job_id: str, request: Request):
     if record is None:
         _load_jobs_from_disk(force_reload=True)
         record = JOBS.get(job_id)
-    if record is None and supabase:
-        try:
-            res = supabase.table("jobs").select("*").eq("job_id", job_id).limit(1).execute()
-            record = res.data[0] if res.data else None
-        except Exception as e:
-            logger.warning(f"Failed to fetch job status from Supabase DB ({job_id}): {e}")
+    if record is None:
+        auth_hdr = (request.headers.get("Authorization") or "").strip() if request else ""
+        caller_token = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+        record = fetch_job_from_supabase(job_id, caller_token=caller_token)
+        if record is None and supabase:
+            try:
+                res = supabase.table("jobs").select("*").eq("job_id", job_id).limit(1).execute()
+                record = res.data[0] if res.data else None
+            except Exception as e:
+                logger.warning(f"Failed to fetch job status from Supabase DB ({job_id}): {e}")
     if record is None:
         raise HTTPException(404, "Job not found")
 
@@ -3819,8 +4273,59 @@ def get_job_status(job_id: str, request: Request):
             raise HTTPException(403, "You do not have access to this processing job.")
     return record
 
+@app.post("/api/brand-kit/logo")
+async def upload_brand_kit_logo(request: Request, file: UploadFile = File(...)):
+    """Upload, sanitize, resize, and store a creator's transparent PNG brand watermark cleanly."""
+    enforce_rate_limit(request, "brand_logo", max_requests=15, window_seconds=60)
+    raw = await file.read(2 * 1024 * 1024 + 1)
+    if not raw:
+        raise HTTPException(400, "Choose a PNG, WebP, or JPG logo image first.")
+    if len(raw) > 2 * 1024 * 1024:
+        raise HTTPException(413, "Brand logo must be under 2 MB.")
+
+    def _sanitize_and_save() -> Tuple[str, str]:
+        import cv2
+        import numpy as np
+
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
+        if img is None or img.size == 0:
+            raise HTTPException(415, "Could not decode image file. Upload a valid PNG, JPG, or WebP logo.")
+        h, w = img.shape[:2]
+        if max(h, w) > 420:
+            scale = 420.0 / float(max(h, w))
+            img = cv2.resize(img, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+        ok, enc = cv2.imencode(".png", img)
+        if not ok:
+            raise HTTPException(500, "Could not encode logo into PNG.")
+        os.makedirs(BRAND_LOGOS_DIR, exist_ok=True)
+        logo_id = f"logo_{uuid.uuid4().hex[:12]}.png"
+        out_p = os.path.join(BRAND_LOGOS_DIR, logo_id)
+        with open(out_p, "wb") as lf:
+            lf.write(enc.tobytes())
+        if modal_volume:
+            try:
+                modal_volume.commit()
+            except Exception:
+                pass
+        return logo_id, out_p
+
+    logo_id, _ = await run_in_threadpool(_sanitize_and_save)
+    base = str(request.base_url).rstrip("/")
+    return {"logo_id": logo_id, "preview_url": f"{base}/api/brand-kit/logo/{logo_id}"}
+
+
+@app.get("/api/brand-kit/logo/{logo_id}")
+async def get_brand_kit_logo(logo_id: str):
+    """Serve a previously uploaded sanitized brand kit PNG logo."""
+    logo_path = await run_in_threadpool(resolve_brand_logo_path, logo_id)
+    if not logo_path:
+        raise HTTPException(404, "Brand logo not found.")
+    return FileResponse(logo_path, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+
 @app.post("/api/upload")
-async def upload_video_api(request: Request, background_tasks: BackgroundTasks, file: UploadFile = File(...), num_clips: int = Form(3), clip_duration: str = Form("auto"), user_id: Optional[str] = Form(None), burn_captions: bool = Form(True), caption_style: str = Form("neon"), aspect_ratio: str = Form("9:16"), tracking_mode: str = Form("smart")):
+async def upload_video_api(request: Request, background_tasks: BackgroundTasks, file: UploadFile = File(...), num_clips: int = Form(3), clip_duration: str = Form("auto"), user_id: Optional[str] = Form(None), burn_captions: bool = Form(True), caption_style: str = Form("neon"), aspect_ratio: str = Form("9:16"), tracking_mode: str = Form("smart"), trim_mode: str = Form("natural"), subtitle_language: str = Form("auto"), brand_logo_id: str = Form(""), brand_accent: str = Form("")):
     enforce_rate_limit(request, "upload", max_requests=10, window_seconds=60)
     base = str(request.base_url).rstrip("/")
     verified_user_id, access_token = await run_in_threadpool(verify_request_user, request, user_id)
@@ -3866,7 +4371,7 @@ async def upload_video_api(request: Request, background_tasks: BackgroundTasks, 
 
         num_c = max(1, min(num_clips, 30))
 
-        background_tasks.add_task(execute_job_bg, job_id, vpath, file.filename, num_c, base, verified_user_id, access_token, burn_captions, clip_duration, caption_style, aspect_ratio, tracking_mode)
+        background_tasks.add_task(execute_job_bg, job_id, vpath, file.filename, num_c, base, verified_user_id, access_token, burn_captions, clip_duration, caption_style, aspect_ratio, tracking_mode, trim_mode, subtitle_language, brand_logo_id, brand_accent)
         logger.info(f"Queued uploaded file background task for job {job_id}")
 
         return {"job_id": job_id, "status": "processing"}
@@ -4010,6 +4515,10 @@ def execute_sections_render_bg(
     caption_style: str = "neon",
     aspect_ratio: str = "9:16",
     tracking_mode: str = "smart",
+    trim_mode: str = "natural",
+    subtitle_language: str = "auto",
+    brand_logo_id: str = "",
+    brand_accent: str = "",
 ):
     """Render pre-selected clip section files uploaded from the phone (skips full-video transfer & AI re-analysis)."""
     try:
@@ -4058,6 +4567,10 @@ def execute_sections_render_bg(
                     tracking_mode=tracking_mode,
                     source_info=info,
                     ffmpeg_threads=per_worker_threads,
+                    trim_mode=trim_mode,
+                    subtitle_language=subtitle_language,
+                    brand_logo_id=brand_logo_id,
+                    brand_accent=brand_accent,
                 )
                 if clip_url.startswith("/clips/"):
                     clip_url = f"{base}{clip_url}"
@@ -4123,6 +4636,10 @@ async def render_uploaded_sections_api(
     caption_style: str = Form("neon"),
     aspect_ratio: str = Form("9:16"),
     tracking_mode: str = Form("smart"),
+    trim_mode: str = Form("natural"),
+    subtitle_language: str = Form("auto"),
+    brand_logo_id: str = Form(""),
+    brand_accent: str = Form(""),
 ):
     """Render pre-cut section MP4s uploaded directly by Clipz Android after /api/jobs/analyze-audio."""
     enforce_rate_limit(request, "upload", max_requests=10, window_seconds=60)
@@ -4174,7 +4691,7 @@ async def render_uploaded_sections_api(
         )
         background_tasks.add_task(
             execute_sections_render_bg,
-            job_id, entries, base, verified_user_id, access_token, burn_captions, caption_style, aspect_ratio, tracking_mode,
+            job_id, entries, base, verified_user_id, access_token, burn_captions, caption_style, aspect_ratio, tracking_mode, trim_mode, subtitle_language, brand_logo_id, brand_accent,
         )
         return {"job_id": job_id, "status": "processing"}
     except Exception:
@@ -4662,8 +5179,23 @@ async def downloader_fetch_api(body: DownloaderFetchRequest, request: Request):
         raise HTTPException(422, f"Could not download this video: {msg[:200]}") from exc
 
 
+_DL_CAPTION_CTX_CACHE: "OrderedDict[str, Tuple[float, Tuple[str, str]]]" = OrderedDict()
+_DL_CAPTION_CTX_LOCK = threading.Lock()
+
+
 def _extract_caption_context_from_media(file_id: str, url: str) -> Tuple[str, str]:
-    """Ground AI share captions in actual spoken audio (Whisper) or visual frame (Gemini) before falling back."""
+    """Ground AI share captions in actual spoken audio (Whisper) or visual frame (Gemini), cached per media item for instant tone regeneration."""
+    cache_key = f"{(file_id or '').strip()}|{(url or '').strip()}"
+    now = time.time()
+    if cache_key != "|":
+        with _DL_CAPTION_CTX_LOCK:
+            hit = _DL_CAPTION_CTX_CACHE.get(cache_key)
+            if hit and (now - hit[0]) <= 900.0:
+                _DL_CAPTION_CTX_CACHE.move_to_end(cache_key)
+                return hit[1]
+            elif hit:
+                del _DL_CAPTION_CTX_CACHE[cache_key]
+
     spoken_text = ""
     visual_note = ""
 
@@ -4749,6 +5281,13 @@ def _extract_caption_context_from_media(file_id: str, url: str) -> Tuple[str, st
             spoken_text = ""
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
+
+    if cache_key != "|" and (spoken_text or visual_note):
+        with _DL_CAPTION_CTX_LOCK:
+            _DL_CAPTION_CTX_CACHE[cache_key] = (time.time(), (spoken_text, visual_note))
+            _DL_CAPTION_CTX_CACHE.move_to_end(cache_key)
+            while len(_DL_CAPTION_CTX_CACHE) > 64:
+                _DL_CAPTION_CTX_CACHE.popitem(last=False)
 
     return spoken_text, visual_note
 
@@ -5038,6 +5577,8 @@ def health():
             "user_daily_clips": USER_DAILY_CLIP_LIMIT,
             "guest_daily_downloads": GUEST_DAILY_DOWNLOAD_LIMIT,
             "user_daily_downloads": USER_DAILY_DOWNLOAD_LIMIT,
+            "guest_daily_minutes": FREE_GUEST_DAILY_MINUTES,
+            "user_daily_minutes": FREE_USER_DAILY_MINUTES,
         },
     }
 

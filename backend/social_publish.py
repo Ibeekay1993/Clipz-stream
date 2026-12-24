@@ -21,6 +21,7 @@ import os
 import secrets
 import socket
 import tempfile
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -62,9 +63,72 @@ class PublishVideoRequest(BaseModel):
     privacy: str = Field(default="public", max_length=24)  # public | unlisted | private
 
 
+class SchedulePublishRequest(BaseModel):
+    platform: str = Field(..., min_length=1, max_length=24)
+    video_url: str = Field(..., min_length=8, max_length=2048)
+    scheduled_for: str = Field(..., min_length=10, max_length=64)
+    title: str = Field(default="", max_length=150)
+    caption: str = Field(default="", max_length=2200)
+    provider: str = Field(default="auto", max_length=24)
+    privacy: str = Field(default="public", max_length=24)
+
+
 class OAuthStartRequest(BaseModel):
     platform: str = Field(..., min_length=1, max_length=24)
     return_to: str = Field(default="/workspace/?view=connections", max_length=256)
+
+
+_SCHED_LOCK = threading.Lock()
+_SCHED_STORAGE_DIR = os.getenv("CLIPZ_STORAGE_DIR") or ("/root/storage" if os.path.exists("/root/storage") else tempfile.gettempdir())
+SCHEDULED_POSTS_FILE = os.path.join(_SCHED_STORAGE_DIR, "scheduled_posts.json")
+_modal_volume_ref = None
+
+
+def set_modal_volume(vol) -> None:
+    global _modal_volume_ref
+    _modal_volume_ref = vol
+
+
+def _parse_iso_utc(raw_ts: str) -> datetime:
+    cleaned = str(raw_ts or "").strip()
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    dt = datetime.fromisoformat(cleaned)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _load_scheduled_posts(reload_volume: bool = False) -> List[Dict[str, Any]]:
+    if reload_volume and _modal_volume_ref:
+        try:
+            _modal_volume_ref.reload()
+        except Exception:
+            pass
+    if not os.path.exists(SCHEDULED_POSTS_FILE):
+        return []
+    try:
+        with open(SCHEDULED_POSTS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, list) else []
+    except Exception as exc:
+        logger.warning("Could not read scheduled posts queue: %s", exc)
+        return []
+
+
+def _save_scheduled_posts(items: List[Dict[str, Any]]) -> None:
+    os.makedirs(os.path.dirname(SCHEDULED_POSTS_FILE) or ".", exist_ok=True)
+    # Keep up to 250 most recent scheduled/executed items to bound disk cleanly.
+    trimmed = sorted(items, key=lambda x: str(x.get("scheduled_for") or ""), reverse=True)[:250]
+    tmp = SCHEDULED_POSTS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(trimmed, f)
+    os.replace(tmp, SCHEDULED_POSTS_FILE)
+    if _modal_volume_ref:
+        try:
+            _modal_volume_ref.commit()
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -1015,6 +1079,195 @@ async def publish_history(request: Request):
     return {"history": rows}
 
 
+def _execute_publish_sync(
+    user_id: str,
+    platform: str,
+    video_url: str,
+    title: str,
+    caption: str,
+    provider: str = "auto",
+    privacy: str = "public",
+) -> Dict[str, Any]:
+    """Shared synchronous social publish execution path used by both direct POST and scheduler."""
+    caps = get_provider_capabilities()
+    conn = _db_get_connection(user_id, platform)
+    engine = resolve_publish_engine(platform, provider, bool(conn), caps)
+    try:
+        if engine == "native":
+            assert conn is not None
+            if platform == "x":
+                result = _publish_native_x(conn, video_url, caption or title)
+            elif platform == "tiktok":
+                result = _publish_native_tiktok(conn, video_url, caption or title, privacy)
+            elif platform == "youtube":
+                result = _publish_native_youtube(conn, video_url, title, caption, privacy)
+            else:
+                raise HTTPException(422, f"Native OAuth is not available for {platform}; use Unified API.")
+        elif engine == "ayrshare":
+            result = _publish_via_ayrshare(platform, video_url, title, caption)
+        else:
+            result = _publish_via_upload_post(user_id, platform, video_url, title, caption)
+
+        _db_log_publish_job({
+            "user_id": user_id,
+            "platform": platform,
+            "provider": engine,
+            "clip_url": video_url,
+            "title": title[:150],
+            "caption": caption[:2200],
+            "status": result.get("status", "published"),
+            "external_post_id": result.get("external_post_id"),
+            "external_post_url": result.get("external_post_url"),
+        })
+        return {"ok": True, "platform": platform, "provider": engine, **result}
+    except HTTPException as exc:
+        _db_log_publish_job({
+            "user_id": user_id,
+            "platform": platform,
+            "provider": engine,
+            "clip_url": video_url,
+            "title": title[:150],
+            "caption": caption[:2200],
+            "status": "failed",
+            "error_message": str(exc.detail)[:500],
+        })
+        raise
+
+
+def process_due_scheduled_posts() -> int:
+    """Dispatch any due scheduled social posts (invoked every 15m by Modal scheduler)."""
+    now_utc = datetime.now(timezone.utc)
+    processed = 0
+    with _SCHED_LOCK:
+        items = _load_scheduled_posts(reload_volume=True)
+        changed = False
+        for item in items:
+            if item.get("status") != "scheduled":
+                continue
+            try:
+                due_dt = _parse_iso_utc(item.get("scheduled_for", ""))
+            except Exception:
+                item["status"] = "failed"
+                item["error_message"] = "Invalid schedule timestamp."
+                changed = True
+                continue
+            if due_dt > now_utc:
+                continue
+            processed += 1
+            changed = True
+            try:
+                res = _execute_publish_sync(
+                    item["user_id"],
+                    item["platform"],
+                    item["video_url"],
+                    item.get("title") or "",
+                    item.get("caption") or "",
+                    item.get("provider") or "auto",
+                    item.get("privacy") or "public",
+                )
+                item["status"] = res.get("status", "published")
+                item["external_post_url"] = res.get("external_post_url")
+                item["message"] = res.get("message")
+                item["executed_at"] = now_utc.isoformat()
+            except HTTPException as exc:
+                item["status"] = "failed"
+                item["error_message"] = str(exc.detail)[:300]
+                item["executed_at"] = now_utc.isoformat()
+            except Exception as exc:
+                item["status"] = "failed"
+                item["error_message"] = str(exc)[:300]
+                item["executed_at"] = now_utc.isoformat()
+        if changed:
+            _save_scheduled_posts(items)
+    return processed
+
+
+@router.get("/scheduled")
+async def list_scheduled_posts(request: Request):
+    user = await run_in_threadpool(_authenticated_user, request)
+    def _load():
+        with _SCHED_LOCK:
+            items = _load_scheduled_posts(reload_volume=True)
+        mine = [x for x in items if x.get("user_id") == user["id"]]
+        mine.sort(key=lambda x: str(x.get("scheduled_for") or ""))
+        return mine
+    rows = await run_in_threadpool(_load)
+    return {"scheduled": rows}
+
+
+@router.post("/schedule")
+async def schedule_video_post(body: SchedulePublishRequest, request: Request):
+    """Queue a clip for scheduled auto-publishing at a future UTC timestamp."""
+    user = await run_in_threadpool(_authenticated_user, request)
+    platform = body.platform.strip().lower()
+    if platform not in SUPPORTED_PLATFORMS:
+        raise HTTPException(422, f"Unsupported platform: {body.platform}")
+    video_url = await run_in_threadpool(validate_publish_video_url, body.video_url)
+    try:
+        dt = _parse_iso_utc(body.scheduled_for)
+    except Exception:
+        raise HTTPException(400, "Invalid scheduled_for date/time. Expected ISO-8601 timestamp.")
+    now_utc = datetime.now(timezone.utc)
+    if dt < now_utc - timedelta(minutes=2):
+        raise HTTPException(400, "Pick a future date and time to schedule a post.")
+
+    sched_id = f"sched_{secrets.token_hex(6)}"
+    entry = {
+        "id": sched_id,
+        "user_id": user["id"],
+        "platform": platform,
+        "video_url": video_url,
+        "title": body.title[:150],
+        "caption": body.caption[:2200],
+        "provider": body.provider or "auto",
+        "privacy": body.privacy or "public",
+        "scheduled_for": dt.isoformat(),
+        "status": "scheduled",
+        "created_at": now_utc.isoformat(),
+    }
+
+    def _enqueue():
+        with _SCHED_LOCK:
+            items = _load_scheduled_posts(reload_volume=True)
+            items.append(entry)
+            _save_scheduled_posts(items)
+        caps = get_provider_capabilities()
+        conn = _db_get_connection(user["id"], platform)
+        ready = bool(conn or caps["any_unified"])
+        _db_log_publish_job({
+            "user_id": user["id"],
+            "platform": platform,
+            "provider": "native" if conn else ("ayrshare" if caps["unified"]["ayrshare"] else "upload_post"),
+            "clip_url": video_url,
+            "title": body.title[:150],
+            "caption": body.caption[:2200],
+            "status": "queued",
+            "error_message": f"Scheduled for {dt.isoformat()}",
+        })
+        return ready
+
+    ready = await run_in_threadpool(_enqueue)
+    return {"ok": True, "job": entry, "ready_to_auto_post": ready}
+
+
+@router.delete("/scheduled/{schedule_id}")
+async def cancel_scheduled_post(schedule_id: str, request: Request):
+    user = await run_in_threadpool(_authenticated_user, request)
+    def _delete():
+        with _SCHED_LOCK:
+            items = _load_scheduled_posts(reload_volume=True)
+            before = len(items)
+            kept = [x for x in items if not (x.get("id") == schedule_id and x.get("user_id") == user["id"])]
+            if len(kept) == before:
+                return False
+            _save_scheduled_posts(kept)
+            return True
+    removed = await run_in_threadpool(_delete)
+    if not removed:
+        raise HTTPException(404, "Scheduled post not found.")
+    return {"cancelled": schedule_id}
+
+
 @router.post("/video")
 async def publish_video(body: PublishVideoRequest, request: Request):
     """Upload and publish the actual MP4 video directly to the chosen social platform."""
@@ -1024,50 +1277,13 @@ async def publish_video(body: PublishVideoRequest, request: Request):
         raise HTTPException(422, f"Unsupported platform: {body.platform}")
 
     video_url = await run_in_threadpool(validate_publish_video_url, body.video_url)
-    caps = get_provider_capabilities()
-    conn = await run_in_threadpool(_db_get_connection, user["id"], platform)
-    engine = resolve_publish_engine(platform, body.provider, bool(conn), caps)
-
-    def _run_publish() -> Dict[str, Any]:
-        try:
-            if engine == "native":
-                assert conn is not None
-                if platform == "x":
-                    result = _publish_native_x(conn, video_url, body.caption or body.title)
-                elif platform == "tiktok":
-                    result = _publish_native_tiktok(conn, video_url, body.caption or body.title, body.privacy)
-                elif platform == "youtube":
-                    result = _publish_native_youtube(conn, video_url, body.title, body.caption, body.privacy)
-                else:
-                    raise HTTPException(422, f"Native OAuth is not available for {platform}; use Unified API.")
-            elif engine == "ayrshare":
-                result = _publish_via_ayrshare(platform, video_url, body.title, body.caption)
-            else:
-                result = _publish_via_upload_post(user["id"], platform, video_url, body.title, body.caption)
-
-            _db_log_publish_job({
-                "user_id": user["id"],
-                "platform": platform,
-                "provider": engine,
-                "clip_url": video_url,
-                "title": body.title[:150],
-                "caption": body.caption[:2200],
-                "status": result.get("status", "published"),
-                "external_post_id": result.get("external_post_id"),
-                "external_post_url": result.get("external_post_url"),
-            })
-            return {"ok": True, "platform": platform, "provider": engine, **result}
-        except HTTPException as exc:
-            _db_log_publish_job({
-                "user_id": user["id"],
-                "platform": platform,
-                "provider": engine,
-                "clip_url": video_url,
-                "title": body.title[:150],
-                "caption": body.caption[:2200],
-                "status": "failed",
-                "error_message": str(exc.detail)[:500],
-            })
-            raise
-
-    return await run_in_threadpool(_run_publish)
+    return await run_in_threadpool(
+        _execute_publish_sync,
+        user["id"],
+        platform,
+        video_url,
+        body.title,
+        body.caption,
+        body.provider,
+        body.privacy,
+    )

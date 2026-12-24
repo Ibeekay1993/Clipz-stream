@@ -354,6 +354,20 @@ let currentDownloadedFilename = "";
 let currentDownloadedRemoteUrl = "";
 let currentDownloadedFileId = "";
 let prefetchedCaptionText = "";
+let currentDownloaderCaptionTone = "punchy";
+
+function setDownloaderCaptionTone(tone, btnEl) {
+    currentDownloaderCaptionTone = tone || "punchy";
+    document.querySelectorAll("#dl-caption-tones button").forEach((b) => {
+        b.style.borderColor = "";
+        b.style.color = "";
+    });
+    if (btnEl) {
+        btnEl.style.borderColor = "var(--accent)";
+        btnEl.style.color = "var(--accent-bright)";
+    }
+    generateDownloadedAiCaption(true);
+}
 
 async function prefetchDownloadedAiCaption(media, fileId = "") {
     prefetchedCaptionText = "";
@@ -369,6 +383,7 @@ async function prefetchDownloadedAiCaption(media, fileId = "") {
                 url: media.webpage_url || media.url || "",
                 description: media.description || "",
                 file_id: fileId || currentDownloadedFileId || "",
+                tone: currentDownloaderCaptionTone || "punchy",
             }),
         });
         const data = await resp.json().catch(() => ({}));
@@ -406,6 +421,7 @@ async function generateDownloadedAiCaption(force = false) {
                 url: currentInspectedMedia.webpage_url || currentInspectedMedia.url || "",
                 description: currentInspectedMedia.description || "",
                 file_id: currentDownloadedFileId || "",
+                tone: currentDownloaderCaptionTone || "punchy",
             }),
         });
         const data = await resp.json().catch(() => ({}));

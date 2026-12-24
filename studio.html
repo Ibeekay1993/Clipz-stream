@@ -141,21 +141,41 @@
                         </label>
                     </div>
 
-                    <!-- Caption Style Selection -->
+                    <!-- Caption Style Selection (8 Designer Kinetic Presets) -->
                     <div id="caption-style-picker" class="caption-style-picker">
                         <span class="text-caption" style="font-weight: 600; color: var(--text-secondary);">Subtitle Style</span>
-                        <div class="caption-style-options" style="display: flex; gap: 10px; flex-wrap: wrap;">
+                        <div class="caption-style-options" style="display: flex; gap: 8px; flex-wrap: wrap;">
                             <button type="button" class="caption-style-btn active" data-style="neon" onclick="setCaptionStyle('neon')">
-                                <span class="style-dot" style="background: #00FF00;"></span>
+                                <span class="style-dot" style="background: #5EC285;"></span>
                                 <span>Viral Neon</span>
                             </button>
                             <button type="button" class="caption-style-btn" data-style="yellow" onclick="setCaptionStyle('yellow')">
-                                <span class="style-dot" style="background: #FFFF00;"></span>
+                                <span class="style-dot" style="background: #FFD926;"></span>
                                 <span>Cyber Yellow</span>
                             </button>
                             <button type="button" class="caption-style-btn" data-style="white" onclick="setCaptionStyle('white')">
                                 <span class="style-dot" style="background: #FFFFFF;"></span>
                                 <span>Clean White</span>
+                            </button>
+                            <button type="button" class="caption-style-btn" data-style="hormozi" onclick="setCaptionStyle('hormozi')">
+                                <span class="style-dot" style="background: #FFD926; box-shadow: 0 0 0 2px #101218;"></span>
+                                <span>Hormozi Pill</span>
+                            </button>
+                            <button type="button" class="caption-style-btn" data-style="glass" onclick="setCaptionStyle('glass')">
+                                <span class="style-dot" style="background: #5EC285; box-shadow: 0 0 0 2px #1f242b;"></span>
+                                <span>Frosted Pill</span>
+                            </button>
+                            <button type="button" class="caption-style-btn" data-style="fire" onclick="setCaptionStyle('fire')">
+                                <span class="style-dot" style="background: #FF5A36;"></span>
+                                <span>Coral Fire</span>
+                            </button>
+                            <button type="button" class="caption-style-btn" data-style="cyan" onclick="setCaptionStyle('cyan')">
+                                <span class="style-dot" style="background: #00E5FF;"></span>
+                                <span>Electric Cyan</span>
+                            </button>
+                            <button type="button" class="caption-style-btn" data-style="cinema" onclick="setCaptionStyle('cinema')">
+                                <span class="style-dot" style="background: #B8D4F5;"></span>
+                                <span>Cinema Lower</span>
                             </button>
                         </div>
                     </div>
@@ -206,6 +226,29 @@
                         </select>
                     </div>
 
+                    <div class="control-group settings-field-group">
+                        <div class="control-label">Pacing &amp; cleanup</div>
+                        <select id="trim-mode" class="form-input">
+                            <option value="natural" selected>Natural pacing</option>
+                            <option value="tight">Tighten silences (&gt;0.6s)</option>
+                            <option value="clean">Tight + Remove fillers (um/uh)</option>
+                        </select>
+                    </div>
+
+                    <div class="control-group settings-field-group">
+                        <div class="control-label">Subtitle language</div>
+                        <select id="subtitle-lang" class="form-input">
+                            <option value="auto" selected>Original audio</option>
+                            <option value="en">English</option>
+                            <option value="es">Spanish (Espa&ntilde;ol)</option>
+                            <option value="fr">French (Fran&ccedil;ais)</option>
+                            <option value="pt">Portuguese (Portugu&ecirc;s)</option>
+                            <option value="de">German (Deutsch)</option>
+                            <option value="ar">Arabic</option>
+                            <option value="hi">Hindi</option>
+                        </select>
+                    </div>
+
                     <div class="control-group settings-field-group" id="live-window-group" style="display: none; grid-column: 1 / -1;">
                         <div class="control-label">Live broadcast capture window (Twitch / Kick live)</div>
                         <select id="live-duration-sec" class="form-input">
@@ -213,6 +256,27 @@
                             <option value="120" selected>Last / Next 2 minutes (recommended)</option>
                             <option value="300">Last / Next 5 minutes</option>
                         </select>
+                    </div>
+                </div>
+
+                <!-- Optional Brand Kit (Free custom logo + highlight color) -->
+                <div class="brand-kit-bar" id="brand-kit-bar">
+                    <div class="brand-kit-head">
+                        <span class="control-label" style="margin: 0;">Brand Kit <span style="font-weight: 400; color: var(--text-muted);">(optional free logo &amp; accent)</span></span>
+                    </div>
+                    <div class="brand-kit-controls">
+                        <label class="brand-kit-upload-btn" for="brand-logo-input">
+                            <i class="fa-regular fa-image"></i>
+                            <span id="brand-logo-btn-text">Upload Logo PNG</span>
+                            <input type="file" id="brand-logo-input" accept="image/png,image/jpeg,image/webp" hidden>
+                        </label>
+                        <img id="brand-logo-preview" class="brand-logo-preview" alt="Brand logo preview" style="display: none;">
+                        <button type="button" id="brand-logo-clear" class="btn btn-secondary" style="display: none; padding: 5px 10px; font-size: 0.75rem;" onclick="clearBrandLogo()">Remove logo</button>
+                        <label class="brand-color-chip" title="Override subtitle highlight color">
+                            <span>Highlight</span>
+                            <input type="color" id="brand-accent-input" value="#5EC285">
+                            <input type="checkbox" id="brand-accent-enabled" title="Use custom brand highlight color">
+                        </label>
                     </div>
                 </div>
             </div>

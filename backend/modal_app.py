@@ -43,7 +43,7 @@ image = (
         "&& /usr/local/bin/deno install --allow-scripts=npm:@swc/core,npm:canvas --frozen || true"
     )
     .env({
-        "BUILD_ID": "20261224_v30",
+        "BUILD_ID": "20261224_v31",
         "SUPABASE_URL": "https://tmfpcjbskawwqjsxeoqs.supabase.co",
         "SUPABASE_KEY": "sb_publishable_jIPY8GPLnjhrJVqdmmDvlg_gbVrRxj6",
         "GROQ_API_KEY": os.getenv("GROQ_API_KEY", ""),
@@ -123,5 +123,23 @@ def fastapi_app():
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     sys.path.insert(0, "/root/backend")
     import main as main_mod
+    import social_publish as social_mod
     main_mod.modal_volume = volume
+    social_mod.set_modal_volume(volume)
     return main_mod.app
+
+
+@app.function(
+    image=image,
+    secrets=[modal.Secret.from_name("clipz-secrets")],
+    timeout=300,
+    volumes={"/root/storage": volume},
+    schedule=modal.Period(minutes=15),
+)
+def scheduled_publish_dispatcher():
+    import sys
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    sys.path.insert(0, "/root/backend")
+    import social_publish as social_mod
+    social_mod.set_modal_volume(volume)
+    social_mod.process_due_scheduled_posts()

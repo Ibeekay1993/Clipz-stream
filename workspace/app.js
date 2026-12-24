@@ -11,10 +11,13 @@
     let guestMode = true;
     let captures = [];
     let drafts = [];
+    let scheduledPosts = [];
     const params = new URLSearchParams(location.search);
     const rawViewParam = (params.get("view") || "").toLowerCase();
-    // Map all legacy workspace views onto one crisp two-tab surface: Saved Links or Drafts & AI Writer
-    let activeTab = ["drafts", "planner"].includes(rawViewParam) ? "drafts" : "links";
+    // Map legacy workspace views cleanly across Saved Links, Drafts & AI Writer, or Scheduled Posts
+    let activeTab = ["drafts", "planner"].includes(rawViewParam)
+        ? "drafts"
+        : (rawViewParam === "scheduled" ? "scheduled" : "links");
     let editingDraftId = null;
     let inboxQuery = "";
     let inboxPlatformFilter = "All";
@@ -85,7 +88,8 @@
             btn.classList.toggle("active", btn.dataset.wsTab === activeTab);
         });
         if (window.ClipzShell) {
-            window.ClipzShell.setActiveNav("ws-saved", activeTab === "drafts" ? "Drafts & AI Writer" : "Saved & Drafts");
+            const label = activeTab === "drafts" ? "Drafts & AI Writer" : (activeTab === "scheduled" ? "Scheduled Posts" : "Saved & Drafts");
+            window.ClipzShell.setActiveNav("ws-saved", label);
         }
     }
 
@@ -93,6 +97,16 @@
         const data = readLocalItems();
         captures = data.filter((x) => x.kind === "capture");
         drafts = data.filter((x) => x.kind === "draft");
+        if (!guestMode && window.ClipzPublish && typeof window.ClipzPublish.getScheduledPosts === "function") {
+            try {
+                const res = await window.ClipzPublish.getScheduledPosts();
+                scheduledPosts = Array.isArray(res.scheduled) ? res.scheduled : [];
+            } catch {
+                scheduledPosts = [];
+            }
+        } else {
+            scheduledPosts = [];
+        }
         render();
     }
 
@@ -231,6 +245,33 @@
                 </div>
                 <div class="list">
                     ${filtered.map(itemCard).join("") || '<div class="empty">No saved links yet. Paste a video link above to save it.</div>'}
+                </div>
+            `;
+        } else if (activeTab === "scheduled") {
+            viewEl.innerHTML = `
+                <div class="panel">
+                    <h2>Scheduled Social Queue (${scheduledPosts.length})</h2>
+                    <p class="muted-copy">${guestMode ? "Sign in at the top-right to queue rendered clips for scheduled X, TikTok, or YouTube Shorts publishing." : "Scheduled clips auto-publish automatically at your selected time once your social OAuth keys or relay are connected."}</p>
+                </div>
+                <div class="list">
+                    ${scheduledPosts.map((sp) => `
+                        <article class="item">
+                            <div class="item-top">
+                                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                                    <span class="tag">${esc((sp.platform || "").toUpperCase())}</span>
+                                    <span class="tag ${sp.status === "published" ? "ready" : ""}">${esc(sp.status || "scheduled")}</span>
+                                    <span class="tag"><i class="fa-regular fa-clock"></i> ${esc(new Date(sp.scheduled_for).toLocaleString())}</span>
+                                </div>
+                            </div>
+                            <h3>${esc(sp.title || "Scheduled Clip")}</h3>
+                            ${sp.caption ? `<p class="muted-copy">${esc(sp.caption)}</p>` : ""}
+                            ${sp.error_message ? `<p class="muted-copy" style="color:#ff8b8f;">${esc(sp.error_message)}</p>` : ""}
+                            <div class="actions">
+                                ${sp.external_post_url ? `<a class="primary compact-btn" href="${esc(sp.external_post_url)}" target="_blank" rel="noopener noreferrer">View post</a>` : ""}
+                                ${sp.status === "scheduled" ? `<button type="button" class="secondary compact-btn" data-cancel-sched="${esc(sp.id)}">Cancel schedule</button>` : ""}
+                            </div>
+                        </article>
+                    `).join("") || '<div class="empty">No scheduled posts yet. Use Export MP4 -> Schedule for later on any finished clip.</div>'}
                 </div>
             `;
         } else {
@@ -518,6 +559,19 @@
             })
         );
 
+        viewEl.querySelectorAll("[data-cancel-sched]").forEach((b) =>
+            b.addEventListener("click", async () => {
+                if (!window.ClipzPublish) return;
+                try {
+                    await window.ClipzPublish.cancelScheduledPost(b.dataset.cancelSched);
+                    toast("Scheduled post cancelled.");
+                    await refresh();
+                } catch (err) {
+                    toast(err.message || "Could not cancel.");
+                }
+            })
+        );
+
         viewEl.querySelectorAll("[data-edit]").forEach((b) =>
             b.addEventListener("click", () => {
                 const x = drafts.find((v) => v.id === b.dataset.edit);
@@ -543,10 +597,10 @@
         const btn = e.target.closest("[data-ws-tab]");
         if (!btn) return;
         const next = btn.dataset.wsTab;
-        if (next === "links" || next === "drafts") {
+        if (next === "links" || next === "drafts" || next === "scheduled") {
             activeTab = next;
             const url = new URL(location.href);
-            url.searchParams.set("view", next === "drafts" ? "drafts" : "inbox");
+            url.searchParams.set("view", next === "drafts" ? "drafts" : (next === "scheduled" ? "scheduled" : "inbox"));
             history.replaceState({}, "", url.pathname + url.search);
             render();
         }

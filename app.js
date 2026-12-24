@@ -7,6 +7,8 @@ let currentWizardStep = 1;
 let currentSession = null;
 let burnCaptionsEnabled = true;
 let selectedCaptionStyle = 'neon';
+let selectedBrandLogoId = '';
+let selectedBrandAccent = '';
 let isProcessingJob = false;
 let retryLastAction = null;
 let highestJobProgress = 0;
@@ -14,8 +16,102 @@ let highestJobProgress = 0;
 const LAST_RESULTS_KEY = "clipz_last_results_v1";
 const ACTIVE_JOB_KEY = "clipz_active_job_v1";
 const DOWNLOADED_CLIPS_KEY = "clipz_downloaded_clips_v1";
+const BRAND_KIT_KEY = "clipz_brand_kit_v1";
 const LAST_RESULTS_TTL_MS = 24 * 60 * 60 * 1000;
 const DOWNLOADED_CLIPS_TTL_MS = 48 * 60 * 60 * 1000;
+
+function readStudioOptions() {
+    const trimMode = document.getElementById('trim-mode')?.value || 'natural';
+    const subtitleLanguage = document.getElementById('subtitle-lang')?.value || 'auto';
+    const accentOn = Boolean(document.getElementById('brand-accent-enabled')?.checked);
+    const accentHex = document.getElementById('brand-accent-input')?.value || '#5EC285';
+    const brandAccent = accentOn ? accentHex : '';
+    selectedBrandAccent = brandAccent;
+    return {
+        trimMode,
+        subtitleLanguage,
+        brandLogoId: selectedBrandLogoId || '',
+        brandAccent,
+    };
+}
+
+function saveBrandKitState(logoId, previewUrl, accentEnabled, accentHex) {
+    try {
+        localStorage.setItem(BRAND_KIT_KEY, JSON.stringify({ logoId, previewUrl, accentEnabled, accentHex }));
+    } catch (_e) {}
+}
+
+function applyBrandKitUi() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(BRAND_KIT_KEY) || "null");
+        if (!saved) return;
+        selectedBrandLogoId = saved.logoId || '';
+        const prev = document.getElementById('brand-logo-preview');
+        const clr = document.getElementById('brand-logo-clear');
+        const btnTxt = document.getElementById('brand-logo-btn-text');
+        if (selectedBrandLogoId && saved.previewUrl && prev) {
+            prev.src = saved.previewUrl;
+            prev.style.display = 'inline-block';
+            if (clr) clr.style.display = 'inline-flex';
+            if (btnTxt) btnTxt.textContent = 'Change Logo';
+        }
+        const chk = document.getElementById('brand-accent-enabled');
+        const col = document.getElementById('brand-accent-input');
+        if (col && saved.accentHex) col.value = saved.accentHex;
+        if (chk) chk.checked = Boolean(saved.accentEnabled);
+        selectedBrandAccent = saved.accentEnabled ? (saved.accentHex || '') : '';
+    } catch (_e) {}
+}
+
+function clearBrandLogo() {
+    selectedBrandLogoId = '';
+    const prev = document.getElementById('brand-logo-preview');
+    const clr = document.getElementById('brand-logo-clear');
+    const btnTxt = document.getElementById('brand-logo-btn-text');
+    const inp = document.getElementById('brand-logo-input');
+    if (prev) { prev.src = ''; prev.style.display = 'none'; }
+    if (clr) clr.style.display = 'none';
+    if (btnTxt) btnTxt.textContent = 'Upload Logo PNG';
+    if (inp) inp.value = '';
+    saveBrandKitState('', '', Boolean(document.getElementById('brand-accent-enabled')?.checked), document.getElementById('brand-accent-input')?.value || '#5EC285');
+}
+
+function initBrandKitListeners() {
+    applyBrandKitUi();
+    const logoInp = document.getElementById('brand-logo-input');
+    const chk = document.getElementById('brand-accent-enabled');
+    const col = document.getElementById('brand-accent-input');
+    if (logoInp) {
+        logoInp.addEventListener('change', async (e) => {
+            const f = e.target.files?.[0];
+            if (!f) return;
+            const btnTxt = document.getElementById('brand-logo-btn-text');
+            if (btnTxt) btnTxt.textContent = 'Uploading...';
+            try {
+                const fd = new FormData();
+                fd.append('file', f);
+                const resp = await fetch(`${MODAL_BASE_URL}/api/brand-kit/logo`, { method: 'POST', body: fd });
+                const data = await resp.json().catch(() => ({}));
+                if (!resp.ok || !data.logo_id) throw new Error(data.detail || 'Logo upload failed');
+                selectedBrandLogoId = data.logo_id;
+                const prev = document.getElementById('brand-logo-preview');
+                const clr = document.getElementById('brand-logo-clear');
+                if (prev) { prev.src = data.preview_url; prev.style.display = 'inline-block'; }
+                if (clr) clr.style.display = 'inline-flex';
+                if (btnTxt) btnTxt.textContent = 'Change Logo';
+                saveBrandKitState(selectedBrandLogoId, data.preview_url, Boolean(chk?.checked), col?.value || '#5EC285');
+            } catch (err) {
+                if (btnTxt) btnTxt.textContent = 'Upload Logo PNG';
+                showError(err.message || 'Could not upload brand logo.');
+            }
+        });
+    }
+    const syncColor = () => {
+        saveBrandKitState(selectedBrandLogoId, document.getElementById('brand-logo-preview')?.src || '', Boolean(chk?.checked), col?.value || '#5EC285');
+    };
+    if (chk) chk.addEventListener('change', syncColor);
+    if (col) col.addEventListener('input', () => { if (chk) chk.checked = true; syncColor(); });
+}
 
 function canonicalClipKey(clipUrl) {
     if (!clipUrl) return '';
@@ -124,6 +220,7 @@ function clearLastResults() {
 document.addEventListener('DOMContentLoaded', () => {
     initializeAuth();
     loadBackendCapabilities();
+    initBrandKitListeners();
     const params = new URLSearchParams(window.location.search);
     const incomingUrl = (params.get('url') || '').trim();
     if (incomingUrl) {
@@ -948,6 +1045,7 @@ async function handleYoutubeSubmit(event) {
             await runNativeClip();
             return;
         }
+        const opts = readStudioOptions();
         const response = await fetch(`${MODAL_BASE_URL}/api/jobs/create`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
@@ -959,6 +1057,10 @@ async function handleYoutubeSubmit(event) {
                 tracking_mode: trackingMode,
                 burn_captions: burnCaptionsEnabled,
                 caption_style: selectedCaptionStyle,
+                trim_mode: opts.trimMode,
+                subtitle_language: opts.subtitleLanguage,
+                brand_logo_id: opts.brandLogoId,
+                brand_accent: opts.brandAccent,
                 live_duration_sec: liveDurationSec,
                 user_id: getCurrentUserId()
             })
@@ -995,6 +1097,7 @@ async function handleFileUploadSubmit() {
     showProgress("Uploading video...", 10);
 
     try {
+        const opts = readStudioOptions();
         const formData = new FormData();
         formData.append("file", selectedFile);
         formData.append("num_clips", numClips);
@@ -1003,6 +1106,10 @@ async function handleFileUploadSubmit() {
         formData.append("tracking_mode", trackingMode);
         formData.append("burn_captions", burnCaptionsEnabled ? "true" : "false");
         formData.append("caption_style", selectedCaptionStyle);
+        formData.append("trim_mode", opts.trimMode);
+        formData.append("subtitle_language", opts.subtitleLanguage);
+        formData.append("brand_logo_id", opts.brandLogoId);
+        formData.append("brand_accent", opts.brandAccent);
         if (getCurrentUserId()) formData.append("user_id", getCurrentUserId());
 
         const response = await fetch(`${MODAL_BASE_URL}/api/upload`, {
@@ -1209,12 +1316,25 @@ async function autoSubmitRenderJob(resultData) {
     }
     retryLastAction = () => autoSubmitRenderJob(resultData);
     try {
+        const opts = readStudioOptions();
         const aspectRatio = resultData.aspect_ratio || (document.getElementById('aspect-ratio') ? document.getElementById('aspect-ratio').value : '9:16');
         const trackingMode = resultData.tracking_mode || (document.getElementById('tracking-mode') ? document.getElementById('tracking-mode').value : 'smart');
         const response = await fetch(`${MODAL_BASE_URL}/api/jobs/render`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-            body: JSON.stringify({ url: resultData.url, clips: resultData.clips, aspect_ratio: aspectRatio, tracking_mode: trackingMode, burn_captions: burnCaptionsEnabled, caption_style: selectedCaptionStyle, user_id: getCurrentUserId() })
+            body: JSON.stringify({
+                url: resultData.url,
+                clips: resultData.clips,
+                aspect_ratio: aspectRatio,
+                tracking_mode: trackingMode,
+                burn_captions: burnCaptionsEnabled,
+                caption_style: selectedCaptionStyle,
+                trim_mode: resultData.trim_mode || opts.trimMode,
+                subtitle_language: resultData.subtitle_language || opts.subtitleLanguage,
+                brand_logo_id: resultData.brand_logo_id || opts.brandLogoId,
+                brand_accent: resultData.brand_accent || opts.brandAccent,
+                user_id: getCurrentUserId(),
+            })
         });
         if (!response.ok) {
             const errText = await response.text();
@@ -1258,10 +1378,25 @@ async function submitRenderJob() {
     showProgress("Rendering clips...", 0);
 
     try {
+        const opts = readStudioOptions();
+        const aspectRatio = document.getElementById('aspect-ratio') ? document.getElementById('aspect-ratio').value : '9:16';
+        const trackingMode = document.getElementById('tracking-mode') ? document.getElementById('tracking-mode').value : 'smart';
         const response = await fetch(`${MODAL_BASE_URL}/api/jobs/render`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-            body: JSON.stringify({ url: currentWorkspaceJob.url, clips: currentWorkspaceJob.clips, burn_captions: burnCaptionsEnabled, caption_style: selectedCaptionStyle, user_id: getCurrentUserId() })
+            body: JSON.stringify({
+                url: currentWorkspaceJob.url,
+                clips: currentWorkspaceJob.clips,
+                aspect_ratio: aspectRatio,
+                tracking_mode: trackingMode,
+                burn_captions: burnCaptionsEnabled,
+                caption_style: selectedCaptionStyle,
+                trim_mode: opts.trimMode,
+                subtitle_language: opts.subtitleLanguage,
+                brand_logo_id: opts.brandLogoId,
+                brand_accent: opts.brandAccent,
+                user_id: getCurrentUserId(),
+            })
         });
         if (!response.ok) {
             const errText = await response.text();

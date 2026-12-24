@@ -769,6 +769,126 @@ class EngineeringArchitectureTests(unittest.TestCase):
         fake_ydl.process_ie_result.assert_called_once()
         fake_ydl.extract_info.assert_not_called()
 
+    def test_eight_caption_presets_and_brand_accent_override(self):
+        import tempfile
+        from backend import main as main_mod
+
+        expected_presets = {"neon", "yellow", "white", "hormozi", "glass", "fire", "cyan", "cinema"}
+        self.assertEqual(set(main_mod.CAPTION_STYLE_SPECS.keys()), expected_presets)
+
+        words = [
+            {"word": "watch", "startMs": 100, "endMs": 350},
+            {"word": "this", "startMs": 380, "endMs": 620},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            hormozi_ass = f"{td}/hormozi.ass"
+            main_mod.generate_ass_file(words, 0.0, hormozi_ass, 2.0, style="hormozi", brand_accent="#FF5500")
+            with open(hormozi_ass, "r", encoding="utf-8") as fh:
+                content = fh.read()
+            self.assertIn("WATCH", content)
+            self.assertIn("&H000055FF&", content)  # BGR conversion of #FF5500
+            self.assertIn(",3,", content)  # BorderStyle=3 opaque pill box
+
+    def test_pacing_compacts_long_silences_and_fillers_with_synced_timestamps(self):
+        from backend import main as main_mod
+
+        words = [
+            {"word": "First", "startMs": 1000, "endMs": 1300},
+            {"word": "point", "startMs": 1350, "endMs": 1700},
+            # 3.0s dead air + filler word "um"
+            {"word": "um", "startMs": 3100, "endMs": 3400},
+            {"word": "second", "startMs": 4900, "endMs": 5300},
+            {"word": "great", "startMs": 5350, "endMs": 5700},
+            {"word": "idea", "startMs": 5750, "endMs": 6100},
+            # Another gap before closing phrase
+            {"word": "works", "startMs": 9100, "endMs": 9500},
+            {"word": "now", "startMs": 9550, "endMs": 9900},
+        ]
+        segs, remapped = main_mod.compute_pacing_keep_segments(0.0, 12.0, words, trim_mode="clean")
+        self.assertGreaterEqual(len(segs), 2)
+        total_kept = sum(e - s for s, e in segs)
+        self.assertLess(total_kept, 10.5)
+        tokens = [w["word"] for w in remapped]
+        self.assertNotIn("um", tokens)
+        self.assertIn("First", tokens)
+        self.assertIn("now", tokens)
+        self.assertLess(remapped[-1]["endMs"], 10000)
+
+    def test_translate_clip_words_preserves_phrase_timing(self):
+        import json
+        from unittest import mock
+        from backend import main as main_mod
+
+        words = [
+            {"word": "Hello", "startMs": 1000, "endMs": 1400},
+            {"word": "world.", "startMs": 1450, "endMs": 1900},
+        ]
+        fake_comp = mock.MagicMock()
+        fake_comp.choices = [mock.MagicMock(message=mock.MagicMock(content=json.dumps({"lines": ["Hola mundo."]})))]
+        fake_client = mock.MagicMock()
+        fake_client.chat.completions.create.return_value = fake_comp
+        with mock.patch.dict("os.environ", {"GROQ_API_KEY": "test_key"}):
+            with mock.patch.object(main_mod, "Groq", return_value=fake_client):
+                with mock.patch.object(main_mod, "resolve_groq_chat_models", return_value=["llama-3.3-70b-versatile"]):
+                    out = main_mod.translate_clip_words_preserve_timing(words, "es")
+        self.assertEqual([w["word"] for w in out], ["Hola", "mundo."])
+        self.assertEqual(out[0]["startMs"], 1000)
+        self.assertEqual(out[-1]["endMs"], 1900)
+
+    def test_brand_logo_id_rejects_traversal(self):
+        from backend import main as main_mod
+
+        self.assertIsNone(main_mod.resolve_brand_logo_path("../secret.png"))
+        self.assertIsNone(main_mod.resolve_brand_logo_path("logo_notvalid.jpg"))
+
+    def test_minute_quota_distinguishes_guests_and_signed_in_users(self):
+        from unittest import mock
+        from fastapi import HTTPException
+        from backend import main as main_mod
+
+        with main_mod._RATE_LIMIT_LOCK:
+            main_mod._RATE_LIMIT_BUCKETS.clear()
+        req = mock.MagicMock()
+        req.headers = {}
+        req.client = mock.MagicMock(host="198.51.100.77")
+
+        # Guest with 2-minute guest allowance allows 120s then blocks next request; signed-in allows 10m.
+        main_mod.enforce_minute_quota(req, user_id=None, duration_sec=120, guest_minutes=2, user_minutes=10)
+        with self.assertRaises(HTTPException) as ctx:
+            main_mod.enforce_minute_quota(req, user_id=None, duration_sec=60, guest_minutes=2, user_minutes=10)
+        self.assertEqual(ctx.exception.status_code, 429)
+        rem = main_mod.enforce_minute_quota(req, user_id="user_abc", duration_sec=120, guest_minutes=2, user_minutes=10)
+        self.assertEqual(rem, 8)
+
+    def test_scheduled_post_dispatch_and_iso_parsing(self):
+        import tempfile
+        from datetime import datetime, timedelta, timezone
+        from unittest import mock
+        from backend import social_publish
+
+        past_iso = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+        with tempfile.TemporaryDirectory() as td:
+            sched_file = f"{td}/scheduled_posts.json"
+            with mock.patch.object(social_publish, "SCHEDULED_POSTS_FILE", sched_file):
+                with mock.patch.object(social_publish, "_modal_volume_ref", None):
+                    social_publish._save_scheduled_posts([
+                        {
+                            "id": "sched_123456",
+                            "user_id": "u1",
+                            "platform": "x",
+                            "video_url": "https://cdn.example.com/clip.mp4",
+                            "title": "Test",
+                            "caption": "Hello",
+                            "scheduled_for": past_iso,
+                            "status": "scheduled",
+                        }
+                    ])
+                    with mock.patch.object(social_publish, "_execute_publish_sync", return_value={"status": "published", "external_post_url": "https://x.com/i/status/1"}):
+                        cnt = social_publish.process_due_scheduled_posts()
+                    self.assertEqual(cnt, 1)
+                    items = social_publish._load_scheduled_posts()
+                    self.assertEqual(items[0]["status"], "published")
+
 
 if __name__ == "__main__":
     unittest.main()
