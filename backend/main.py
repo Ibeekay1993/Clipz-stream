@@ -286,6 +286,40 @@ def upload_clip_to_r2(local_path: str, folder: str = "guest") -> Optional[str]:
         return None
 
 
+def upload_downloaded_media_to_r2(local_path: str, download_filename: str) -> Optional[str]:
+    """Upload fetched downloader MP4/MP3 to Cloudflare R2 with Content-Disposition attachment for edge speed ($0 egress)."""
+    if not (R2_ENDPOINT_URL and R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY and R2_BUCKET_NAME and R2_PUBLIC_BASE_URL):
+        return None
+    if not local_path or not os.path.exists(local_path):
+        return None
+    try:
+        import boto3
+        s3 = boto3.client(
+            "s3",
+            endpoint_url=R2_ENDPOINT_URL,
+            aws_access_key_id=R2_ACCESS_KEY_ID,
+            aws_secret_access_key=R2_SECRET_ACCESS_KEY,
+            region_name="auto",
+        )
+        object_key = f"downloads/{os.path.basename(local_path)}"
+        ext = os.path.splitext(local_path)[1].lower()
+        content_type = "audio/mpeg" if ext == ".mp3" else "video/mp4"
+        safe_dl_name = re.sub(r"[^a-zA-Z0-9_.\-]", "_", download_filename or os.path.basename(local_path)) or "clipz_video.mp4"
+        s3.upload_file(
+            local_path,
+            R2_BUCKET_NAME,
+            object_key,
+            ExtraArgs={
+                "ContentType": content_type,
+                "ContentDisposition": f'attachment; filename="{safe_dl_name}"',
+            },
+        )
+        return f"{R2_PUBLIC_BASE_URL}/{object_key}"
+    except Exception as e:
+        logger.warning(f"Cloudflare R2 downloader upload error: {e}")
+        return None
+
+
 def validate_allowed_storage_download_url(raw_url: str) -> str:
     """Restrict /api/download external proxy strictly to configured Supabase or Cloudflare R2 hosts (SSRF defense)."""
     import ipaddress
@@ -808,20 +842,26 @@ def _pot_server_alive(wait_sec: float = 0.0) -> bool:
             time.sleep(0.15)
 
 
-def _yt_dlp_base_opts(is_youtube: bool = False, use_cookies: bool = True) -> dict:
+def _yt_dlp_base_opts(is_youtube: bool = False, use_cookies: bool = True, impersonate: bool = False) -> dict:
     opts = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
         "retries": 2,
         "fragment_retries": 3,
-        "concurrent_fragment_downloads": 8,
-        "socket_timeout": 25,
+        "concurrent_fragment_downloads": 16,
+        "socket_timeout": 15,
         "continuedl": True,
         "http_headers": {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         },
     }
+    if impersonate and _has_curl_cffi():
+        try:
+            from yt_dlp.networking.impersonate import ImpersonateTarget
+            opts["impersonate"] = ImpersonateTarget.from_str("chrome")
+        except Exception:
+            pass
     if is_youtube:
         cookiefile = _cookiefile_path() if use_cookies else None
         yt_args: Dict[str, Any] = {}
@@ -871,8 +911,8 @@ def _friendly_platform_error(raw_msg: str, is_youtube: bool = False) -> str:
     return msg
 
 
-def _run_yt_dlp_with_fallback(extra_opts: dict, is_youtube: bool, runner):
-    """Run yt-dlp inside thread-scoped SSRF guard with PO-Token cookieless priority & cookie fallback."""
+def _run_yt_dlp_with_fallback(extra_opts: dict, is_youtube: bool, runner, source_url: str = ""):
+    """Run yt-dlp inside thread-scoped SSRF guard with PO-Token priority & cookie/TikTok API retries."""
     proxy = (os.getenv("YTDLP_PROXY") or "").strip()
     guard_enabled = not (is_youtube and proxy and proxy.lower() != "dummy")
     pot_ready = is_youtube and _pot_server_alive()
@@ -896,6 +936,15 @@ def _run_yt_dlp_with_fallback(extra_opts: dict, is_youtube: bool, runner):
                 )
                 fallback_opts = {**_yt_dlp_base_opts(is_youtube=True, use_cookies=fallback_use_cookies), **extra_opts}
                 with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+                    return runner(ydl)
+            is_tiktok = "tiktok.com" in (source_url or "").lower()
+            if is_tiktok:
+                logger.warning("TikTok primary yt-dlp failed (%s); retrying with Chrome impersonate + alt API host...", str(primary_err)[:140])
+                tt_opts = {**_yt_dlp_base_opts(is_youtube=False, use_cookies=False, impersonate=True), **extra_opts}
+                existing_ea = dict(tt_opts.get("extractor_args") or {})
+                existing_ea["tiktok"] = {"api_hostname": ["api22-normal-c-useast1a.tiktokv.com", "api16-normal-c-useast1a.tiktokv.com"]}
+                tt_opts["extractor_args"] = existing_ea
+                with yt_dlp.YoutubeDL(tt_opts) as ydl:
                     return runner(ydl)
             raise
 
@@ -1011,6 +1060,7 @@ def download_video_ingest(
             {"skip_download": True},
             is_youtube,
             lambda ydl: ydl.extract_info(url, download=False),
+            source_url=url,
         )
         if info and "entries" in info and info["entries"]:
             info = next((e for e in info["entries"] if e), info)
@@ -1040,7 +1090,7 @@ def download_video_ingest(
                 push_job_update(job_id, progress=12, current_step="Downloading selected broadcast window...")
 
         logger.info("Starting yt-dlp ingestion for %s", "YouTube" if is_youtube else "non-YouTube source")
-        _run_yt_dlp_with_fallback(extra_opts, is_youtube, lambda ydl: ydl.download([url]))
+        _run_yt_dlp_with_fallback(extra_opts, is_youtube, lambda ydl: ydl.download([url]), source_url=url)
         downloaded = _find_downloaded_media_file(out_file, min_bytes=50_000)
         if not downloaded:
             raise RuntimeError("The downloader finished without producing a valid video file.")
@@ -1244,7 +1294,7 @@ def download_audio_only_ingest(url: str, out_dir: str, job_id: str = None) -> st
     }
     is_yt = is_youtube_url(url)
     try:
-        _run_yt_dlp_with_fallback(extra_opts, is_yt, lambda ydl: ydl.download([url]))
+        _run_yt_dlp_with_fallback(extra_opts, is_yt, lambda ydl: ydl.download([url]), source_url=url)
     except Exception:
         if is_yt:
             fb_audio = download_via_fallback(url, out_dir, video_id=extract_youtube_id(url), audio_only=True)
@@ -1843,15 +1893,13 @@ def fill_requested_chunks(chosen: List[Tuple[Chunk, str]], n: int, candidates: L
     return chosen[:n]
 
 def generate_ass_file(words: List[dict], clip_start_sec: float, ass_out_path: str, clip_end_sec: float = None, style: str = "neon"):
-    """Generates an ASS subtitle file with exact word-synchronized highlight animation and safe-zone positioning."""
-    
-    # Active word highlight color based on style
+    """Generate clean, readable ASS word-highlighted captions with tight 2-3 word grouping and smooth timing."""
     if style == "yellow":
-        highlight_color = "&H0000FFFF&" # Yellow in ASS BGR
+        highlight_color = "&H0026D9FF&"  # Punchy amber-yellow (BGR)
     elif style == "white":
-        highlight_color = "&H00FFFFFF&" # Pure white
-    else: # "neon" (OpusClip viral style)
-        highlight_color = "&H0000FF00&" # Vibrant green in ASS BGR
+        highlight_color = "&H00FFFFFF&"  # Clean crisp white
+    else:  # "neon" (Brand emerald)
+        highlight_color = "&H0085C25E&"  # Vibrant emerald (BGR)
 
     header = f"""[Script Info]
 ScriptType: v4.00+
@@ -1861,7 +1909,7 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Arial,44,&H00FFFFFF,{highlight_color},&H00000000,&H90000000,-1,0,0,0,100,100,0.5,0,1,3,1.2,2,40,40,220,1
+Style: Default,DejaVu Sans,52,&H00F2F4F7,{highlight_color},&H00080A0D,&H80000000,-1,0,0,0,100,100,0.4,0,1,4.2,2.0,2,46,46,255,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -1869,25 +1917,26 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     lines_events = []
     clip_end_sec = clip_end_sec if clip_end_sec is not None else float("inf")
     clip_duration = max(0.1, clip_end_sec - clip_start_sec) if clip_end_sec != float("inf") else float("inf")
-    
-    # 1. Filter and calibrate words precisely to the clip boundary
+
+    # 1. Filter and normalize tokens cleanly inside the clip boundary
     clip_words = []
     seen = set()
+    contraction_suffixes = {"'s", "'t", "'re", "'ve", "'ll", "'d", "'m", "n't"}
     for w in words or []:
         raw_word = str(w.get("word", "")).strip()
         if not raw_word:
             continue
-        # Native start and end in seconds relative to the original source
         raw_start_s = float(w.get("startMs", 0)) / 1000.0
         raw_end_s = float(w.get("endMs", int(raw_start_s * 1000) + 180)) / 1000.0
-
-        # Discard words strictly outside the clip window
         if raw_end_s <= clip_start_sec or raw_start_s >= clip_end_sec:
             continue
-
-        # Offset relative to clip start (so clip starts at 0.0s)
         w_start = max(0.0, raw_start_s - clip_start_sec)
         w_end = min(clip_duration, max(w_start + 0.12, raw_end_s - clip_start_sec))
+
+        if clip_words and (raw_word.lower() in contraction_suffixes or raw_word in {".", ",", "!", "?", ";", ":"}):
+            clip_words[-1]["word"] = clip_words[-1]["word"] + raw_word
+            clip_words[-1]["end"] = max(clip_words[-1]["end"], w_end)
+            continue
 
         dedupe_key = (raw_word.lower(), round(w_start, 2))
         if dedupe_key in seen:
@@ -1898,7 +1947,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     if not clip_words:
         raise Exception("No caption words overlap this clip window")
 
-    # Sort strictly by start time
     clip_words.sort(key=lambda x: x["start"])
 
     def format_time(sec):
@@ -1917,7 +1965,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             .strip()
         )
 
-    # Keep each caption phrase stable while highlighting its currently spoken word.
+    # 2. Group into punchy 2-3 word phrases (<=22 chars) so captions read cleanly in mobile vertical view.
     groups = []
     group = []
     for word in clip_words:
@@ -1925,25 +1973,27 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             phrase = " ".join(item["word"] for item in group)
             pause = word["start"] - group[-1]["end"]
             punctuation = re.search(r"[.!?,;:…][\"')\]]?$", group[-1]["word"])
-            if len(group) >= 4 or pause > 0.65 or punctuation or len(phrase) + len(word["word"]) + 1 > 32:
+            if len(group) >= 3 or pause > 0.55 or punctuation or (len(phrase) + len(word["word"]) + 1 > 22):
                 groups.append(group)
                 group = []
         group.append(word)
     if group:
         groups.append(group)
 
-    for group in groups:
+    for g_idx, group in enumerate(groups):
+        next_group_start = groups[g_idx + 1][0]["start"] if g_idx + 1 < len(groups) else None
         for idx, active_w in enumerate(group):
-            # The active word starts at its exact spoken timestamp
             t_start = active_w["start"]
-            
-            # The active word lasts until the next word starts, or until its end
             if idx + 1 < len(group):
-                t_end = max(t_start + 0.1, group[idx + 1]["start"])
+                # Hold steady until the next word within the phrase so the card never flickers off.
+                t_end = max(t_start + 0.12, group[idx + 1]["start"])
             else:
-                t_end = max(t_start + 0.15, active_w["end"])
+                natural_end = max(t_start + 0.18, active_w["end"])
+                if next_group_start is not None and 0 < (next_group_start - natural_end) <= 0.45:
+                    t_end = next_group_start
+                else:
+                    t_end = natural_end
 
-            # Clamp to clip boundaries
             if t_start >= clip_duration:
                 break
             t_end = min(clip_duration, t_end)
@@ -1952,20 +2002,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             if t_end <= t_start:
                 continue
 
-            # Build phrase with active word highlight
             formatted_words = []
             for j, w in enumerate(group):
                 word_str = ass_escape(w["word"])
                 if not word_str:
                     continue
                 if j == idx:
-                    formatted_words.append(f"{{\\c{highlight_color}}}{word_str}{{\\r}}")
+                    formatted_words.append(f"{{\\b1\\c{highlight_color}\\fscx108\\fscy108}}{word_str}{{\\r}}")
                 else:
                     formatted_words.append(word_str)
 
             line_text = " ".join(formatted_words)
-            event_line = f"Dialogue: 0,{format_time(t_start)},{format_time(t_end)},Default,,0,0,0,,{line_text}"
-            lines_events.append(event_line)
+            lines_events.append(f"Dialogue: 0,{format_time(t_start)},{format_time(t_end)},Default,,0,0,0,,{line_text}")
 
     if not lines_events:
         raise Exception("No caption events generated for clip window")
@@ -1976,38 +2024,44 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 # ============================================================================
 # TIER 3: DELIVERY LAYER (FFmpeg OpenCV Face-Tracking Crop & Supabase)
 # ============================================================================
-def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fps: float = 1.0) -> list:
-    """Track active speaker face center with fast downscaled multi-cascade detection (256px width)."""
+def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fps: float = 1.5, aspect_ratio: str = "9:16") -> list:
+    """Track active speaker face center (480px scale + frontal/alt2/profile + motion fallback, avoiding empty wall centering)."""
     try:
         import cv2
         import numpy as np
-        if not os.path.exists(vpath): return []
-        
+        if not os.path.exists(vpath):
+            return []
+
         frontal_path = cv2.data.haarcascades + 'haarcascade_frontalface_default.xml'
+        alt2_path = cv2.data.haarcascades + 'haarcascade_frontalface_alt2.xml'
         profile_path = cv2.data.haarcascades + 'haarcascade_profileface.xml'
-        
+
         frontal_cascade = cv2.CascadeClassifier(frontal_path) if os.path.exists(frontal_path) else None
+        alt2_cascade = cv2.CascadeClassifier(alt2_path) if os.path.exists(alt2_path) else None
         profile_cascade = cv2.CascadeClassifier(profile_path) if os.path.exists(profile_path) else None
-        
-        if not frontal_cascade and not profile_cascade: return []
+
+        if not frontal_cascade and not alt2_cascade and not profile_cascade:
+            return []
 
         cap = cv2.VideoCapture(vpath)
-        if not cap.isOpened(): return []
+        if not cap.isOpened():
+            return []
 
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         orig_w = cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 1920.0
         orig_h = cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 1080.0
-        target_w = min(256, int(orig_w))
+        target_w = min(480, int(orig_w))
         scale = target_w / max(1.0, orig_w)
         target_h = max(1, int(orig_h * scale))
         width = float(target_w)
+
+        ratio_num = 1.0 if (aspect_ratio or "9:16").strip() == "1:1" else (9.0 / 16.0)
+        crop_width_norm = min(0.95, max(0.22, (orig_h * ratio_num) / max(1.0, orig_w)))
 
         start_frame = int(start_sec * fps)
         end_frame = int(end_sec * fps)
         frame_step = max(1, int(fps / sample_fps))
 
-        # Seek ONCE to clip start, then step sequentially with grab()+retrieve()
-        # instead of calling CAP_PROP_POS_FRAMES on every sample (avoids ~50 GOP keyframe re-seeks per clip).
         cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
         current_frame = start_frame
         points = []
@@ -2016,69 +2070,81 @@ def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fp
 
         while current_frame <= end_frame:
             ret, frame = cap.read()
-            if not ret: break
+            if not ret:
+                break
             t_rel = (current_frame - start_frame) / fps
-            small = cv2.resize(frame, (target_w, target_h), interpolation=cv2.INTER_AREA) if scale < 0.99 else frame
+            small = cv2.resize(frame, (target_w, target_h), interpolation=cv2.INTER_LINEAR) if scale < 0.99 else frame
             gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-            
-            # 1. Frontal face detection (fast pyramid scaleFactor=1.22)
+
             faces = []
             if frontal_cascade:
-                faces = list(frontal_cascade.detectMultiScale(gray, scaleFactor=1.22, minNeighbors=4, minSize=(18, 18)))
-            
-            # 2. Profile face detection fallback when frontal misses
+                faces = list(frontal_cascade.detectMultiScale(gray, scaleFactor=1.18, minNeighbors=4, minSize=(18, 18)))
+            if not faces and alt2_cascade:
+                faces = list(alt2_cascade.detectMultiScale(gray, scaleFactor=1.18, minNeighbors=3, minSize=(18, 18)))
             if not faces and profile_cascade:
-                profiles = profile_cascade.detectMultiScale(gray, scaleFactor=1.22, minNeighbors=3, minSize=(18, 18))
+                profiles = profile_cascade.detectMultiScale(gray, scaleFactor=1.18, minNeighbors=3, minSize=(18, 18))
                 if len(profiles) > 0:
                     faces = list(profiles)
-                elif tracked_x is None or (len(points) % 2 == 0):
+                else:
                     gray_flipped = cv2.flip(gray, 1)
-                    left_profiles = profile_cascade.detectMultiScale(gray_flipped, scaleFactor=1.22, minNeighbors=3, minSize=(18, 18))
+                    left_profiles = profile_cascade.detectMultiScale(gray_flipped, scaleFactor=1.18, minNeighbors=3, minSize=(18, 18))
                     if len(left_profiles) > 0:
                         frame_w = gray.shape[1]
                         faces = [(frame_w - (px + pw), py, pw, ph) for (px, py, pw, ph) in left_profiles]
 
             if len(faces) > 0:
                 frame_area = float(small.shape[0] * small.shape[1])
-                best = None
                 face_scores = []
                 for x, y, w, h in faces:
                     center_x = (x + w / 2.0) / width
-                    size_score = min(1.0, (w * h) / max(1.0, frame_area * 0.12))
+                    size_score = min(1.0, (w * h) / max(1.0, frame_area * 0.08))
                     center_score = 1.0 - min(1.0, abs(center_x - 0.5) * 2.0)
-                    continuity_score = 1.0 - min(1.0, abs(center_x - tracked_x) * 3.0) if tracked_x is not None else center_score
+                    continuity_score = 1.0 - min(1.0, abs(center_x - tracked_x) * 2.6) if tracked_x is not None else center_score
                     motion_score = 0.0
                     if prev_gray is not None:
-                        mouth_y1 = y + int(h * 0.55)
+                        mouth_y1 = y + int(h * 0.50)
                         mouth_y2 = min(gray.shape[0], y + h)
                         mouth_x1 = max(0, x)
                         mouth_x2 = min(gray.shape[1], x + w)
                         curr_roi = gray[mouth_y1:mouth_y2, mouth_x1:mouth_x2]
                         prev_roi = prev_gray[mouth_y1:mouth_y2, mouth_x1:mouth_x2]
                         if curr_roi.size and prev_roi.shape == curr_roi.shape:
-                            motion_score = min(1.0, float(np.mean(cv2.absdiff(curr_roi, prev_roi))) / 18.0)
-                    score_val = (continuity_score * 0.45) + (motion_score * 0.30) + (center_score * 0.15) + (size_score * 0.10)
-                    face_scores.append((score_val, center_x, x, y, w, h))
-                    if best is None or score_val > best[0]:
-                        best = (score_val, x, y, w, h)
-                best_score, x, y, w, h = best
-                center_x_norm = (x + w / 2.0) / width
-                if len(face_scores) >= 2:
-                    sorted_faces = sorted(face_scores, key=lambda item: item[1])
-                    min_center = sorted_faces[0][1]
-                    max_center = sorted_faces[-1][1]
+                            motion_score = min(1.0, float(np.mean(cv2.absdiff(curr_roi, prev_roi))) / 14.0)
+                    score_val = (motion_score * 0.44) + (continuity_score * 0.34) + (size_score * 0.14) + (center_score * 0.08)
+                    face_scores.append((score_val, center_x, motion_score, w * h))
+
+                ranked = sorted(face_scores, key=lambda item: item[0], reverse=True)
+                best_score, best_x, _best_motion, _ = ranked[0]
+                center_x_norm = best_x
+
+                if len(ranked) >= 2:
+                    min_center = min(item[1] for item in ranked)
+                    max_center = max(item[1] for item in ranked)
                     group_span = max_center - min_center
-                    crop_width_norm = min(0.90, max(0.25, (frame.shape[0] * 9.0 / 16.0) / max(1.0, frame.shape[1])))
-                    ranked = sorted(face_scores, key=lambda item: item[0], reverse=True)
-                    second_score = ranked[1][0] if len(ranked) > 1 else 0.0
-                    ambiguous_active_speaker = best_score < 0.58 or abs(best_score - second_score) < 0.08
-                    if group_span > crop_width_norm * 0.62 and ambiguous_active_speaker:
+                    # Only frame two faces together if both fit comfortably inside the vertical crop!
+                    # Never average far-apart podcast seats (which would point the camera at empty background).
+                    if group_span <= crop_width_norm * 0.42:
                         center_x_norm = min(0.95, max(0.05, (min_center + max_center) / 2.0))
-                        logger.info("Speaker reframe fallback: multi-face group center used for ambiguous active speaker.")
+                    elif tracked_x is not None:
+                        # Hysteresis: stay on current speaker unless a different face shows clearly stronger speaking motion.
+                        stay_cand = min(ranked, key=lambda item: abs(item[1] - tracked_x))
+                        if abs(stay_cand[1] - tracked_x) <= crop_width_norm * 0.35 and (best_score - stay_cand[0]) < 0.10:
+                            center_x_norm = stay_cand[1]
+
                 tracked_x = center_x_norm
                 points.append((t_rel, center_x_norm))
             elif tracked_x is not None:
                 points.append((t_rel, tracked_x))
+            elif prev_gray is not None:
+                # Upper-frame motion centroid fallback when faces are turned side-on / not matched yet
+                upper_h = max(1, int(gray.shape[0] * 0.70))
+                diff = cv2.absdiff(gray[:upper_h, :], prev_gray[:upper_h, :])
+                col_energy = np.mean(diff, axis=0)
+                if float(np.max(col_energy)) > 6.0 and float(np.sum(col_energy)) > 1.0:
+                    xs_idx = np.arange(gray.shape[1], dtype=np.float32)
+                    motion_cx = float(np.sum(xs_idx * col_energy) / np.sum(col_energy)) / width
+                    points.append((t_rel, min(0.90, max(0.10, motion_cx))))
+
             prev_gray = gray
             target_next = current_frame + frame_step
             if target_next > end_frame:
@@ -2188,7 +2254,7 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
     if (aspect_ratio or "9:16") == "16:9" or (tracking_mode or "smart") == "center":
         crop_x_expr = "(in_w-out_w)/2"
     else:
-        face_pts = analyze_face_centers(src, start, end)
+        face_pts = analyze_face_centers(src, start, end, aspect_ratio=aspect_ratio)
         crop_x_expr = build_dynamic_crop_x_expr(face_pts, tracking_mode=tracking_mode)
         logger.info(f"OpenCV Face Tracking ({tracking_mode}) generated {len(face_pts)} face samples. Crop X expr: {crop_x_expr[:60]}...")
 
@@ -3861,6 +3927,8 @@ class DownloaderCaptionRequest(BaseModel):
     platform: str = ""
     url: str = ""
     tone: str = "punchy"
+    file_id: str = ""
+    description: str = ""
 
 
 class YouTubeIntelligenceRequest(BaseModel):
@@ -3943,9 +4011,10 @@ def _inspect_media_sync(url: str) -> dict:
 
     is_yt = is_youtube_url(url)
     info = _run_yt_dlp_with_fallback(
-        {"skip_download": True},
+        {"skip_download": True, "writesubtitles": False, "writeautomaticsub": False, "ignore_no_formats_error": True},
         is_yt,
         lambda ydl: ydl.extract_info(url, download=False),
+        source_url=url,
     )
     if not info:
         raise RuntimeError("No downloadable media found at this link.")
@@ -4016,6 +4085,7 @@ def _inspect_media_sync(url: str) -> dict:
         "webpage_url": info.get("webpage_url") or url,
         "title": info.get("title") or f"{platform} Video",
         "uploader": info.get("uploader") or info.get("channel") or info.get("creator") or platform,
+        "description": (info.get("description") or "")[:500],
         "duration": 0 if is_live else int(info.get("duration") or 0),
         "thumbnail": info.get("thumbnail") or "",
         "platform": platform,
@@ -4045,9 +4115,10 @@ def _fetch_media_sync(
     info = cached[1] if cached else None
     if info is None:
         info = _run_yt_dlp_with_fallback(
-            {"skip_download": True},
+            {"skip_download": True, "writesubtitles": False, "writeautomaticsub": False},
             is_yt,
             lambda ydl: ydl.extract_info(url, download=False),
+            source_url=url,
         )
     if info and "entries" in info and info["entries"]:
         info = next((e for e in info["entries"] if e), info)
@@ -4099,7 +4170,7 @@ def _fetch_media_sync(
             extra_opts["force_keyframes_at_cuts"] = False
 
         try:
-            dl_info = _run_yt_dlp_with_fallback(extra_opts, is_yt, lambda ydl: ydl.extract_info(url, download=True))
+            dl_info = _run_yt_dlp_with_fallback(extra_opts, is_yt, lambda ydl: ydl.extract_info(url, download=True), source_url=url)
             if dl_info and "entries" in dl_info and dl_info["entries"]:
                 dl_info = next((e for e in dl_info["entries"] if e), dl_info)
             if dl_info:
@@ -4127,14 +4198,17 @@ def _fetch_media_sync(
     filename = f"{safe_title}{actual_ext}"
     platform = detect_media_platform(url, info.get("extractor_key") or info.get("extractor") or "")
 
-    if modal_volume:
+    cdn_url = upload_downloaded_media_to_r2(found, filename)
+    if not cdn_url and modal_volume:
         threading.Thread(target=modal_volume.commit, daemon=True).start()
 
     return {
         "file_id": file_id,
         "filename": filename,
+        "cdn_url": cdn_url,
         "size_bytes": os.path.getsize(found),
         "title": title,
+        "description": (info.get("description") or "")[:500],
         "uploader": info.get("uploader") or info.get("channel") or "",
         "platform": platform,
         "is_live": is_live,
@@ -4178,7 +4252,8 @@ async def downloader_fetch_api(body: DownloaderFetchRequest, request: Request):
     try:
         meta = await run_in_threadpool(_fetch_media_sync, url, quality, live_sec, body.start_sec, body.end_sec)
         from urllib.parse import quote
-        meta["download_url"] = f"{base}/api/downloader/file/{quote(meta['file_id'])}?name={quote(meta['filename'])}"
+        cdn = (meta.get("cdn_url") or "").strip()
+        meta["download_url"] = cdn or f"{base}/api/downloader/file/{quote(meta['file_id'])}?name={quote(meta['filename'])}"
         return meta
     except HTTPException:
         raise
@@ -4192,43 +4267,132 @@ async def downloader_fetch_api(body: DownloaderFetchRequest, request: Request):
         raise HTTPException(422, f"Could not download this video: {msg[:200]}") from exc
 
 
+def _extract_caption_context_from_media(file_id: str, url: str) -> Tuple[str, str]:
+    """Ground AI share captions in actual spoken audio (Whisper) or visual frame (Gemini) before falling back."""
+    spoken_text = ""
+    visual_note = ""
+
+    clean_fid = (file_id or "").strip()
+    media_path = ""
+    if clean_fid and os.path.basename(clean_fid) == clean_fid and ".." not in clean_fid:
+        candidate = os.path.join(DOWNLOADS_DIR, clean_fid)
+        if os.path.isfile(candidate):
+            media_path = candidate
+
+    if media_path:
+        ffmpeg_bin = resolve_media_binary("FFMPEG_BINARY", "ffmpeg")
+        api_key = (os.getenv("GROQ_API_KEY") or "").strip()
+        with tempfile.TemporaryDirectory(prefix="clipz-dlcap-") as tmp_dir:
+            audio_slice = os.path.join(tmp_dir, "slice.mp3")
+            try:
+                sub = subprocess.run(
+                    [
+                        ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                        "-i", media_path, "-t", "75", "-vn", "-ac", "1", "-ar", "16000",
+                        "-c:a", "libmp3lame", "-b:a", "24k", audio_slice,
+                    ],
+                    capture_output=True, text=True, timeout=20,
+                )
+                if sub.returncode == 0 and os.path.exists(audio_slice) and os.path.getsize(audio_slice) > 1200 and api_key:
+                    client = Groq(api_key=api_key)
+                    with open(audio_slice, "rb") as af:
+                        tr = client.audio.transcriptions.create(
+                            file=("slice.mp3", af),
+                            model="whisper-large-v3-turbo",
+                            response_format="text",
+                        )
+                    spoken_text = re.sub(r"\s+", " ", str(tr or "").strip())[:900]
+            except Exception as audio_err:
+                logger.warning(f"Downloader caption Whisper slice skipped: {audio_err}")
+
+            # If the video is music/visual with fewer than 5 spoken words and Gemini Flash is configured, inspect 1 frame.
+            gemini_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+            if len(spoken_text.split()) < 5 and gemini_key and not clean_fid.lower().endswith(".mp3"):
+                frame_jpg = os.path.join(tmp_dir, "frame.jpg")
+                try:
+                    import base64
+                    fr = subprocess.run(
+                        [
+                            ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                            "-ss", "2.0", "-i", media_path, "-frames:v", "1",
+                            "-vf", "scale=512:-2:flags=fast_bilinear", "-q:v", "6", frame_jpg,
+                        ],
+                        capture_output=True, text=True, timeout=15,
+                    )
+                    if fr.returncode == 0 and os.path.exists(frame_jpg):
+                        with open(frame_jpg, "rb") as jf:
+                            b64 = base64.b64encode(jf.read()).decode("ascii")
+                        resp = requests.post(
+                            f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}",
+                            json={
+                                "contents": [{
+                                    "parts": [
+                                        {"text": "In 1-2 short factual sentences, describe literally what is happening visually in this video frame without guessing."},
+                                        {"inline_data": {"mime_type": "image/jpeg", "data": b64}},
+                                    ]
+                                }]
+                            },
+                            timeout=8,
+                        )
+                        if resp.status_code == 200:
+                            cands = resp.json().get("candidates") or []
+                            if cands:
+                                parts = cands[0].get("content", {}).get("parts") or []
+                                if parts:
+                                    visual_note = re.sub(r"\s+", " ", str(parts[0].get("text") or "").strip())[:300]
+                except Exception as vis_err:
+                    logger.warning(f"Downloader caption frame check skipped: {vis_err}")
+
+    if not spoken_text and url and is_youtube_url(url):
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        try:
+            fut = pool.submit(fetch_youtube_transcript_words, url)
+            words = fut.result(timeout=2.5)
+            if words:
+                spoken_text = " ".join(w["word"] for w in words[:90])
+        except Exception:
+            spoken_text = ""
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    return spoken_text, visual_note
+
+
 @app.post("/api/downloader/caption")
 async def downloader_caption_api(body: DownloaderCaptionRequest, request: Request):
-    """Generate a ready-to-post social caption and hashtags for a downloaded or shared video."""
+    """Generate a ready-to-post social caption and hashtags grounded in the actual video audio/content."""
     enforce_rate_limit(request, "downloader_caption", max_requests=25, window_seconds=60)
     title = re.sub(r"\s+", " ", (body.title or "").strip())[:240]
     uploader = re.sub(r"\s+", " ", (body.uploader or "").strip())[:100]
     platform = re.sub(r"\s+", " ", (body.platform or "").strip())[:40]
+    description = re.sub(r"\s+", " ", (body.description or "").strip())[:450]
     tone = (body.tone or "punchy").strip()[:40]
     if not title:
         raise HTTPException(400, "Video title is required.")
 
-    transcript_hint = ""
-    if body.url and is_youtube_url(body.url):
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        try:
-            fut = pool.submit(fetch_youtube_transcript_words, body.url)
-            words = fut.result(timeout=2.5)
-            if words:
-                transcript_hint = " ".join(w["word"] for w in words[:80])
-        except Exception:
-            transcript_hint = ""
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+    transcript_hint, visual_hint = await run_in_threadpool(
+        _extract_caption_context_from_media, body.file_id, body.url
+    )
 
     api_key = (os.getenv("GROQ_API_KEY") or "").strip()
     if api_key:
         client = Groq(api_key=api_key)
         prompt = (
-            f"Write a short, scroll-stopping social media post caption ({tone} tone) and 3-4 clean lowercase hashtags "
-            f"for sharing a video on X, TikTok, and YouTube Shorts.\n"
+            f"Write a short, authentic social media post caption ({tone} tone) and 3-4 clean lowercase hashtags "
+            f"for sharing this downloaded video on TikTok, X, and Reels.\n"
+            f"CRITICAL RULE: Base the caption on what is ACTUALLY said or shown in the spoken transcript, description, or visual context below. "
+            f"Do NOT invent events that aren't in the evidence.\n"
             f"Title: {title}\nCreator: {uploader or 'Unknown'}\nPlatform: {platform or 'Video'}\n"
         )
+        if description and description.lower() != title.lower():
+            prompt += f"Post description: {description}\n"
         if transcript_hint:
-            prompt += f"Opening transcript excerpt: {transcript_hint}\n"
+            prompt += f"Spoken dialogue in video: {transcript_hint}\n"
+        if visual_hint:
+            prompt += f"Visual scene: {visual_hint}\n"
         prompt += (
             'Respond ONLY as valid JSON with keys "caption" (under 180 characters, no inline hashtags) '
-            'and "hashtags" (array of 3-4 concise lowercase topic tags such as ["#saas", "#growth", "#shorts"]).'
+            'and "hashtags" (array of 3-4 concise lowercase topic tags such as ["#comedy", "#podcast", "#shorts"]).'
         )
         for model_name in resolve_groq_chat_models(client, env_var="CLIPZ_WRITING_MODEL")[:4]:
             try:

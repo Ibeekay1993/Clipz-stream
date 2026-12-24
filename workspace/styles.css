@@ -479,3 +479,31 @@ a:focus-visible, button:focus-visible {
     .filter-bar input, .filter-bar select { min-width: 0; width: 100%; }
     .ws-root, .panel, .card { max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
 }
+
+.ws-tabs {
+    display: inline-flex;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 10px;
+    background: var(--bg-deep);
+    border: 1px solid var(--hairline);
+}
+.ws-tab {
+    height: 32px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 140ms var(--ease), color 140ms var(--ease);
+}
+.ws-tab.active {
+    background: var(--raised);
+    color: var(--text);
+}
+.ws-tab:hover:not(.active) {
+    color: var(--text);
+}

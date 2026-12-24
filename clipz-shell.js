@@ -24,12 +24,7 @@
     ];
 
     const WORKSPACE_NAV = [
-        { id: "ws-overview", view: "overview", label: "Workspace home", href: "/workspace/?view=overview", icon: ICONS.overview },
-        { id: "ws-inbox", view: "inbox", label: "Content inbox", href: "/workspace/?view=inbox", icon: ICONS.inbox },
-        { id: "ws-drafts", view: "drafts", label: "Draft studio", href: "/workspace/?view=drafts", icon: ICONS.drafts },
-        { id: "ws-planner", view: "planner", label: "Publishing planner", href: "/workspace/?view=planner", icon: ICONS.planner },
-        { id: "ws-media", view: "media", label: "Media studio", href: "/workspace/?view=media", icon: ICONS.media },
-        { id: "ws-connections", view: "connections", label: "Connections", href: "/workspace/?view=connections", icon: ICONS.connections },
+        { id: "ws-saved", view: "inbox", label: "Saved & Drafts", href: "/workspace/", icon: ICONS.drafts },
     ];
 
     const HELP_NAV = [

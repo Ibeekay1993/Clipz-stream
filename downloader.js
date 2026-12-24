@@ -352,9 +352,10 @@ function renderInspectedPreview(media) {
 let currentDownloadedLocalUri = "";
 let currentDownloadedFilename = "";
 let currentDownloadedRemoteUrl = "";
+let currentDownloadedFileId = "";
 let prefetchedCaptionText = "";
 
-async function prefetchDownloadedAiCaption(media) {
+async function prefetchDownloadedAiCaption(media, fileId = "") {
     prefetchedCaptionText = "";
     if (!media) return "";
     try {
@@ -366,13 +367,15 @@ async function prefetchDownloadedAiCaption(media) {
                 uploader: media.uploader || "",
                 platform: media.platform || "",
                 url: media.webpage_url || media.url || "",
+                description: media.description || "",
+                file_id: fileId || currentDownloadedFileId || "",
             }),
         });
         const data = await resp.json().catch(() => ({}));
         if (resp.ok && data.text) {
             prefetchedCaptionText = data.text;
             const textarea = document.getElementById("dl-ai-caption-text");
-            if (textarea && (!textarea.value.trim() || textarea.value === "Writing AI caption...")) {
+            if (textarea && (!textarea.value.trim() || textarea.value === "Writing AI caption..." || textarea.value === "Analyzing video for caption...")) {
                 textarea.value = data.text;
             }
             return data.text;
@@ -390,8 +393,8 @@ async function generateDownloadedAiCaption(force = false) {
         textarea.value = prefetchedCaptionText;
         return;
     }
-    if (!force && textarea.value.trim() && textarea.value !== "Writing AI caption...") return;
-    textarea.value = "Writing AI caption...";
+    if (!force && textarea.value.trim() && textarea.value !== "Writing AI caption..." && textarea.value !== "Analyzing video for caption...") return;
+    textarea.value = "Analyzing video for caption...";
     try {
         const resp = await fetch(`${MODAL_BASE_URL}/api/downloader/caption`, {
             method: "POST",
@@ -401,6 +404,8 @@ async function generateDownloadedAiCaption(force = false) {
                 uploader: currentInspectedMedia.uploader || "",
                 platform: currentInspectedMedia.platform || "",
                 url: currentInspectedMedia.webpage_url || currentInspectedMedia.url || "",
+                description: currentInspectedMedia.description || "",
+                file_id: currentDownloadedFileId || "",
             }),
         });
         const data = await resp.json().catch(() => ({}));
@@ -590,11 +595,12 @@ async function downloadMediaOption(qualityId, btnEl) {
     currentDownloadedLocalUri = "";
     currentDownloadedFilename = "";
     currentDownloadedRemoteUrl = "";
+    currentDownloadedFileId = "";
+    prefetchedCaptionText = "";
     const liveDurEl = document.getElementById("dl-live-duration");
     const liveSec = Number(liveDurEl?.value || 120);
     const captionTa = document.getElementById("dl-ai-caption-text");
     if (captionTa) captionTa.value = "";
-    prefetchDownloadedAiCaption(currentInspectedMedia);
     const mediaTitle = currentInspectedMedia.title || "Video";
     openDownloadModal({
         title: mediaTitle,
@@ -611,6 +617,7 @@ async function downloadMediaOption(qualityId, btnEl) {
                 : window.ClipzAppBridge.isYouTubeUrl(targetUrl)
         );
         const runNativeDownload = async () => {
+            prefetchDownloadedAiCaption(currentInspectedMedia);
             let highestPct = 6;
             const res = await window.ClipzAppBridge.downloadYouTube(
                 targetUrl,
@@ -665,6 +672,12 @@ async function downloadMediaOption(qualityId, btnEl) {
         }
         const dlUrl = data.download_url;
         if (!dlUrl) throw new Error("Server did not return a download link.");
+        currentDownloadedFileId = data.file_id || "";
+        if (data.description) {
+            currentInspectedMedia.description = data.description;
+        }
+        // Now that the server holds the real video file, run Whisper/vision caption analysis in parallel with saving to phone!
+        prefetchDownloadedAiCaption(currentInspectedMedia, currentDownloadedFileId);
         const outFilename = data.filename || "clipz_video.mp4";
         const sizeLabel = data.size_bytes ? ` (${formatBytes(data.size_bytes)})` : "";
 

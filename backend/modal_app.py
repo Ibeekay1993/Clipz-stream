@@ -7,6 +7,7 @@ image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install(
         "ffmpeg",
+        "fonts-dejavu-core",
         "curl",
         "unzip",
         "git",
@@ -42,7 +43,7 @@ image = (
         "&& /usr/local/bin/deno install --allow-scripts=npm:@swc/core,npm:canvas --frozen || true"
     )
     .env({
-        "BUILD_ID": "20261222_v27",
+        "BUILD_ID": "20261224_v28",
         "SUPABASE_URL": "https://tmfpcjbskawwqjsxeoqs.supabase.co",
         "SUPABASE_KEY": "sb_publishable_jIPY8GPLnjhrJVqdmmDvlg_gbVrRxj6",
         "GROQ_API_KEY": os.getenv("GROQ_API_KEY", ""),
@@ -108,7 +109,7 @@ def _ensure_bgutil_pot_server():
     image=image,
     secrets=[modal.Secret.from_name("clipz-secrets")],
     timeout=600,
-    scaledown_window=120,
+    scaledown_window=180,
     cpu=4.0,
     memory=4096,
     max_containers=4,

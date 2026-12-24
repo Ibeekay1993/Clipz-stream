@@ -3,22 +3,29 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <meta name="theme-color" content="#10141a">
-    <meta name="description" content="Clipz Workspace — capture links and notes, draft posts, plan publishing, and send videos to Clipz Studio or Downloader.">
+    <meta name="theme-color" content="#0f1318">
+    <meta name="description" content="Clipz Saved & Drafts — bookmark public video links, write captions with AI, and manage post drafts in one place.">
     <link rel="icon" type="image/png" href="/clipz-logo.png">
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet" href="/clipz-shell.css">
     <link rel="stylesheet" href="./styles.css">
-    <title>Clipz — Workspace</title>
+    <title>Clipz — Saved &amp; Drafts</title>
 </head>
-<body data-clipz-page="ws-overview" data-clipz-title="Workspace">
+<body data-clipz-page="ws-saved" data-clipz-title="Saved & Drafts">
     <main id="clipz-page-root" class="ws-root">
-        <div class="ws-page-head">
-            <h1 id="page-title">Overview</h1>
-            <p class="muted-copy" id="page-subtitle">Capture links, draft posts, and send videos straight to Clipz Studio or Downloader</p>
+        <div class="ws-page-head" style="display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div>
+                <h1 id="page-title">Saved &amp; Drafts</h1>
+                <p class="muted-copy" id="page-subtitle">Bookmark video links, write AI captions, and keep post drafts ready</p>
+            </div>
+            <div class="ws-tabs" id="ws-tabs" role="tablist" aria-label="Workspace sections">
+                <button type="button" class="ws-tab active" data-ws-tab="links">Saved Links</button>
+                <button type="button" class="ws-tab" data-ws-tab="drafts">Drafts &amp; AI Writer</button>
+            </div>
         </div>
         <section id="view" aria-live="polite"></section>
     </main>

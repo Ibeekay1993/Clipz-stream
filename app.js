@@ -13,7 +13,58 @@ let highestJobProgress = 0;
 
 const LAST_RESULTS_KEY = "clipz_last_results_v1";
 const ACTIVE_JOB_KEY = "clipz_active_job_v1";
+const DOWNLOADED_CLIPS_KEY = "clipz_downloaded_clips_v1";
 const LAST_RESULTS_TTL_MS = 24 * 60 * 60 * 1000;
+const DOWNLOADED_CLIPS_TTL_MS = 48 * 60 * 60 * 1000;
+
+function canonicalClipKey(clipUrl) {
+    if (!clipUrl) return '';
+    try {
+        const u = new URL(clipUrl, window.location.origin);
+        u.hash = '';
+        return u.toString();
+    } catch (_e) {
+        return String(clipUrl).split('#')[0];
+    }
+}
+
+function loadDownloadedClipsMap() {
+    try {
+        const raw = JSON.parse(localStorage.getItem(DOWNLOADED_CLIPS_KEY) || "{}");
+        if (!raw || typeof raw !== 'object') return {};
+        const now = Date.now();
+        const cleaned = {};
+        let changed = false;
+        Object.entries(raw).forEach(([k, v]) => {
+            if (v && (now - (v.downloadedAt || 0)) <= DOWNLOADED_CLIPS_TTL_MS) {
+                cleaned[k] = v;
+            } else {
+                changed = true;
+            }
+        });
+        if (changed) localStorage.setItem(DOWNLOADED_CLIPS_KEY, JSON.stringify(cleaned));
+        return cleaned;
+    } catch (_e) {
+        return {};
+    }
+}
+
+function isClipDownloaded(clipUrl) {
+    const key = canonicalClipKey(clipUrl);
+    if (!key) return false;
+    const map = loadDownloadedClipsMap();
+    return Boolean(map[key]);
+}
+
+function markClipDownloaded(clipUrl, filename) {
+    const key = canonicalClipKey(clipUrl);
+    if (!key) return;
+    try {
+        const map = loadDownloadedClipsMap();
+        map[key] = { downloadedAt: Date.now(), filename: filename || 'clip.mp4' };
+        localStorage.setItem(DOWNLOADED_CLIPS_KEY, JSON.stringify(map));
+    } catch (_e) {}
+}
 
 function saveActiveJob(jobId) {
     try {
@@ -1270,12 +1321,23 @@ function renderResults(resultData) {
 
         const card = document.createElement('div');
         card.className = 'clip-card';
+        card.dataset.clipIndex = String(index);
+        card.dataset.clipUrl = clipUrl;
         const hookScoreVal = (Number(clip.viralScore || 0) / 10).toFixed(1);
         const clipTranscriptText = (clip.captions || []).map(c => c.word).join(' ').trim();
         const displayTitle = tidyClipTitle(clipTitle, index);
         const posterUrl = clipPosterUrl(clipUrl);
         const reasonText = clip.viralReason || clip.hookType || 'High-engagement segment';
         const captionLabel = burnCaptionsEnabled ? `Captions: ${selectedCaptionStyle || 'neon'}` : 'No captions';
+        const alreadyDownloaded = isClipDownloaded(clipUrl);
+        const dlControlHtml = alreadyDownloaded
+            ? `<span class="clip-downloaded-badge"><i class="fa-solid fa-circle-check"></i> Downloaded</span>
+               <button type="button" class="btn btn-secondary clip-redownload-btn" onclick="directDownloadClip('${safeClipUrl}', '${escapeHtml(clipTitle)}', this, ${index})">
+                   <i class="fa-solid fa-rotate-right"></i> Re-download
+               </button>`
+            : `<button type="button" class="btn btn-primary" onclick="directDownloadClip('${safeClipUrl}', '${escapeHtml(clipTitle)}', this, ${index})">
+                   <i class="fa-solid fa-download"></i> Download
+               </button>`;
         card.innerHTML = `
             <div class="clip-thumb" onclick="openVideoModal(${index})" role="button" tabindex="0" aria-label="Play clip ${index + 1}">
                 <video src="${safeClipUrl}#t=0.5" poster="${TRANSPARENT_POSTER}" playsinline preload="metadata" muted loop></video>
@@ -1291,9 +1353,9 @@ function renderResults(resultData) {
                     <span class="clip-chip ${burnCaptionsEnabled ? 'is-on' : ''}"><i class="fa-solid fa-closed-captioning"></i> ${escapeHtml(captionLabel)}</span>
                 </div>
                 <div class="clip-actions">
-                    <button type="button" class="btn btn-primary clip-btn-main" onclick="directDownloadClip('${safeClipUrl}', '${escapeHtml(clipTitle)}', this)">
-                        <i class="fa-solid fa-download"></i> Download
-                    </button>
+                    <div class="clip-btn-main" id="clip-dl-slot-${index}">
+                        ${dlControlHtml}
+                    </div>
                     <button type="button" class="btn btn-secondary" onclick="shareClip('${escapeHtml(clipTitle)}', '${safeClipUrl}', ${index})">
                         <i class="fa-solid fa-share-nodes"></i> Share
                     </button>
@@ -1322,8 +1384,69 @@ function renderResults(resultData) {
         clipsGrid.appendChild(card);
     });
 
+    syncDownloadAllButton();
     resultsSection.style.display = 'block';
     resultsSection.scrollIntoView({ behavior: 'smooth' });
+}
+
+function updateClipDownloadedUi(clipUrl, clipTitle) {
+    const canon = canonicalClipKey(clipUrl);
+    if (!canon) return;
+    document.querySelectorAll('.clip-card').forEach((card) => {
+        if (canonicalClipKey(card.dataset.clipUrl) !== canon) return;
+        const idx = card.dataset.clipIndex;
+        const slot = card.querySelector(`#clip-dl-slot-${idx}`) || card.querySelector('.clip-btn-main');
+        if (!slot) return;
+        const safeClipUrl = escapeHtml(clipUrl);
+        const safeTitle = escapeHtml(clipTitle || `Clip ${Number(idx) + 1}`);
+        slot.innerHTML = `
+            <span class="clip-downloaded-badge"><i class="fa-solid fa-circle-check"></i> Downloaded</span>
+            <button type="button" class="btn btn-secondary clip-redownload-btn" onclick="directDownloadClip('${safeClipUrl}', '${safeTitle}', this, ${idx})">
+                <i class="fa-solid fa-rotate-right"></i> Re-download
+            </button>
+        `;
+    });
+    const modalBtn = document.getElementById('modal-download-btn');
+    if (modalBtn && canonicalClipKey(window.currentClipUrl) === canon) {
+        modalBtn.className = 'btn btn-secondary';
+        modalBtn.innerHTML = '<i class="fa-solid fa-rotate-right"></i> Re-download';
+        modalBtn.disabled = false;
+    }
+    syncDownloadAllButton();
+}
+
+function syncDownloadAllButton() {
+    const clips = window.currentClips || [];
+    const btn = document.getElementById('btn-download-all');
+    const redownloadBtn = document.getElementById('btn-redownload-all');
+    if (!btn) return;
+    const total = clips.length;
+    const downloadedCount = clips.filter((clip) => {
+        const rawUrl = clip.clipUrl || clip.clip_url || '';
+        const fullUrl = rawUrl ? (rawUrl.startsWith('/') ? `${MODAL_BASE_URL}${rawUrl}` : rawUrl) : '';
+        return isClipDownloaded(fullUrl);
+    }).length;
+
+    btn.disabled = false;
+    if (total > 0 && downloadedCount === total) {
+        btn.className = 'btn btn-downloaded-all';
+        btn.innerHTML = `<i class="fa-solid fa-circle-check"></i> Downloaded All (${total}/${total})`;
+        if (redownloadBtn) {
+            redownloadBtn.style.display = 'inline-flex';
+            redownloadBtn.disabled = false;
+        }
+    } else if (downloadedCount > 0) {
+        btn.className = 'btn btn-primary';
+        btn.innerHTML = `<i class="fa-solid fa-download"></i> Download remaining (${total - downloadedCount})`;
+        if (redownloadBtn) {
+            redownloadBtn.style.display = 'inline-flex';
+            redownloadBtn.disabled = false;
+        }
+    } else {
+        btn.className = 'btn btn-primary';
+        btn.innerHTML = '<i class="fa-solid fa-download"></i> Download All';
+        if (redownloadBtn) redownloadBtn.style.display = 'none';
+    }
 }
 
 function copyClipUrl(url, btnEl) {
@@ -1447,27 +1570,44 @@ function openClipSocialExport(clipIndex) {
     }
 }
 
-async function downloadAllClips() {
+async function downloadAllClips(forceAll = false) {
     if (!window.currentClips || window.currentClips.length === 0) return;
     const btn = document.getElementById('btn-download-all');
-    const orig = btn ? btn.innerHTML : '';
-    if (btn) btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Downloading...';
+    const redownloadBtn = document.getElementById('btn-redownload-all');
+    const targets = [];
     for (let i = 0; i < window.currentClips.length; i++) {
         const clip = window.currentClips[i];
         const rawUrl = clip.clipUrl || clip.clip_url || '';
         const url = rawUrl.startsWith('/') ? `${MODAL_BASE_URL}${rawUrl}` : rawUrl;
-        const title = clip.title || `Clip_${i + 1}`;
-        const downloaded = await directDownloadClip(url, title, null);
+        if (!url) continue;
+        if (!forceAll && isClipDownloaded(url)) continue;
+        targets.push({ index: i, url, title: clip.title || `Clip_${i + 1}` });
+    }
+    if (targets.length === 0) {
+        syncDownloadAllButton();
+        return;
+    }
+    const activeBtn = forceAll && redownloadBtn ? redownloadBtn : btn;
+    if (btn) btn.disabled = true;
+    if (redownloadBtn) redownloadBtn.disabled = true;
+
+    for (let k = 0; k < targets.length; k++) {
+        const item = targets[k];
+        if (activeBtn) {
+            activeBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Downloading ${k + 1}/${targets.length}...`;
+        }
+        const cardSlotBtn = document.querySelector(`#clip-dl-slot-${item.index} button`);
+        const downloaded = await directDownloadClip(item.url, item.title, cardSlotBtn || null, item.index);
         if (!downloaded) {
-            if (btn) {
-                btn.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Download failed';
-                setTimeout(() => { btn.innerHTML = orig; }, 2500);
+            if (activeBtn) {
+                activeBtn.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Download failed';
+                setTimeout(() => syncDownloadAllButton(), 2500);
             }
             return;
         }
-        await new Promise(r => setTimeout(r, 600));
+        await new Promise(r => setTimeout(r, 450));
     }
-    if (btn) btn.innerHTML = orig;
+    syncDownloadAllButton();
 }
 
 function escapeHtml(text) {
@@ -1530,6 +1670,18 @@ function openVideoModal(clipIndex) {
 
     const durationEl = document.getElementById('timeline-duration');
     if (durationEl) durationEl.innerText = formatClipDuration(duration);
+
+    const modalDlBtn = document.getElementById('modal-download-btn');
+    if (modalDlBtn) {
+        if (isClipDownloaded(url)) {
+            modalDlBtn.className = 'btn btn-secondary';
+            modalDlBtn.innerHTML = '<i class="fa-solid fa-rotate-right"></i> Re-download';
+        } else {
+            modalDlBtn.className = 'btn btn-primary';
+            modalDlBtn.innerHTML = '<i class="fa-solid fa-download"></i> Download';
+        }
+        modalDlBtn.disabled = false;
+    }
 
     const transcriptContainer = document.getElementById('transcript-container');
     if (clip.captions && clip.captions.length > 0) {
@@ -1609,17 +1761,22 @@ function triggerAttachmentDownload(url, filename) {
     }, 1000);
 }
 
-// Download clips without navigating away from the results page.
-async function directDownloadClip(clipUrl, clipTitle, btnEl) {
+// Download clips without navigating away from the results page, and persist Downloaded state per clip.
+async function directDownloadClip(clipUrl, clipTitle, btnEl, clipIndex = null) {
     if (!clipUrl) return false;
     const originalHtml = btnEl ? btnEl.innerHTML : '';
     if (btnEl) {
-        btnEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Downloading...';
+        btnEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
         btnEl.disabled = true;
     }
 
     const safeTitle = (clipTitle || "clipz-video").replace(/[^a-zA-Z0-9_\-]/gi, '_').toLowerCase();
     const downloadUrl = getDirectDownloadUrl(clipUrl, safeTitle);
+
+    const finishSuccess = () => {
+        markClipDownloaded(clipUrl, `${safeTitle}.mp4`);
+        updateClipDownloadedUi(clipUrl, clipTitle);
+    };
 
     if (window.ClipzAppBridge && typeof window.ClipzAppBridge.hasRemoteDownloader === "function" && window.ClipzAppBridge.hasRemoteDownloader()) {
         try {
@@ -1628,18 +1785,12 @@ async function directDownloadClip(clipUrl, clipTitle, btnEl) {
                     btnEl.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${pct}%`;
                 }
             });
-            if (btnEl) {
-                btnEl.innerHTML = '<i class="fa-solid fa-check"></i> Saved';
-                setTimeout(() => {
-                    btnEl.innerHTML = originalHtml;
-                    btnEl.disabled = false;
-                }, 1800);
-            }
+            finishSuccess();
             return true;
         } catch (e) {
             console.error("In-app clip download failed:", e);
             if (btnEl) {
-                btnEl.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Failed';
+                btnEl.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Retry';
                 btnEl.disabled = false;
                 setTimeout(() => { btnEl.innerHTML = originalHtml; }, 2500);
             }
@@ -1652,13 +1803,7 @@ async function directDownloadClip(clipUrl, clipTitle, btnEl) {
             if (!window.ClipzNative.downloadClipFile(downloadUrl, `${safeTitle}.mp4`)) {
                 throw new Error("The Android download could not be started.");
             }
-            if (btnEl) {
-                btnEl.innerHTML = '<i class="fa-solid fa-check"></i> Download started';
-                setTimeout(() => {
-                    btnEl.innerHTML = originalHtml;
-                    btnEl.disabled = false;
-                }, 1800);
-            }
+            finishSuccess();
             return true;
         } catch (e) {
             console.error("Native clip download failed:", e);
@@ -1677,12 +1822,7 @@ async function directDownloadClip(clipUrl, clipTitle, btnEl) {
 
     if (isMobile && (isNativeWebView || /iPhone|iPad|iPod/i.test(userAgent))) {
         triggerAttachmentDownload(downloadUrl, `${safeTitle}.mp4`);
-        setTimeout(() => {
-            if (btnEl) {
-                btnEl.innerHTML = originalHtml;
-                btnEl.disabled = false;
-            }
-        }, 1500);
+        finishSuccess();
         return true;
     }
 
@@ -1701,13 +1841,7 @@ async function directDownloadClip(clipUrl, clipTitle, btnEl) {
             document.body.removeChild(a);
             window.URL.revokeObjectURL(blobUrl);
         }, 1000);
-        if (btnEl) btnEl.innerHTML = '<i class="fa-solid fa-check"></i> Download started';
-        setTimeout(() => {
-            if (btnEl) {
-                btnEl.innerHTML = originalHtml;
-                btnEl.disabled = false;
-            }
-        }, 1800);
+        finishSuccess();
         return true;
     } catch (e) {
         console.error("Clip download failed; keeping the results page open:", e);

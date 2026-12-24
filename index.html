@@ -41,28 +41,45 @@
                     aria-label="Paste a video link"
                 >
                 <div class="hero-launcher-controls">
-                    <select id="hero-quick-mode" class="hero-mode-select" aria-label="Choose action">
-                        <option value="studio">Clip Studio</option>
-                        <option value="download">Download</option>
-                    </select>
+                    <div class="hero-mode-picker" id="hero-mode-picker">
+                        <input type="hidden" id="hero-quick-mode" value="studio">
+                        <button
+                            type="button"
+                            id="hero-mode-trigger"
+                            class="hero-mode-trigger"
+                            aria-haspopup="listbox"
+                            aria-expanded="false"
+                            aria-controls="hero-mode-options"
+                        >
+                            <span class="hero-mode-label">Clip long videos</span>
+                            <svg class="hero-mode-caret" aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <polyline points="6 9 12 15 18 9"></polyline>
+                            </svg>
+                        </button>
+                        <div class="hero-mode-menu" id="hero-mode-options" role="listbox" aria-label="Choose action" hidden>
+                            <div class="hero-mode-option" role="option" tabindex="-1" data-value="studio" aria-selected="true">Clip long videos</div>
+                            <div class="hero-mode-option" role="option" tabindex="-1" data-value="download" aria-selected="false">Download a video</div>
+                        </div>
+                    </div>
                     <button type="submit" class="hero-launcher-btn">Go</button>
                 </div>
             </form>
 
+            <p class="tools-intro">Choose a tool to clip long videos into short clips or download a video</p>
             <section class="tools-grid" aria-label="Tools">
                 <a class="tool-card primary-tool" href="/studio.html">
                     <span class="tool-icon" aria-hidden="true">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
                     </span>
-                    <span class="tool-label">Clip Studio</span>
-                    <span class="tool-hint">Cut &amp; caption</span>
+                    <span class="tool-label">Clip videos</span>
+                    <span class="tool-hint">Long to short</span>
                 </a>
 
                 <a class="tool-card" href="/downloader.html">
                     <span class="tool-icon" aria-hidden="true">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                     </span>
-                    <span class="tool-label">Download</span>
+                    <span class="tool-label">Download video</span>
                     <span class="tool-hint">MP4 &amp; MP3</span>
                 </a>
 
@@ -70,8 +87,8 @@
                     <span class="tool-icon" aria-hidden="true">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
                     </span>
-                    <span class="tool-label">Workspace</span>
-                    <span class="tool-hint">Drafts &amp; post</span>
+                    <span class="tool-label">Saved &amp; Drafts</span>
+                    <span class="tool-hint">Links &amp; copy</span>
                 </a>
             </section>
 
@@ -88,7 +105,80 @@
                 var form = document.getElementById('hero-quick-form');
                 var input = document.getElementById('hero-quick-url');
                 var mode = document.getElementById('hero-quick-mode');
-                if (!form || !input || !mode) return;
+                var picker = document.getElementById('hero-mode-picker');
+                var trigger = document.getElementById('hero-mode-trigger');
+                var menu = document.getElementById('hero-mode-options');
+                if (!form || !input || !mode || !picker || !trigger || !menu) return;
+
+                var options = Array.prototype.slice.call(menu.querySelectorAll('[role="option"]'));
+                var modeLabel = trigger.querySelector('.hero-mode-label');
+
+                function closeModeMenu(returnFocus) {
+                    menu.hidden = true;
+                    trigger.setAttribute('aria-expanded', 'false');
+                    form.classList.remove('mode-menu-open');
+                    if (returnFocus) trigger.focus();
+                }
+
+                function openModeMenu() {
+                    menu.hidden = false;
+                    trigger.setAttribute('aria-expanded', 'true');
+                    form.classList.add('mode-menu-open');
+                    var selected = options.find(function (option) {
+                        return option.dataset.value === mode.value;
+                    }) || options[0];
+                    if (selected) selected.focus();
+                }
+
+                function selectMode(option) {
+                    mode.value = option.dataset.value;
+                    modeLabel.textContent = option.textContent;
+                    options.forEach(function (item) {
+                        item.setAttribute('aria-selected', item === option ? 'true' : 'false');
+                    });
+                    closeModeMenu(true);
+                }
+
+                trigger.addEventListener('click', function () {
+                    if (menu.hidden) openModeMenu();
+                    else closeModeMenu(false);
+                });
+
+                menu.addEventListener('click', function (event) {
+                    var option = event.target.closest('[role="option"]');
+                    if (option) selectMode(option);
+                });
+
+                picker.addEventListener('keydown', function (event) {
+                    var activeIndex = options.indexOf(document.activeElement);
+                    var nextIndex;
+                    if (event.key === 'Escape' && !menu.hidden) {
+                        event.preventDefault();
+                        closeModeMenu(true);
+                    } else if (event.key === 'Tab' && !menu.hidden) {
+                        closeModeMenu(false);
+                    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                        event.preventDefault();
+                        if (menu.hidden) openModeMenu();
+                        else {
+                            var direction = event.key === 'ArrowDown' ? 1 : -1;
+                            nextIndex = (activeIndex + direction + options.length) % options.length;
+                            options[nextIndex].focus();
+                        }
+                    } else if (event.key === 'Home' || event.key === 'End') {
+                        if (menu.hidden) return;
+                        event.preventDefault();
+                        options[event.key === 'Home' ? 0 : options.length - 1].focus();
+                    } else if ((event.key === 'Enter' || event.key === ' ') && !menu.hidden && activeIndex >= 0) {
+                        event.preventDefault();
+                        selectMode(options[activeIndex]);
+                    }
+                });
+
+                document.addEventListener('click', function (event) {
+                    if (!picker.contains(event.target) && !menu.hidden) closeModeMenu(false);
+                });
+
                 form.addEventListener('submit', function (e) {
                     e.preventDefault();
                     var url = input.value.trim();

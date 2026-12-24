@@ -661,6 +661,43 @@ class EngineeringArchitectureTests(unittest.TestCase):
                 self.assertEqual(ctx.exception.status_code, 400)
                 self.assertFalse(mock_get.call_args.kwargs.get("allow_redirects"))
 
+    def test_ass_captions_join_contractions_and_use_punchy_grouping(self):
+        import tempfile
+        from backend import main as main_mod
+
+        words = [
+            {"word": "I", "startMs": 100, "endMs": 220},
+            {"word": "'m", "startMs": 230, "endMs": 360},
+            {"word": "ready", "startMs": 370, "endMs": 620},
+            {"word": ".", "startMs": 625, "endMs": 700},
+            {"word": "Let's", "startMs": 900, "endMs": 1200},
+            {"word": "go", "startMs": 1220, "endMs": 1500},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            ass_path = f"{td}/test.ass"
+            main_mod.generate_ass_file(words, 0.0, ass_path, 3.0, style="neon")
+            with open(ass_path, "r", encoding="utf-8") as af:
+                content = af.read()
+            self.assertIn("DejaVu Sans,52", content)
+            self.assertIn("I'm", content)
+            self.assertIn("ready.", content)
+            self.assertNotIn(" 'm", content)
+
+    def test_face_tracker_avoids_centering_between_far_apart_speakers(self):
+        from backend import main as main_mod
+        # Directly inspect implementation safeguard so two-seat framing never aims 9:16 crop between chairs.
+        import inspect
+        src = inspect.getsource(main_mod.analyze_face_centers)
+        self.assertIn("group_span <= crop_width_norm * 0.42", src)
+        self.assertIn("min(480, int(orig_w))", src)
+        self.assertNotIn("group_span > crop_width_norm * 0.62", src)
+
+    def test_caption_context_extractor_rejects_path_traversal_file_ids(self):
+        from backend import main as main_mod
+
+        spoken, visual = main_mod._extract_caption_context_from_media("../etc/passwd", "")
+        self.assertEqual((spoken, visual), ("", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

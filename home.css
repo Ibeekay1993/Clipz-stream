@@ -125,16 +125,16 @@ body[data-clipz-page="home"] .clipz-content {
 
 /* Minimal SaaS Launchpad Hub */
 .home-hub {
-    padding-top: clamp(24px, 4vh, 40px);
+    padding-top: clamp(10px, 2.5vh, 26px);
     display: grid;
     gap: 0;
 }
 
 .home-hub h1 {
-    margin: 0 0 24px;
-    font-size: clamp(22px, 3.6vw, 36px);
+    margin: 0 0 18px;
+    font-size: clamp(24px, 3.6vw, 36px);
     font-weight: 500;
-    line-height: 1.28;
+    line-height: 1.24;
     letter-spacing: -0.025em;
     color: var(--text);
     text-align: center;
@@ -153,6 +153,9 @@ body[data-clipz-page="home"] .clipz-content {
 }
 .hero-launcher:focus-within {
     border-color: var(--accent-bright);
+}
+.hero-launcher.mode-menu-open {
+    margin-bottom: 90px;
 }
 .hero-launcher input {
     flex: 1;
@@ -174,9 +177,19 @@ body[data-clipz-page="home"] .clipz-content {
     gap: 6px;
     flex-shrink: 0;
 }
-.hero-mode-select {
+.hero-mode-picker {
+    position: relative;
+    width: 154px;
+    flex-shrink: 0;
+}
+.hero-mode-trigger {
+    width: 100%;
     height: 36px;
-    padding: 0 28px 0 11px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
     border-radius: 8px;
     border: 1px solid var(--hairline);
     background-color: var(--raised);
@@ -186,14 +199,72 @@ body[data-clipz-page="home"] .clipz-content {
     font-weight: 500;
     cursor: pointer;
     outline: none;
-    appearance: none;
-    -webkit-appearance: none;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b4becb' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
-    background-repeat: no-repeat;
-    background-position: right 9px center;
 }
-.hero-mode-select:focus-visible {
-    border-color: var(--accent-bright);
+.hero-mode-trigger:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+.hero-mode-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.hero-mode-caret {
+    flex-shrink: 0;
+    color: var(--text-secondary);
+    transition: transform 150ms var(--ease);
+}
+.hero-mode-trigger[aria-expanded="true"] .hero-mode-caret {
+    transform: rotate(180deg);
+}
+.hero-mode-menu {
+    position: absolute;
+    z-index: 20;
+    top: calc(100% + 6px);
+    right: 0;
+    width: 100%;
+    min-width: 176px;
+    display: grid;
+    gap: 2px;
+    padding: 4px;
+    border: 1px solid var(--hairline-strong);
+    border-radius: 10px;
+    background: var(--surface);
+}
+.hero-mode-menu[hidden] {
+    display: none;
+}
+.hero-mode-option {
+    min-height: 36px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    border-radius: 6px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    cursor: pointer;
+    transition: background-color 140ms var(--ease), color 140ms var(--ease);
+}
+.hero-mode-option:hover,
+.hero-mode-option:focus-visible {
+    outline: none;
+    background: var(--raised);
+    color: var(--text);
+}
+.hero-mode-option[aria-selected="true"] {
+    background: var(--accent-soft);
+    color: var(--accent-bright);
+}
+.hero-mode-option[aria-selected="true"]:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+.tools-intro {
+    margin: 22px 0 10px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 1.4;
+    text-align: center;
 }
 .hero-launcher-btn {
     height: 36px;
@@ -217,7 +288,7 @@ body[data-clipz-page="home"] .clipz-content {
 
 /* Single Row of 3 Tool Buttons */
 .tools-grid {
-    margin-top: 26px;
+    margin-top: 0;
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 10px;
@@ -329,15 +400,15 @@ button:focus-visible {
 
 @media (max-width: 560px) {
     body[data-clipz-page="home"] .clipz-content {
-        padding: 16px 14px 28px;
+        padding: 10px 14px 28px;
     }
     .home-hub {
-        padding-top: 18px;
+        padding-top: 6px;
         gap: 0;
     }
     .home-hub h1 {
         font-size: 24px;
-        margin-bottom: 22px;
+        margin-bottom: 18px;
     }
     .hero-launcher {
         flex-direction: column;
@@ -353,16 +424,22 @@ button:focus-visible {
     .hero-launcher-controls {
         width: 100%;
     }
-    .hero-mode-select {
+    .hero-mode-picker {
         flex: 1;
-        height: 36px;
+        width: auto;
+        min-width: 0;
+    }
+    .hero-mode-menu {
+        min-width: 100%;
+    }
+    .tools-intro {
+        margin: 18px 0 10px;
     }
     .hero-launcher-btn {
         padding: 0 20px;
         height: 36px;
     }
     .tools-grid {
-        margin-top: 24px;
         gap: 8px;
     }
     .tool-card {
@@ -378,16 +455,12 @@ button:focus-visible {
     }
     .tool-label {
         font-size: 12.5px;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        white-space: normal;
         max-width: 100%;
     }
     .tool-hint {
         font-size: 10.5px;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        white-space: normal;
         max-width: 100%;
     }
 }
