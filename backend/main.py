@@ -911,13 +911,237 @@ def _friendly_platform_error(raw_msg: str, is_youtube: bool = False) -> str:
     return msg
 
 
+def is_tiktok_url(url: str) -> bool:
+    """Return True only when url targets a legitimate TikTok host."""
+    try:
+        host = (urlsplit(str(url or "").strip()).hostname or "").strip().lower().rstrip(".")
+    except Exception:
+        return False
+    return host == "tiktok.com" or host.endswith(".tiktok.com")
+
+
+def _norm_public_https_url(raw_url: str, base_origin: str = "") -> str:
+    """Normalize and SSRF-validate a public HTTPS media or cover URL."""
+    val = str(raw_url or "").strip()
+    if not val:
+        return ""
+    if val.startswith("/") and base_origin:
+        val = base_origin.rstrip("/") + val
+    if not val.startswith("https://"):
+        return ""
+    try:
+        return validate_public_http_url(val, allow_dns_failure=False)
+    except Exception:
+        return ""
+
+
+MAX_TIKTOK_FALLBACK_BYTES = 512 * 1024 * 1024
+
+
+def _resolve_tiktok_public_api(url: str) -> Optional[dict]:
+    """
+    Resolve public TikTok video metadata & direct CDN MP4 URLs when yt-dlp web
+    scraping receives datacenter geo/classification blocks (e.g. status 10231)
+    on genuinely public, shareable posts. Private/removed posts still fail cleanly.
+    """
+    if not is_tiktok_url(url):
+        return None
+    try:
+        safe_url = validate_public_http_url(url, allow_dns_failure=False)
+        with socket_guard_scope(enabled=True):
+            resp = requests.get(
+                "https://www.tikwm.com/api/",
+                params={"url": safe_url, "hd": "1"},
+                headers={
+                    "User-Agent": (
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                    ),
+                    "Accept": "application/json",
+                },
+                timeout=18,
+                allow_redirects=False,
+            )
+        if resp.status_code != 200:
+            return None
+        payload = resp.json() if resp.content else {}
+    except Exception as exc:
+        logger.warning("TikTok public API fallback failed: %s", exc)
+        return None
+
+    if not isinstance(payload, dict) or payload.get("code") != 0:
+        return None
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return None
+
+    base_origin = "https://www.tikwm.com"
+    hdplay_url = _norm_public_https_url(data.get("hdplay"), base_origin)
+    play_url = _norm_public_https_url(data.get("play"), base_origin)
+    wmplay_url = _norm_public_https_url(data.get("wmplay"), base_origin)
+    music_url = _norm_public_https_url(data.get("music"), base_origin)
+    cover_url = _norm_public_https_url(data.get("origin_cover") or data.get("cover"), base_origin)
+
+    if not (hdplay_url or play_url or wmplay_url):
+        return None
+
+    hd_bytes = int(data.get("hd_size") or data.get("size") or 0) or None
+    sd_bytes = int(data.get("size") or data.get("wm_size") or 0) or None
+    formats = []
+    if hdplay_url:
+        formats.append({
+            "format_id": "hdplay",
+            "url": hdplay_url,
+            "ext": "mp4",
+            "height": 1080,
+            "vcodec": "h264",
+            "acodec": "aac",
+            "filesize": hd_bytes,
+        })
+    if play_url:
+        formats.append({
+            "format_id": "play",
+            "url": play_url,
+            "ext": "mp4",
+            "height": 720 if hdplay_url else 1080,
+            "vcodec": "h264",
+            "acodec": "aac",
+            "filesize": sd_bytes,
+        })
+    if not formats and wmplay_url:
+        formats.append({
+            "format_id": "wmplay",
+            "url": wmplay_url,
+            "ext": "mp4",
+            "height": 720,
+            "vcodec": "h264",
+            "acodec": "aac",
+            "filesize": int(data.get("wm_size") or 0) or None,
+        })
+    formats.append({
+        "format_id": "audio",
+        "url": music_url or play_url or hdplay_url or wmplay_url,
+        "ext": "mp3",
+        "vcodec": "none",
+        "acodec": "mp3",
+        "filesize": None,
+    })
+
+    author = data.get("author") if isinstance(data.get("author"), dict) else {}
+    uploader = str(author.get("unique_id") or author.get("nickname") or "TikTok").strip()
+    raw_title = str(data.get("title") or "").strip()
+    return {
+        "id": str(data.get("id") or ""),
+        "title": raw_title or f"TikTok by @{uploader}",
+        "description": raw_title,
+        "uploader": uploader,
+        "duration": int(float(data.get("duration") or 0)),
+        "thumbnail": cover_url,
+        "webpage_url": safe_url,
+        "extractor": "tiktok:public",
+        "extractor_key": "TikTok",
+        "is_live": False,
+        "formats": formats,
+        "_clipz_tiktok_streams": {
+            "hdplay": hdplay_url,
+            "play": play_url,
+            "wmplay": wmplay_url,
+            "music": music_url,
+        },
+    }
+
+
+def _download_tiktok_public_media(
+    info: dict,
+    dest_path: str,
+    *,
+    quality: str = "best_mp4",
+    start_sec: Optional[float] = None,
+    end_sec: Optional[float] = None,
+) -> str:
+    """Download resolved TikTok public MP4 URL under strict SSRF guards and optionally transcode/trim."""
+    streams = info.get("_clipz_tiktok_streams") if isinstance(info, dict) else None
+    if not isinstance(streams, dict):
+        raise RuntimeError("Missing TikTok stream metadata.")
+
+    if quality in ("720p_mp4", "480p_mp4"):
+        stream_url = streams.get("play") or streams.get("hdplay") or streams.get("wmplay") or ""
+    else:
+        stream_url = streams.get("hdplay") or streams.get("play") or streams.get("wmplay") or ""
+    safe_stream = _norm_public_https_url(stream_url)
+    if not safe_stream:
+        raise RuntimeError("TikTok fallback did not return a valid public HTTPS video stream.")
+
+    is_audio = quality == "audio_mp3"
+    wants_trim = start_sec is not None and end_sec is not None and float(end_sec) > float(start_sec) + 1.0
+    needs_ffmpeg = is_audio or wants_trim
+    os.makedirs(os.path.dirname(dest_path) or ".", exist_ok=True)
+    raw_mp4 = f"{dest_path}.raw.mp4" if needs_ffmpeg else dest_path
+
+    try:
+        total = 0
+        with socket_guard_scope(enabled=True):
+            with requests.get(
+                safe_stream,
+                stream=True,
+                timeout=60,
+                allow_redirects=True,
+                headers={
+                    "User-Agent": (
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                    ),
+                    "Referer": "https://www.tiktok.com/",
+                },
+            ) as resp:
+                resp.raise_for_status()
+                validate_public_http_url(resp.url, allow_dns_failure=False)
+                with open(raw_mp4, "wb") as out_f:
+                    for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                        if not chunk:
+                            continue
+                        total += len(chunk)
+                        if total > MAX_TIKTOK_FALLBACK_BYTES:
+                            raise RuntimeError("TikTok video exceeds maximum 512 MB download cap.")
+                        out_f.write(chunk)
+        if total < 5_000:
+            raise RuntimeError("TikTok stream returned an empty or unreadable file.")
+
+        if needs_ffmpeg:
+            ffmpeg_bin = resolve_media_binary("FFMPEG_BINARY", "ffmpeg")
+            cmd = [ffmpeg_bin, "-y"]
+            if wants_trim:
+                cmd.extend(["-ss", f"{max(0.0, float(start_sec)):.3f}", "-to", f"{float(end_sec):.3f}"])
+            cmd.extend(["-i", raw_mp4])
+            if is_audio:
+                cmd.extend(["-vn", "-acodec", "libmp3lame", "-b:a", "192k", dest_path])
+            else:
+                cmd.extend(["-c", "copy", "-movflags", "+faststart", dest_path])
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True, timeout=120)
+
+        if not os.path.exists(dest_path) or os.path.getsize(dest_path) < 5_000:
+            raise RuntimeError("TikTok media conversion failed to produce an output file.")
+        return dest_path
+    finally:
+        if needs_ffmpeg and os.path.exists(raw_mp4):
+            try:
+                os.remove(raw_mp4)
+            except OSError:
+                pass
+
+
 def _run_yt_dlp_with_fallback(extra_opts: dict, is_youtube: bool, runner, source_url: str = ""):
     """Run yt-dlp inside thread-scoped SSRF guard with PO-Token priority & cookie/TikTok API retries."""
     proxy = (os.getenv("YTDLP_PROXY") or "").strip()
     guard_enabled = not (is_youtube and proxy and proxy.lower() != "dummy")
     pot_ready = is_youtube and _pot_server_alive()
     first_use_cookies = not pot_ready
-    primary_opts = {**_yt_dlp_base_opts(is_youtube=is_youtube, use_cookies=first_use_cookies), **extra_opts}
+    is_tiktok = is_tiktok_url(source_url)
+    primary_impersonate = is_tiktok and _has_curl_cffi()
+    primary_opts = {
+        **_yt_dlp_base_opts(is_youtube=is_youtube, use_cookies=first_use_cookies, impersonate=primary_impersonate),
+        **extra_opts,
+    }
     with socket_guard_scope(enabled=guard_enabled):
         try:
             with yt_dlp.YoutubeDL(primary_opts) as ydl:
@@ -937,8 +1161,16 @@ def _run_yt_dlp_with_fallback(extra_opts: dict, is_youtube: bool, runner, source
                 fallback_opts = {**_yt_dlp_base_opts(is_youtube=True, use_cookies=fallback_use_cookies), **extra_opts}
                 with yt_dlp.YoutubeDL(fallback_opts) as ydl:
                     return runner(ydl)
-            is_tiktok = "tiktok.com" in (source_url or "").lower()
             if is_tiktok:
+                err_low = str(primary_err).lower()
+                # When Chrome TLS impersonation already ran and TikTok still withheld SSR HTML (10231 / classified),
+                # skip repeating the same webpage scrape and hand off immediately to the public API resolver.
+                if primary_impersonate and (
+                    "10231" in err_low
+                    or "comfortable for some audiences" in err_low
+                    or "log in for access" in err_low
+                ):
+                    raise
                 logger.warning("TikTok primary yt-dlp failed (%s); retrying with Chrome impersonate + alt API host...", str(primary_err)[:140])
                 tt_opts = {**_yt_dlp_base_opts(is_youtube=False, use_cookies=False, impersonate=True), **extra_opts}
                 existing_ea = dict(tt_opts.get("extractor_args") or {})
@@ -1107,6 +1339,19 @@ def download_video_ingest(
                 if job_id:
                     push_job_update(job_id, progress=20, current_step="Video imported via fallback provider.")
                 return fb_path
+        elif is_tiktok_url(url):
+            tt_info = _resolve_tiktok_public_api(url)
+            if tt_info:
+                _download_tiktok_public_media(
+                    tt_info,
+                    out_file,
+                    quality="best_mp4",
+                    start_sec=start_sec,
+                    end_sec=end_sec,
+                )
+                if job_id:
+                    push_job_update(job_id, progress=20, current_step="Video import completed successfully.")
+                return out_file
         friendly = _friendly_platform_error(str(exc), is_youtube=is_youtube)
         if is_youtube and friendly != str(exc):
             raise IngestionBlockedError(friendly) from exc
@@ -4010,16 +4255,26 @@ def _inspect_media_sync(url: str) -> dict:
         return cached[0]
 
     is_yt = is_youtube_url(url)
-    info = _run_yt_dlp_with_fallback(
-        {"skip_download": True, "writesubtitles": False, "writeautomaticsub": False, "ignore_no_formats_error": True},
-        is_yt,
-        lambda ydl: ydl.extract_info(url, download=False),
-        source_url=url,
-    )
+    is_tt = is_tiktok_url(url)
+    info = None
+    try:
+        info = _run_yt_dlp_with_fallback(
+            {"skip_download": True, "writesubtitles": False, "writeautomaticsub": False, "ignore_no_formats_error": True},
+            is_yt,
+            lambda ydl: ydl.extract_info(url, download=False),
+            source_url=url,
+        )
+    except Exception:
+        if not is_tt:
+            raise
+    if info and "entries" in info and info["entries"]:
+        info = next((e for e in info["entries"] if e), info)
+    if is_tt and (not info or (not info.get("formats") and not (info.get("is_live") or info.get("live_status") == "is_live"))):
+        tt_fallback = _resolve_tiktok_public_api(url)
+        if tt_fallback:
+            info = tt_fallback
     if not info:
         raise RuntimeError("No downloadable media found at this link.")
-    if "entries" in info and info["entries"]:
-        info = next((e for e in info["entries"] if e), info)
 
     platform = detect_media_platform(url, info.get("extractor_key") or info.get("extractor") or "")
     is_live = bool(info.get("is_live") or info.get("live_status") == "is_live")
@@ -4106,6 +4361,7 @@ def _fetch_media_sync(
     end_sec: Optional[float] = None,
 ) -> dict:
     is_yt = is_youtube_url(url)
+    is_tt = is_tiktok_url(url)
     os.makedirs(DOWNLOADS_DIR, exist_ok=True)
     file_token = f"dl_{uuid.uuid4().hex[:10]}"
     is_audio = quality == "audio_mp3"
@@ -4114,12 +4370,19 @@ def _fetch_media_sync(
     cached = _get_cached_inspect(url)
     info = cached[1] if cached else None
     if info is None:
-        info = _run_yt_dlp_with_fallback(
-            {"skip_download": True, "writesubtitles": False, "writeautomaticsub": False},
-            is_yt,
-            lambda ydl: ydl.extract_info(url, download=False),
-            source_url=url,
-        )
+        try:
+            info = _run_yt_dlp_with_fallback(
+                {"skip_download": True, "writesubtitles": False, "writeautomaticsub": False},
+                is_yt,
+                lambda ydl: ydl.extract_info(url, download=False),
+                source_url=url,
+            )
+        except Exception:
+            if not is_tt:
+                raise
+            info = _resolve_tiktok_public_api(url)
+            if not info:
+                raise
     if info and "entries" in info and info["entries"]:
         info = next((e for e in info["entries"] if e), info)
     if info and info.get("has_drm"):
@@ -4129,7 +4392,15 @@ def _fetch_media_sync(
     target_ext = ".mp3" if is_audio else ".mp4"
     out_file = os.path.join(DOWNLOADS_DIR, f"{file_token}{target_ext}")
 
-    if is_live and info:
+    if isinstance(info, dict) and info.get("_clipz_tiktok_streams"):
+        _download_tiktok_public_media(
+            info,
+            out_file,
+            quality=quality,
+            start_sec=start_sec,
+            end_sec=end_sec,
+        )
+    elif is_live and info:
         cap_h = 480 if quality == "480p_mp4" else (720 if quality == "720p_mp4" else 1080)
         _capture_bounded_live_stream(
             info,
@@ -4183,6 +4454,18 @@ def _fetch_media_sync(
                         os.replace(fb_path, out_file)
                 else:
                     raise
+            elif is_tt:
+                tt_info = _resolve_tiktok_public_api(url)
+                if not tt_info:
+                    raise
+                info = tt_info
+                _download_tiktok_public_media(
+                    tt_info,
+                    out_file,
+                    quality=quality,
+                    start_sec=start_sec,
+                    end_sec=end_sec,
+                )
             else:
                 raise
 

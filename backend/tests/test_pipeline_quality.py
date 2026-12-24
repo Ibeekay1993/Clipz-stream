@@ -698,6 +698,42 @@ class EngineeringArchitectureTests(unittest.TestCase):
         spoken, visual = main_mod._extract_caption_context_from_media("../etc/passwd", "")
         self.assertEqual((spoken, visual), ("", ""))
 
+    def test_tiktok_url_host_validation_and_public_api_fallback(self):
+        from unittest import mock
+        from backend import main as main_mod
+
+        self.assertTrue(main_mod.is_tiktok_url("https://www.tiktok.com/@itsivy.00/video/7720302304653544711"))
+        self.assertTrue(main_mod.is_tiktok_url("https://vm.tiktok.com/ZM123456/"))
+        self.assertFalse(main_mod.is_tiktok_url("https://evil.example/?ref=tiktok.com"))
+
+        fake_payload = {
+            "code": 0,
+            "msg": "success",
+            "data": {
+                "id": "7720302304653544711",
+                "title": "Sample public post #fyp",
+                "duration": 28,
+                "size": 991747,
+                "hd_size": 991747,
+                "hdplay": "https://tiktokcdn.com/video.mp4",
+                "play": "https://tiktokcdn.com/video.mp4",
+                "origin_cover": "https://tiktokcdn.com/cover.jpg",
+                "author": {"unique_id": "itsivy.00"},
+            },
+        }
+        fake_resp = mock.MagicMock(status_code=200, content=b"{}")
+        fake_resp.json.return_value = fake_payload
+        with mock.patch.object(main_mod, "validate_public_http_url", side_effect=lambda u, **k: u):
+            with mock.patch.object(main_mod.requests, "get", return_value=fake_resp) as mget:
+                resolved = main_mod._resolve_tiktok_public_api("https://www.tiktok.com/@itsivy.00/video/7720302304653544711")
+                self.assertIsNotNone(resolved)
+                self.assertEqual(resolved["uploader"], "itsivy.00")
+                self.assertEqual(resolved["_clipz_tiktok_streams"]["hdplay"], "https://tiktokcdn.com/video.mp4")
+                self.assertFalse(mget.call_args.kwargs.get("allow_redirects"))
+
+        # Spoofed HTTP media URL must be stripped safely by SSRF validation.
+        self.assertEqual(main_mod._norm_public_https_url("http://127.0.0.1/video.mp4"), "")
+
 
 if __name__ == "__main__":
     unittest.main()
