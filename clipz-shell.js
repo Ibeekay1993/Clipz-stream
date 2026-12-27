@@ -151,11 +151,17 @@
             <div data-clipz-auth-slot></div>
         `;
 
+        const clipboardSlot = document.createElement("div");
+        clipboardSlot.id = "clipz-global-clipboard-slot";
+        clipboardSlot.className = "clipz-global-clipboard-slot";
+        clipboardSlot.hidden = true;
+
         const content = document.createElement("div");
         content.className = "clipz-content";
         content.appendChild(root);
 
         mainCol.appendChild(topbar);
+        mainCol.appendChild(clipboardSlot);
         mainCol.appendChild(content);
 
         document.body.prepend(backdrop);

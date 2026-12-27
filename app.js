@@ -340,6 +340,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const params = new URLSearchParams(window.location.search);
     const incomingUrl = (params.get('url') || '').trim();
     if (incomingUrl) {
+        window.__clipzStudioActiveUrl = incomingUrl;
         switchTab('youtube');
         const ytInput = document.getElementById('yt-url-input');
         if (ytInput) {
@@ -389,17 +390,29 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 function autoDetectClipboardForStudio() {
-    if (!window.ClipzClipboard || typeof window.ClipzClipboard.checkClipboard !== 'function') return;
+    if (window.ClipzClipboard && typeof window.ClipzClipboard.refreshBanner === 'function') {
+        window.ClipzClipboard.refreshBanner();
+    }
+    if (!window.ClipzClipboard || typeof window.ClipzClipboard.peekClipboard !== 'function') return;
     if (selectedFile) return;
     const step1 = document.getElementById('wizard-step-1');
     if (step1 && !step1.classList.contains('active')) return;
     const ytInput = document.getElementById('yt-url-input');
     if (!ytInput || ytInput.value.trim()) return;
-    window.ClipzClipboard.checkClipboard((found) => {
+    window.ClipzClipboard.peekClipboard({ respectDismissed: true }).then((found) => {
         if (!found || !found.url) return;
+        if (ytInput.value.trim() || (step1 && !step1.classList.contains('active')) || selectedFile) return;
+        try {
+            if (sessionStorage.getItem('clipz_studio_autofill_url_v1') === found.url) return;
+            sessionStorage.setItem('clipz_studio_autofill_url_v1', found.url);
+        } catch (_e) {}
+        window.__clipzStudioActiveUrl = found.url;
         switchTab('youtube');
         ytInput.value = found.url;
         try { onUrlInputChange(found.url); } catch (_e) {}
+        if (typeof window.ClipzClipboard.refreshBanner === 'function') {
+            window.ClipzClipboard.refreshBanner();
+        }
     });
 }
 
@@ -999,6 +1012,7 @@ async function retryFailedAction() {
 }
 
 function backToUpload() {
+    window.__clipzStudioActiveUrl = '';
     pollingToken += 1;
     highestJobProgress = 0;
     clearActiveJob();
@@ -1114,6 +1128,7 @@ async function handleYoutubeSubmit(event) {
     const url = document.getElementById('yt-url-input').value.trim();
     const numClips = parseInt(document.getElementById('clips-count').value) || 3;
     if (!url) return;
+    window.__clipzStudioActiveUrl = url;
 
     const clipDuration = document.getElementById('clip-duration') ? document.getElementById('clip-duration').value : 'auto';
     const aspectRatio = document.getElementById('aspect-ratio') ? document.getElementById('aspect-ratio').value : '9:16';
@@ -1575,7 +1590,11 @@ function renderResults(resultData) {
         ? `${playableClips.length} Ready / ${pendingClips} Processing`
         : `${playableClips.length} Clips`;
     window.currentClips = playableClips;
+    if (resultData.url) window.__clipzStudioActiveUrl = resultData.url;
     saveLastResults({ ...resultData, clips: playableClips });
+    if (window.ClipzClipboard && typeof window.ClipzClipboard.refreshBanner === 'function') {
+        window.ClipzClipboard.refreshBanner();
+    }
 
     playableClips.forEach((clip, index) => {
         const rawClipUrl = clip.clipUrl || clip.clip_url || '';

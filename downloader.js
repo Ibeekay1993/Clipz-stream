@@ -1,10 +1,12 @@
 // Clipz Multi-Platform Video Downloader (AhaTik-inspired)
 const MODAL_BASE_URL = "https://ibeekay1993--clipz-stream-fastapi-app.modal.run";
 const DL_HISTORY_KEY = "clipz_downloader_history_v1";
+const DL_AUTOFILL_LAST_KEY = "clipz_dl_autofill_url_v1";
 
 let currentInspectedMedia = null;
 let downloaderYtServerEnabled = false;
 let downloaderAutoInspectTimer = null;
+let dlInspectInFlight = false;
 
 async function loadDownloaderCapabilities() {
     try {
@@ -53,20 +55,52 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 
 function autoDetectClipboardForDownloader() {
-    if (!window.ClipzClipboard || typeof window.ClipzClipboard.checkClipboard !== "function") return;
+    const hasModalOpen = Boolean(document.getElementById("dl-progress-modal")?.classList.contains("open"));
+    if (window.ClipzClipboard && typeof window.ClipzClipboard.refreshBanner === "function") {
+        window.ClipzClipboard.refreshBanner();
+    }
+    if (!window.ClipzClipboard || typeof window.ClipzClipboard.peekClipboard !== "function") return;
     const input = document.getElementById("dl-url-input");
     if (!input) return;
-    // Don't overwrite a link the user is actively viewing/typing
-    if (input.value.trim() && currentInspectedMedia) return;
-    window.ClipzClipboard.checkClipboard((found) => {
+    // Never overwrite an active/loaded/downloaded video or interrupt a live download modal
+    if (input.value.trim() || currentInspectedMedia || hasModalOpen || dlInspectInFlight) return;
+    window.ClipzClipboard.peekClipboard({ respectDismissed: true }).then((found) => {
         if (!found || !found.url) return;
-        if (input.value.trim() === found.url) return;
+        if (input.value.trim() || currentInspectedMedia || dlInspectInFlight) return;
+        try {
+            if (sessionStorage.getItem(DL_AUTOFILL_LAST_KEY) === found.url) return;
+            sessionStorage.setItem(DL_AUTOFILL_LAST_KEY, found.url);
+        } catch (_e) {}
         input.value = found.url;
         onDlUrlChange();
+        if (typeof window.ClipzClipboard.refreshBanner === "function") {
+            window.ClipzClipboard.refreshBanner();
+        }
         showStatus(`${found.platform} link detected from clipboard — checking formats...`, false, true);
         inspectVideoUrl(found.url);
     });
 }
+
+window.ClipzDownloaderLoadUrl = function loadUrlFromBanner(rawUrl) {
+    const cleanUrl = String(rawUrl || "").trim();
+    if (!cleanUrl) return;
+    closeDownloadModal();
+    try { sessionStorage.setItem(DL_AUTOFILL_LAST_KEY, cleanUrl); } catch (_e) {}
+    const input = document.getElementById("dl-url-input");
+    if (input) {
+        input.value = cleanUrl;
+        onDlUrlChange();
+    }
+    try {
+        const nextQuery = `?url=${encodeURIComponent(cleanUrl)}`;
+        window.history.replaceState(null, "", `/downloader.html${nextQuery}`);
+    } catch (_e) {}
+    if (window.ClipzClipboard && typeof window.ClipzClipboard.refreshBanner === "function") {
+        window.ClipzClipboard.refreshBanner();
+    }
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    inspectVideoUrl(cleanUrl);
+};
 
 function detectPlatformLabel(rawUrl) {
     try {
@@ -200,12 +234,14 @@ function showYouTubeAppNotice() {
 }
 
 async function inspectVideoUrl(url) {
+    dlInspectInFlight = true;
     const btn = document.getElementById("dl-inspect-btn");
     const previewCard = document.getElementById("dl-preview-card");
     if (previewCard) previewCard.style.display = "none";
     const isYt = /(?:youtube\.com|youtu\.be)\//i.test(url);
     const hasNative = window.ClipzAppBridge && window.ClipzAppBridge.isAvailable();
     if (isYt && !hasNative && !downloaderYtServerEnabled) {
+        dlInspectInFlight = false;
         showYouTubeAppNotice();
         return;
     }
@@ -275,9 +311,13 @@ async function inspectVideoUrl(url) {
     } catch (err) {
         showStatus(err.message || "Unable to inspect this video link. Please try again.", true);
     } finally {
+        dlInspectInFlight = false;
         if (btn) {
             btn.disabled = false;
             btn.innerHTML = '<i class="fa-solid fa-magnifying-glass"></i> Fetch Video';
+        }
+        if (window.ClipzClipboard && typeof window.ClipzClipboard.refreshBanner === "function") {
+            window.ClipzClipboard.refreshBanner();
         }
     }
 }
@@ -521,6 +561,9 @@ function openDownloadModal({ title, stage, pct = 5, done = false, error = false,
 
 function closeDownloadModal() {
     document.getElementById("dl-progress-modal")?.classList.remove("open");
+    if (window.ClipzClipboard && typeof window.ClipzClipboard.refreshBanner === "function") {
+        window.ClipzClipboard.refreshBanner();
+    }
 }
 
 async function shareDownloadedMedia(targetApp = "") {
@@ -857,6 +900,10 @@ function renderDownloadHistory() {
             </div>
         `;
         row.querySelector('[data-action="load"]').addEventListener("click", () => {
+            if (typeof window.ClipzDownloaderLoadUrl === "function") {
+                window.ClipzDownloaderLoadUrl(item.url);
+                return;
+            }
             const input = document.getElementById("dl-url-input");
             if (input) {
                 input.value = item.url;
