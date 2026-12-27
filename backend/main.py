@@ -450,42 +450,44 @@ def resolve_media_binary(env_name: str, executable: str) -> str:
     return shutil.which(executable) or executable
 
 def render_quality_args() -> List[str]:
-    """High-throughput HD x264 defaults (ultrafast avoids heavy CPU lookahead while preserving clean detail)."""
-    preset = os.getenv("CLIP_RENDER_PRESET", "ultrafast").strip() or "ultrafast"
-    crf = os.getenv("CLIP_RENDER_CRF", "21").strip() or "21"
+    """HD x264 defaults tuned for sharp social clips (veryfast keeps deblocking/CABAC/B-frames on)."""
+    preset = os.getenv("CLIP_RENDER_PRESET", "veryfast").strip() or "veryfast"
+    crf = os.getenv("CLIP_RENDER_CRF", "19").strip() or "19"
     return [
         "-c:v", "libx264",
         "-preset", preset,
         "-crf", crf,
-        "-tune", "fastdecode",
         "-profile:v", "high",
         "-level", "4.2",
         "-x264-params", "keyint=60:min-keyint=30:scenecut=40",
-        "-maxrate", os.getenv("CLIP_RENDER_MAXRATE", "6M"),
-        "-bufsize", os.getenv("CLIP_RENDER_BUFSIZE", "12M"),
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-maxrate", os.getenv("CLIP_RENDER_MAXRATE", "10M"),
+        "-bufsize", os.getenv("CLIP_RENDER_BUFSIZE", "20M"),
     ]
 
 def quality_frame_filter(crop_x_expr: str = "(in_w-out_w)/2", aspect_ratio: str = "9:16") -> str:
-    """Create a 9:16, 1:1, or 16:9 frame using fast bilinear scaling (avoids heavy CPU unsharp/lanczos bottlenecks)."""
+    """Create a crisp 9:16 (1080x1920), 1:1 (1080x1080), or 16:9 frame using lanczos scaling and subtle sharpening."""
     ratio = (aspect_ratio or "9:16").strip()
     if ratio == "1:1":
         return (
             "setpts=PTS-STARTPTS,"
             f"crop=w='min(iw,ih)':h='min(iw,ih)':x='{crop_x_expr}':y='(ih-oh)/2',"
-            "scale=w='min(1080,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear,"
+            "scale=1080:1080:flags=lanczos,"
+            "unsharp=5:5:0.5:5:5:0.0,"
             "setsar=1"
         )
     if ratio == "16:9":
         return (
             "setpts=PTS-STARTPTS,"
             "crop=w='min(iw,ih*16/9)':h='min(ih,iw*9/16)':x='(iw-ow)/2':y='(ih-oh)/2',"
-            "scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear,"
+            "scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,"
             "setsar=1"
         )
     return (
         "setpts=PTS-STARTPTS,"
         f"crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='{crop_x_expr}':y='(ih-oh)/2',"
-        "scale=w='min(1080,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear,"
+        "scale=1080:1920:flags=lanczos,"
+        "unsharp=5:5:0.5:5:5:0.0,"
         "setsar=1"
     )
 
@@ -1746,7 +1748,7 @@ def download_youtube_section(url: str, out_dir: str, start: float, end: float, i
                 )
 
     extra_opts = {
-        "format": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+        "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
         "merge_output_format": "mp4",
         "final_ext": "mp4",
         "outtmpl": out_file,
@@ -3045,7 +3047,7 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
                 cmd.append("-an")
             cmd.extend([*render_quality_args(), "-movflags", "+faststart", "-pix_fmt", "yuv420p", out])
 
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=420)
         if res.returncode != 0:
             raise Exception(f"{label} FFmpeg transcode failed: {res.stderr[-300:] if res.stderr else 'Unknown error'}")
         validate_rendered_mp4(out, max(0.5, min(total_dur, 1.0)))
@@ -3139,7 +3141,7 @@ def _render_centered_fallback_clip(
             "-vf", basic_filter, *render_quality_args(),
             *audio_args, "-movflags", "+faststart", "-pix_fmt", "yuv420p", out_path,
         ]
-        subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=240)
+        subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=420)
         validate_rendered_mp4(out_path, max(0.5, min(cut_dur, 1.0)))
     finally:
         if os.path.exists(ass_path):

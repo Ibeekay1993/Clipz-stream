@@ -533,16 +533,28 @@ class SsrfAndLiveCaptureTests(unittest.TestCase):
 
 
 class SpeedAndAiModelTests(unittest.TestCase):
-    def test_fast_render_filters_and_preset_avoid_slow_lanczos_unsharp(self):
+    def test_high_quality_render_filters_and_preset_defaults(self):
         from backend.main import quality_frame_filter, render_quality_args, ffmpeg_threads_for_workers
 
-        vf = quality_frame_filter("(in_w-out_w)/2", aspect_ratio="9:16")
-        self.assertIn("flags=bilinear", vf)
-        self.assertNotIn("lanczos", vf)
-        self.assertNotIn("unsharp", vf)
+        vf_9_16 = quality_frame_filter("(in_w-out_w)/2", aspect_ratio="9:16")
+        self.assertIn("scale=1080:1920:flags=lanczos", vf_9_16)
+        self.assertIn("unsharp=5:5:0.5:5:5:0.0", vf_9_16)
+
+        vf_1_1 = quality_frame_filter("(in_w-out_w)/2", aspect_ratio="1:1")
+        self.assertIn("scale=1080:1080:flags=lanczos", vf_1_1)
+        self.assertIn("unsharp=5:5:0.5:5:5:0.0", vf_1_1)
+
+        vf_16_9 = quality_frame_filter("(in_w-out_w)/2", aspect_ratio="16:9")
+        self.assertIn("flags=lanczos", vf_16_9)
+        self.assertNotIn("unsharp", vf_16_9)
 
         args = render_quality_args()
-        self.assertIn("ultrafast", args)
+        self.assertIn("veryfast", args)
+        self.assertIn("19", args)
+        self.assertNotIn("fastdecode", args)
+        self.assertIn("bt709", args)
+        self.assertIn("10M", args)
+        self.assertIn("20M", args)
         self.assertGreaterEqual(ffmpeg_threads_for_workers(4), 1)
 
     def test_validate_rendered_mp4_checks_ftyp_and_moov_without_spawning_ffprobe(self):
