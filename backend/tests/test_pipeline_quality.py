@@ -1019,5 +1019,38 @@ class MotionAndBrollEngineTests(unittest.TestCase):
             self.assertEqual(source_tag, "openverse")
 
 
+class SharePreviewTests(unittest.TestCase):
+    def test_trusted_clip_share_resolves_local_poster_and_blocks_arbitrary_hosts(self):
+        import asyncio
+        from backend import main
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            old_dir = main.CLIPS_DIR
+            main.CLIPS_DIR = tmpdir
+            try:
+                mp4_name = "sample_clip_0.mp4"
+                jpg_name = "sample_clip_0.jpg"
+                with open(os.path.join(tmpdir, mp4_name), "wb") as f:
+                    f.write(b"0000ftypmp42")
+                with open(os.path.join(tmpdir, jpg_name), "wb") as f:
+                    f.write(b"\xff\xd8\xff\xd9")
+
+                v_url, p_url, w, h = main.resolve_trusted_clip_share_urls(f"/clips/{mp4_name}", check_remote_poster=False)
+                self.assertTrue(v_url.endswith(f"/clips/{mp4_name}"))
+                self.assertTrue(p_url.endswith(f"/clips/{jpg_name}"))
+                self.assertEqual((w, h), (1080, 1920))
+
+                resp = asyncio.run(main.share_clip_preview_page(v=f"/clips/{mp4_name}", t='How <Creators> "Win"'))
+                body = resp.body.decode("utf-8")
+                self.assertIn('property="og:image"', body)
+                self.assertIn('property="og:video"', body)
+                self.assertIn("How &lt;Creators&gt; &quot;Win&quot;", body)
+
+                with self.assertRaises(HTTPException):
+                    main.resolve_trusted_clip_share_urls("https://evil.example.com/clip.mp4", check_remote_poster=False)
+            finally:
+                main.CLIPS_DIR = old_dir
+
+
 if __name__ == "__main__":
     unittest.main()

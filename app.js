@@ -1676,7 +1676,7 @@ function renderResults(resultData) {
                     <button type="button" class="btn btn-secondary" onclick="shareClip('${escapeHtml(clipTitle)}', '${safeClipUrl}', ${index})">
                         <i class="fa-solid fa-share-nodes"></i> Share
                     </button>
-                    <button type="button" class="btn btn-secondary" title="Copy link" onclick="copyClipUrl('${safeClipUrl}', this)">
+                    <button type="button" class="btn btn-secondary" title="Copy share link" onclick="copyClipUrl('${safeClipUrl}', this, ${index})">
                         <i class="fa-solid fa-link"></i> Copy link
                     </button>
                 </div>
@@ -1766,9 +1766,22 @@ function syncDownloadAllButton() {
     }
 }
 
-function copyClipUrl(url, btnEl) {
+function buildClipShareUrl(clipUrl, clipTitle) {
+    if (!clipUrl) return 'https://studio.claimspilot.online/studio.html';
+    const origin = (window.location && window.location.origin && /^https:\/\/(studio\.claimspilot\.online|clipzstream\.netlify\.app)$/i.test(window.location.origin))
+        ? window.location.origin
+        : 'https://studio.claimspilot.online';
+    const params = new URLSearchParams({ v: clipUrl });
+    const cleanTitle = String(clipTitle || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (cleanTitle) params.set('t', cleanTitle);
+    return `${origin}/clip?${params.toString()}`;
+}
+
+function copyClipUrl(url, btnEl, clipIndex = null) {
     if (!url) return;
-    navigator.clipboard.writeText(url).then(() => {
+    const clip = typeof clipIndex === 'number' ? (window.currentClips || [])[clipIndex] : null;
+    const shareUrl = buildClipShareUrl(url, clip?.title || '');
+    navigator.clipboard.writeText(shareUrl).then(() => {
         if (btnEl) {
             const orig = btnEl.innerHTML;
             btnEl.innerHTML = '<i class="fa-solid fa-check" style="color: var(--accent);"></i>';
@@ -2252,7 +2265,7 @@ async function sharePreparedVideo(targetApp = '') {
         if (currentShareFile) {
             await navigator.share({ title: currentShareTitle, files: [currentShareFile] });
         } else {
-            await navigator.share({ title: currentShareTitle, url: currentShareUrl });
+            await navigator.share({ title: currentShareTitle, text: currentShareCaption || currentShareTitle, url: buildClipShareUrl(currentShareUrl, currentShareTitle) });
         }
         closePublishModalForce();
     } catch (error) {

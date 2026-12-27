@@ -1,12 +1,13 @@
 from __future__ import annotations
 from collections import OrderedDict
+import html
 import os, re, uuid, time, subprocess, shutil, json, tempfile, requests
 from dataclasses import dataclass, field
 from typing import List, Tuple, Dict, Optional, Any
 from enum import Enum
 import threading
 import copy
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 import logging
 import concurrent.futures
 import yt_dlp
@@ -15,7 +16,7 @@ from yt_dlp.utils import download_range_func
 from fastapi import FastAPI, HTTPException, Request, File, UploadFile, Form, BackgroundTasks, Body
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 from dotenv import load_dotenv
 
@@ -4927,7 +4928,9 @@ async def serve_clip(filename: str, download: bool = False, name: Optional[str] 
 
     if download:
         dl_name = name or filename
-        if not dl_name.lower().endswith(".mp4"):
+        if dl_name.lower().endswith(".mp4"):
+            pass
+        else:
             dl_name += ".mp4"
         safe_dl_name = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', dl_name)
         return FileResponse(
@@ -4939,6 +4942,158 @@ async def serve_clip(filename: str, download: bool = False, name: Optional[str] 
             }
         )
     return FileResponse(path, media_type="image/jpeg" if filename.lower().endswith(".jpg") else "video/mp4")
+
+
+DEFAULT_SHARE_OG_IMAGE = "https://studio.claimspilot.online/og-preview.jpg"
+CLIPZ_MODAL_PUBLIC_BASE = "https://ibeekay1993--clipz-stream-fastapi-app.modal.run"
+
+
+def resolve_trusted_clip_share_urls(clip_url: str, check_remote_poster: bool = True) -> Tuple[str, str, int, int]:
+    """Validate a shared clip URL against local clips/storage hosts and return (video_url, poster_url, img_w, img_h)."""
+    raw = (clip_url or "").strip()
+    if not raw:
+        raise HTTPException(400, "Clip URL is required.")
+
+    # Normalize relative /clips/... path to public HTTPS Modal stream
+    if raw.startswith("/clips/"):
+        raw = f"{CLIPZ_MODAL_PUBLIC_BASE}{raw}"
+
+    parsed = urlsplit(raw)
+    if parsed.scheme != "https":
+        raise HTTPException(400, "Shared clip URL must use HTTPS.")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    modal_host = (urlsplit(CLIPZ_MODAL_PUBLIC_BASE).hostname or "").strip().lower()
+    clean_path = parsed.path or ""
+
+    is_local_modal = host == modal_host and clean_path.startswith("/clips/")
+    if not is_local_modal:
+        raw = validate_allowed_storage_download_url(raw)
+        clean_path = urlsplit(raw).path or ""
+
+    filename = os.path.basename(clean_path)
+    if not filename or ".." in clean_path or not filename.lower().endswith(".mp4"):
+        raise HTTPException(400, "Shared URL must reference an MP4 clip.")
+
+    poster_candidate = re.sub(r"\.mp4$", ".jpg", f"{parsed.scheme}://{parsed.netloc}{clean_path}", flags=re.IGNORECASE)
+    if is_local_modal:
+        local_poster = os.path.join(CLIPS_DIR, re.sub(r"\.mp4$", ".jpg", filename, flags=re.IGNORECASE))
+        if os.path.isfile(local_poster):
+            return raw, poster_candidate, 1080, 1920
+        return raw, DEFAULT_SHARE_OG_IMAGE, 1200, 630
+
+    if check_remote_poster:
+        try:
+            with socket_guard_scope(enabled=True):
+                head_res = requests.head(poster_candidate, allow_redirects=False, timeout=1.5)
+            if head_res.status_code == 200:
+                return raw, poster_candidate, 1080, 1920
+        except Exception:
+            pass
+    return raw, DEFAULT_SHARE_OG_IMAGE, 1200, 630
+
+
+@app.get("/share/clip", response_class=HTMLResponse)
+async def share_clip_preview_page(v: str = "", t: Optional[str] = ""):
+    """Server-rendered watch page with Open Graph & Twitter video/image cards for social link previews."""
+    video_url, poster_url, img_w, img_h = await run_in_threadpool(resolve_trusted_clip_share_urls, v, True)
+    clean_title = re.sub(r"\s+", " ", (t or "").strip())[:96] or "Clipz Vertical Clip"
+    esc_title = html.escape(clean_title, quote=True)
+    esc_desc = html.escape("Watch and download this captioned vertical clip created in Clipz Studio.", quote=True)
+    esc_video = html.escape(video_url, quote=True)
+    esc_poster = html.escape(poster_url, quote=True)
+    share_canonical = f"https://studio.claimspilot.online/clip?{urlencode({'v': video_url, 't': clean_title})}"
+    esc_canonical = html.escape(share_canonical, quote=True)
+    dl_href = html.escape(f"{CLIPZ_MODAL_PUBLIC_BASE}/api/download?{urlencode({'url': video_url, 'name': clean_title})}", quote=True)
+
+    page_html = f"""<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>{esc_title} — Clipz</title>
+    <meta name="description" content="{esc_desc}">
+    <link rel="canonical" href="{esc_canonical}">
+    <link rel="icon" type="image/png" href="https://studio.claimspilot.online/clipz-logo.png">
+    <meta property="og:site_name" content="Clipz">
+    <meta property="og:type" content="video.other">
+    <meta property="og:url" content="{esc_canonical}">
+    <meta property="og:title" content="{esc_title}">
+    <meta property="og:description" content="{esc_desc}">
+    <meta property="og:image" content="{esc_poster}">
+    <meta property="og:image:secure_url" content="{esc_poster}">
+    <meta property="og:image:type" content="image/jpeg">
+    <meta property="og:image:width" content="{img_w}">
+    <meta property="og:image:height" content="{img_h}">
+    <meta property="og:video" content="{esc_video}">
+    <meta property="og:video:secure_url" content="{esc_video}">
+    <meta property="og:video:type" content="video/mp4">
+    <meta property="og:video:width" content="1080">
+    <meta property="og:video:height" content="1920">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="{esc_title}">
+    <meta name="twitter:description" content="{esc_desc}">
+    <meta name="twitter:image" content="{esc_poster}">
+    <style>
+        * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+        body {{
+            min-height: 100vh;
+            background: #0f1318;
+            color: #eef2f6;
+            font: 400 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 24px 16px;
+        }}
+        .wrap {{
+            width: min(420px, 100%);
+            background: #171c23;
+            border: 1px solid rgba(236, 241, 248, 0.12);
+            border-radius: 16px;
+            overflow: hidden;
+            box-shadow: 0 24px 60px rgba(0,0,0,0.45);
+        }}
+        video {{
+            width: 100%;
+            max-height: 70vh;
+            display: block;
+            background: #0b0e12;
+        }}
+        .meta {{ padding: 16px; display: grid; gap: 12px; }}
+        .title {{ font-size: 16px; font-weight: 600; color: #eef2f6; line-height: 1.35; }}
+        .actions {{ display: flex; gap: 8px; flex-wrap: wrap; }}
+        .btn {{
+            flex: 1;
+            min-width: 130px;
+            height: 40px;
+            padding: 0 14px;
+            border-radius: 9px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            text-decoration: none;
+            font-size: 13.5px;
+            font-weight: 600;
+        }}
+        .btn-primary {{ background: #eef2f6; color: #0b0e12; }}
+        .btn-secondary {{ background: #202630; color: #eef2f6; border: 1px solid rgba(236,241,248,0.14); }}
+    </style>
+</head>
+<body>
+    <main class="wrap">
+        <video src="{esc_video}" poster="{esc_poster}" controls playsinline preload="metadata"></video>
+        <div class="meta">
+            <h1 class="title">{esc_title}</h1>
+            <div class="actions">
+                <a class="btn btn-primary" href="{dl_href}" download>Download MP4</a>
+                <a class="btn btn-secondary" href="https://studio.claimspilot.online/studio.html">Open Clipz Studio</a>
+            </div>
+        </div>
+    </main>
+</body>
+</html>"""
+    return HTMLResponse(content=page_html, headers={"Cache-Control": "public, max-age=300"})
 
 @app.get("/api/download")
 async def download_clip_endpoint(url: str, name: Optional[str] = "clip"):
