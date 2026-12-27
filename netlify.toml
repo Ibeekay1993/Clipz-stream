@@ -17,6 +17,12 @@
     Content-Disposition = 'attachment; filename="Clipz-Android.apk"'
 
 [[headers]]
+  for = "/robots.txt"
+  [headers.values]
+    Content-Type = "text/plain; charset=utf-8"
+    Cache-Control = "public, max-age=3600"
+
+[[headers]]
   for = "/og-preview.jpg"
   [headers.values]
     Content-Type = "image/jpeg"
