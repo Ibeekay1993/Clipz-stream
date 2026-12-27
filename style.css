@@ -981,11 +981,67 @@ select.form-input {
     margin-bottom: var(--space-4);
 }
 
+.error-card.error-card-app {
+    background: var(--bg-surface);
+    border-color: rgba(94, 194, 133, 0.35);
+}
+
 .error-icon {
     color: var(--error);
     font-size: 1.25rem;
     flex-shrink: 0;
     margin-top: 1px;
+}
+
+.error-card.error-card-app .error-icon {
+    color: var(--accent, #5ec285);
+}
+
+.youtube-capability-note {
+    margin-top: 12px;
+    padding: 12px 14px;
+    border-radius: var(--radius-md);
+    background: var(--bg-inset, #12161d);
+    border: 1px solid rgba(94, 194, 133, 0.35);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+.yt-note-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: rgba(63, 166, 104, 0.14);
+    border: 1px solid rgba(94, 194, 133, 0.32);
+    color: var(--accent, #5ec285);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    font-size: 0.9rem;
+}
+.yt-note-copy {
+    flex: 1 1 220px;
+    min-width: 0;
+    display: grid;
+    gap: 2px;
+}
+.yt-note-copy strong {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+.yt-note-copy span {
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    color: var(--text-secondary);
+}
+.yt-note-btn {
+    padding: 8px 14px;
+    font-size: 0.8125rem;
+    white-space: nowrap;
 }
 
 .error-content {

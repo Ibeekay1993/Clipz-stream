@@ -83,9 +83,17 @@
                         <div id="yt-search-status" class="text-caption" style="display: none; margin-bottom: 8px;"></div>
                         <div id="yt-search-results" class="yt-search-results"></div>
                     </div>
-                    <div class="youtube-capability-note" id="youtube-capability-note" style="display: none; margin-top: 12px;">
-                        <span>YouTube import is limited on this server. Upload an MP4 for reliable clipping.</span>
-                        <button type="button" class="btn btn-primary" style="padding: 6px 12px; font-size: 0.8125rem;" onclick="switchTab('file')">Use Upload</button>
+                    <div class="youtube-capability-note" id="youtube-capability-note" style="display: none;">
+                        <div class="yt-note-icon" aria-hidden="true">
+                            <i class="fa-solid fa-download"></i>
+                        </div>
+                        <div class="yt-note-copy">
+                            <strong>Kindly download the app</strong>
+                            <span>YouTube links run free inside the Clipz Android app. Here on the web, upload an MP4 or paste a TikTok, Instagram, X, Facebook, Twitch, or Kick link.</span>
+                        </div>
+                        <a href="/clipz-android.apk" download="Clipz-Android.apk" class="btn btn-primary yt-note-btn">
+                            <i class="fa-solid fa-download"></i> Download App
+                        </a>
                     </div>
                 </div>
 
@@ -371,7 +379,9 @@
                         <pre id="error-details-text"></pre>
                     </details>
                     <div class="error-actions">
-                        <a class="btn btn-primary" id="error-apk-btn" href="/clipz-android.apk" download="Clipz-Android.apk" style="display: none;">Get Android App</a>
+                        <a class="btn btn-primary" id="error-apk-btn" href="/clipz-android.apk" download="Clipz-Android.apk" style="display: none;">
+                            <i class="fa-solid fa-download"></i> Download App
+                        </a>
                         <button type="button" class="btn btn-primary" id="error-retry-btn" onclick="retryFailedAction()">Retry</button>
                         <button type="button" class="btn btn-secondary" onclick="backToUpload()">Back to upload</button>
                     </div>

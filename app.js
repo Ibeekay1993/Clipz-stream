@@ -588,18 +588,29 @@ async function loadBackendCapabilities() {
         if (!response.ok) return;
         const capabilities = await response.json();
         clipzYoutubeServerEnabled = Boolean(capabilities.youtube_server_enabled);
-        const note = document.getElementById('youtube-capability-note');
         const ytButton = document.getElementById('tab-youtube-btn');
         if (capabilities.youtube_link_import_enabled === false) {
-            if (note) note.style.display = 'flex';
             if (ytButton) ytButton.classList.add('limited');
             switchTab('file');
         } else {
-            if (note) note.style.display = 'none';
             if (ytButton) ytButton.classList.remove('limited');
         }
+        const currentYtInput = document.getElementById('yt-url-input')?.value?.trim() || '';
+        updateStudioYouTubeNotice(currentYtInput);
     } catch (err) {
         console.warn('Capability check failed:', err);
+    }
+}
+
+function updateStudioYouTubeNotice(rawUrl) {
+    const note = document.getElementById('youtube-capability-note');
+    if (!note) return;
+    const hasNative = Boolean(window.ClipzAppBridge && window.ClipzAppBridge.isAvailable());
+    const ytId = extractYoutubeId(rawUrl);
+    if (!hasNative && Boolean(ytId) && !clipzYoutubeServerEnabled) {
+        note.style.display = 'flex';
+    } else {
+        note.style.display = 'none';
     }
 }
 
@@ -804,7 +815,12 @@ function extractYoutubeId(url) {
 
 async function onUrlInputChange(event) {
     const url = typeof event === 'string' ? event : (event && event.target ? event.target.value.trim() : '');
-    if (!url) return;
+    updateStudioYouTubeNotice(url);
+    if (!url) {
+        const card = document.getElementById('video-ingest-card');
+        if (card) card.style.display = 'none';
+        return;
+    }
     const ytId = extractYoutubeId(url);
     const card = document.getElementById('video-ingest-card');
     if (!ytId) {
@@ -932,25 +948,40 @@ function showError(msg, opts) {
     hideProgress();
     setProcessingState(false);
     const raw = String(msg || '').trim();
+    const lowerRaw = raw.toLowerCase();
+    const isYtWebBlock = !window.ClipzNative && (
+        Boolean(opts && opts.showApk) ||
+        lowerRaw.includes('youtube blocked') ||
+        lowerRaw.includes('sign in to confirm') ||
+        lowerRaw.includes('bot check') ||
+        lowerRaw.includes('ytdlp_cookies') ||
+        lowerRaw.includes('youtube links run free inside the clipz android app')
+    );
     const friendly = normalizeErrorMessage(raw);
+    const errorCard = document.getElementById('error-card');
+    if (errorCard) {
+        errorCard.classList.toggle('error-card-app', isYtWebBlock);
+        errorCard.style.display = 'flex';
+    }
     const titleEl = document.querySelector('#error-card .error-title');
     if (titleEl) {
-        titleEl.textContent = (opts && opts.title) ? opts.title : 'Something went wrong';
+        titleEl.textContent = (opts && opts.title)
+            ? opts.title
+            : (isYtWebBlock ? 'Kindly download the app' : 'Something went wrong');
     }
     const iconEl = document.querySelector('#error-card .error-icon i');
     if (iconEl) {
-        iconEl.className = (opts && opts.showApk && !window.ClipzNative)
-            ? 'fa-solid fa-mobile-screen-button'
+        iconEl.className = isYtWebBlock
+            ? 'fa-solid fa-download'
             : 'fa-solid fa-triangle-exclamation';
     }
-    document.getElementById('error-card').style.display = 'flex';
     document.getElementById('error-message').innerText = friendly;
 
     // Keep the real technical reason one tap away so catch-all errors are never a dead end
     const details = document.getElementById('error-details');
     const detailsText = document.getElementById('error-details-text');
     if (details && detailsText) {
-        const showDetails = Boolean(raw && raw !== friendly);
+        const showDetails = Boolean(!isYtWebBlock && raw && raw !== friendly);
         details.style.display = showDetails ? 'block' : 'none';
         details.open = false;
         detailsText.textContent = showDetails ? raw.replace(/\s+/g, ' ').slice(0, 800) : '';
@@ -958,9 +989,9 @@ function showError(msg, opts) {
     if (raw) console.warn('[Clipz] error:', raw);
 
     const retryBtn = document.getElementById('error-retry-btn');
-    if (retryBtn) retryBtn.style.display = (opts && opts.hideRetry) ? 'none' : '';
+    if (retryBtn) retryBtn.style.display = ((opts && opts.hideRetry) || isYtWebBlock) ? 'none' : '';
     const apkBtn = document.getElementById('error-apk-btn');
-    if (apkBtn) apkBtn.style.display = (opts && opts.showApk && !window.ClipzNative) ? 'inline-flex' : 'none';
+    if (apkBtn) apkBtn.style.display = isYtWebBlock ? 'inline-flex' : 'none';
     window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -1035,7 +1066,7 @@ function normalizeErrorMessage(msg) {
     const text = String(msg || "");
     const lower = text.toLowerCase();
     if (text.includes("Sign in to confirm") || lower.includes("bot check") || lower.includes("ytdlp_cookies") || lower.includes("youtube blocked this server")) {
-        return "YouTube blocked the cloud import for this link. Try again, use the Clipz Android app (downloads on your phone), or upload the video file.";
+        return "Kindly download the Clipz Android app to process YouTube links free on your phone. On the web, upload the video file directly or use TikTok, Instagram, X, Facebook, Twitch, or Kick.";
     }
     if (
         lower.includes("no clips could be rendered") ||
@@ -1143,8 +1174,8 @@ async function handleYoutubeSubmit(event) {
     const isYt = /(?:youtube\.com|youtu\.be)\//i.test(url);
     if (!onDevicePreferred && isYt && (!WEB_YOUTUBE_CLOUD_IMPORT || !clipzYoutubeServerEnabled)) {
         showError(
-            "Commercial tools like Vizard and OpusClip pay for rotating proxies out of paid monthly plans. To keep Clipz 100% free, YouTube links run on your phone inside the Clipz Android app. On the web, upload the video file directly or paste a TikTok, Instagram, X, Facebook, Twitch, or Kick link.",
-            { title: "Use the Clipz Android App for YouTube", hideRetry: true, showApk: true }
+            "YouTube links run free inside the Clipz Android app on your phone. On the web, upload your video file or paste a TikTok, Instagram, X, Facebook, Twitch, or Kick link.",
+            { title: "Kindly download the app", hideRetry: true, showApk: true }
         );
         return;
     }

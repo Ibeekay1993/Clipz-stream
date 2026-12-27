@@ -14,6 +14,7 @@ async function loadDownloaderCapabilities() {
         if (!resp.ok) return;
         const caps = await resp.json();
         downloaderYtServerEnabled = Boolean(caps.youtube_server_enabled || caps.pot_provider_enabled);
+        onDlUrlChange();
     } catch (_e) {}
 }
 
@@ -127,12 +128,20 @@ function onDlUrlChange() {
     const pill = document.getElementById("dl-detected-pill");
     const text = document.getElementById("dl-detected-text");
     if (!input || !pill || !text) return;
-    const platform = detectPlatformLabel(input.value);
+    const rawVal = input.value.trim();
+    const platform = detectPlatformLabel(rawVal);
     if (platform) {
         text.textContent = `${platform} link detected`;
         pill.style.display = "inline-flex";
     } else {
         pill.style.display = "none";
+    }
+    const isYt = /(?:youtube\.com|youtu\.be)\//i.test(rawVal);
+    const hasNative = Boolean(window.ClipzAppBridge && window.ClipzAppBridge.isAvailable());
+    if (isYt && !hasNative && !downloaderYtServerEnabled) {
+        showYouTubeAppNotice();
+    } else {
+        hideYouTubeAppNotice();
     }
 }
 
@@ -151,11 +160,11 @@ async function pasteFromClipboard() {
 }
 
 function showStatus(message, isError = false, loading = false) {
+    hideYouTubeAppNotice();
     const box = document.getElementById("dl-status-box");
     const icon = document.getElementById("dl-status-icon");
     const text = document.getElementById("dl-status-text");
     if (!box || !icon || !text) return;
-    document.getElementById("dl-apk-cta")?.remove();
     box.style.display = "flex";
     box.classList.toggle("error", isError);
     if (loading) {
@@ -212,25 +221,27 @@ async function handleInspectSubmit(event) {
     await inspectVideoUrl(url);
 }
 
+function hideYouTubeAppNotice() {
+    const notice = document.getElementById("dl-app-notice");
+    if (notice) notice.style.display = "none";
+}
+
 function showYouTubeAppNotice() {
+    hideStatus();
+    const notice = document.getElementById("dl-app-notice");
+    if (notice) {
+        notice.style.display = "flex";
+        return;
+    }
     const box = document.getElementById("dl-status-box");
     const icon = document.getElementById("dl-status-icon");
     const text = document.getElementById("dl-status-text");
     if (!box || !icon || !text) return;
-    document.getElementById("dl-apk-cta")?.remove();
     box.style.display = "flex";
     box.classList.remove("error");
-    icon.className = "fa-solid fa-mobile-screen-button";
-    icon.style.color = "var(--accent, #6ec932)";
-    text.textContent = "YouTube downloads run free inside the Clipz Android app (using your phone's connection instead of paid proxy servers). TikTok, Instagram, X, Facebook, Twitch, and Kick links work directly here on the web.";
-    const cta = document.createElement("a");
-    cta.id = "dl-apk-cta";
-    cta.href = "/clipz-android.apk";
-    cta.download = "Clipz-Android.apk";
-    cta.className = "btn btn-primary";
-    cta.style.cssText = "margin-top:10px;display:inline-flex;align-items:center;gap:8px;padding:10px 16px;border-radius:8px;font-weight:600;text-decoration:none;";
-    cta.innerHTML = '<i class="fa-solid fa-download"></i> Download Clipz Android App (.apk)';
-    box.insertAdjacentElement("afterend", cta);
+    icon.className = "fa-solid fa-download";
+    icon.style.color = "var(--accent, #5ec285)";
+    text.textContent = "Kindly download the app — YouTube links run free in the Clipz Android app.";
 }
 
 async function inspectVideoUrl(url) {
@@ -309,7 +320,11 @@ async function inspectVideoUrl(url) {
             savedAt: Date.now()
         });
     } catch (err) {
-        showStatus(err.message || "Unable to inspect this video link. Please try again.", true);
+        if (isYt && !window.ClipzNative) {
+            showYouTubeAppNotice();
+        } else {
+            showStatus(err.message || "Unable to inspect this video link. Please try again.", true);
+        }
     } finally {
         dlInspectInFlight = false;
         if (btn) {

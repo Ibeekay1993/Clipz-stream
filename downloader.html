@@ -166,6 +166,63 @@
             color: var(--danger);
         }
 
+        /* Friendly App Download Prompt (YouTube on Web) */
+        .dl-app-notice {
+            display: none;
+            margin-top: 16px;
+            padding: 14px 16px;
+            border-radius: 12px;
+            background: var(--surface);
+            border: 1px solid var(--accent-border);
+            align-items: center;
+            justify-content: space-between;
+            gap: 14px;
+            flex-wrap: wrap;
+        }
+        .dl-app-notice-main {
+            display: flex;
+            align-items: flex-start;
+            gap: 12px;
+            min-width: 0;
+            flex: 1 1 260px;
+        }
+        .dl-app-notice-icon {
+            width: 34px;
+            height: 34px;
+            border-radius: 9px;
+            background: var(--accent-soft);
+            border: 1px solid var(--accent-border);
+            color: var(--accent-bright);
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            font-size: 14px;
+        }
+        .dl-app-notice-copy {
+            display: grid;
+            gap: 3px;
+            min-width: 0;
+        }
+        .dl-app-notice-copy strong {
+            font-size: 14px;
+            font-weight: 600;
+            color: var(--text);
+        }
+        .dl-app-notice-copy span {
+            font-size: 13px;
+            line-height: 1.45;
+            color: var(--text-secondary);
+        }
+        .dl-app-notice-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            text-decoration: none;
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+
         /* Preview Card */
         .dl-preview-card {
             display: none;
@@ -480,6 +537,22 @@
         <div class="dl-status-box" id="dl-status-box">
             <i id="dl-status-icon" class="fa-solid fa-spinner fa-spin"></i>
             <span id="dl-status-text">Inspecting video link</span>
+        </div>
+
+        <div class="dl-app-notice" id="dl-app-notice" role="status" aria-live="polite">
+            <div class="dl-app-notice-main">
+                <span class="dl-app-notice-icon" aria-hidden="true">
+                    <i class="fa-solid fa-download"></i>
+                </span>
+                <div class="dl-app-notice-copy">
+                    <strong>Kindly download the app</strong>
+                    <span>YouTube links run free inside the Clipz Android app using your phone's connection. On the web, TikTok, Instagram, X, Facebook, Twitch, and Kick links work directly.</span>
+                </div>
+            </div>
+            <a href="/clipz-android.apk" download="Clipz-Android.apk" class="btn btn-primary dl-app-notice-btn" id="dl-apk-cta">
+                <i class="fa-solid fa-download"></i>
+                <span>Download App</span>
+            </a>
         </div>
 
         <section class="dl-preview-card" id="dl-preview-card">
