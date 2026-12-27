@@ -9,6 +9,7 @@ let burnCaptionsEnabled = true;
 let selectedCaptionStyle = 'neon';
 let selectedBrandLogoId = '';
 let selectedBrandAccent = '';
+let selectedBrollId = '';
 let isProcessingJob = false;
 let retryLastAction = null;
 let highestJobProgress = 0;
@@ -26,13 +27,127 @@ function readStudioOptions() {
     const accentOn = Boolean(document.getElementById('brand-accent-enabled')?.checked);
     const accentHex = document.getElementById('brand-accent-input')?.value || '#5EC285';
     const brandAccent = accentOn ? accentHex : '';
+    const motionEffect = document.getElementById('motion-effect')?.value || 'kinetics';
+    const brollMode = document.getElementById('broll-mode')?.value || 'off';
+    const brollTopic = (document.getElementById('broll-topic-input')?.value || '').trim();
     selectedBrandAccent = brandAccent;
     return {
         trimMode,
         subtitleLanguage,
         brandLogoId: selectedBrandLogoId || '',
         brandAccent,
+        motionEffect,
+        brollMode,
+        brollTopic,
+        brollId: selectedBrollId || '',
     };
+}
+
+function initStudioMotionAndBroll() {
+    const modeSel = document.getElementById('broll-mode');
+    const customRow = document.getElementById('broll-custom-row');
+    const uploadBtn = document.getElementById('broll-upload-btn');
+    const clearBtn = document.getElementById('broll-clear-btn');
+    const fileInput = document.getElementById('broll-file-input');
+    const statusEl = document.getElementById('broll-upload-status');
+    const topicInput = document.getElementById('broll-topic-input');
+
+    const syncRowVisibility = () => {
+        if (!modeSel || !customRow) return;
+        const mode = modeSel.value || 'off';
+        customRow.style.display = mode === 'off' ? 'none' : 'block';
+        if (statusEl && !selectedBrollId) {
+            statusEl.style.color = 'var(--text-muted, #9aa4b2)';
+            statusEl.textContent = mode === 'custom'
+                ? 'Type a topic or upload your own clip/photo'
+                : 'Auto-matches each clip topic (optional upload)';
+        }
+    };
+
+    if (modeSel) {
+        modeSel.addEventListener('change', syncRowVisibility);
+        syncRowVisibility();
+    }
+
+    if (clearBtn) {
+        clearBtn.addEventListener('click', () => {
+            selectedBrollId = '';
+            if (fileInput) fileInput.value = '';
+            clearBtn.style.display = 'none';
+            if (uploadBtn) uploadBtn.textContent = 'Upload MP4/JPG';
+            syncRowVisibility();
+        });
+    }
+
+    if (uploadBtn && fileInput) {
+        uploadBtn.addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', async () => {
+            const file = fileInput.files && fileInput.files[0];
+            if (!file) return;
+            const isVideo = /\.(mp4|mov|webm|m4v)$/i.test(file.name) || (file.type || '').startsWith('video/');
+            const maxBytes = isVideo ? 40 * 1024 * 1024 : 8 * 1024 * 1024;
+            if (file.size > maxBytes) {
+                if (statusEl) {
+                    statusEl.style.color = '#f87171';
+                    statusEl.textContent = isVideo ? 'Video B-Roll must be under 40 MB' : 'Image B-Roll must be under 8 MB';
+                }
+                fileInput.value = '';
+                return;
+            }
+            const prevBtnText = uploadBtn.textContent;
+            uploadBtn.disabled = true;
+            uploadBtn.textContent = 'Uploading...';
+            if (statusEl) {
+                statusEl.style.color = 'var(--text-muted, #9aa4b2)';
+                statusEl.textContent = 'Uploading cutaway media...';
+            }
+            try {
+                const fd = new FormData();
+                fd.append('file', file);
+                const resp = await fetch(`${MODAL_BASE_URL}/api/broll/upload`, {
+                    method: 'POST',
+                    headers: getAuthHeaders(),
+                    body: fd,
+                });
+                const rawText = await resp.text();
+                let data = {};
+                try { data = JSON.parse(rawText); } catch (_e) {}
+                if (!resp.ok || !data.broll_id) {
+                    throw new Error(data.detail || rawText || 'Upload failed');
+                }
+                selectedBrollId = data.broll_id;
+                uploadBtn.textContent = 'Replace media';
+                if (clearBtn) clearBtn.style.display = 'inline-flex';
+                if (modeSel && modeSel.value === 'off') {
+                    modeSel.value = 'custom';
+                    syncRowVisibility();
+                }
+                if (statusEl) {
+                    statusEl.style.color = '#5EC285';
+                    const shortName = file.name.length > 26 ? `${file.name.slice(0, 23)}...` : file.name;
+                    statusEl.textContent = `Attached: ${shortName} (${data.kind || 'media'})`;
+                }
+            } catch (err) {
+                uploadBtn.textContent = prevBtnText;
+                if (statusEl) {
+                    statusEl.style.color = '#f87171';
+                    statusEl.textContent = err?.message || 'Could not upload B-Roll media';
+                }
+            } finally {
+                uploadBtn.disabled = false;
+                fileInput.value = '';
+            }
+        });
+    }
+
+    if (topicInput && modeSel) {
+        topicInput.addEventListener('input', () => {
+            if (topicInput.value.trim() && modeSel.value === 'off') {
+                modeSel.value = 'custom';
+                syncRowVisibility();
+            }
+        });
+    }
 }
 
 function saveBrandKitState(logoId, previewUrl, accentEnabled, accentHex) {
@@ -221,6 +336,7 @@ document.addEventListener('DOMContentLoaded', () => {
     initializeAuth();
     loadBackendCapabilities();
     initBrandKitListeners();
+    initStudioMotionAndBroll();
     const params = new URLSearchParams(window.location.search);
     const incomingUrl = (params.get('url') || '').trim();
     if (incomingUrl) {
@@ -1061,6 +1177,10 @@ async function handleYoutubeSubmit(event) {
                 subtitle_language: opts.subtitleLanguage,
                 brand_logo_id: opts.brandLogoId,
                 brand_accent: opts.brandAccent,
+                motion_effect: opts.motionEffect,
+                broll_mode: opts.brollMode,
+                broll_topic: opts.brollTopic,
+                broll_id: opts.brollId,
                 live_duration_sec: liveDurationSec,
                 user_id: getCurrentUserId()
             })
@@ -1110,6 +1230,10 @@ async function handleFileUploadSubmit() {
         formData.append("subtitle_language", opts.subtitleLanguage);
         formData.append("brand_logo_id", opts.brandLogoId);
         formData.append("brand_accent", opts.brandAccent);
+        formData.append("motion_effect", opts.motionEffect);
+        formData.append("broll_mode", opts.brollMode);
+        formData.append("broll_topic", opts.brollTopic);
+        formData.append("broll_id", opts.brollId);
         if (getCurrentUserId()) formData.append("user_id", getCurrentUserId());
 
         const response = await fetch(`${MODAL_BASE_URL}/api/upload`, {
@@ -1333,6 +1457,10 @@ async function autoSubmitRenderJob(resultData) {
                 subtitle_language: resultData.subtitle_language || opts.subtitleLanguage,
                 brand_logo_id: resultData.brand_logo_id || opts.brandLogoId,
                 brand_accent: resultData.brand_accent || opts.brandAccent,
+                motion_effect: resultData.motion_effect || opts.motionEffect,
+                broll_mode: resultData.broll_mode || opts.brollMode,
+                broll_topic: resultData.broll_topic || opts.brollTopic,
+                broll_id: resultData.broll_id || opts.brollId,
                 user_id: getCurrentUserId(),
             })
         });
@@ -1395,6 +1523,10 @@ async function submitRenderJob() {
                 subtitle_language: opts.subtitleLanguage,
                 brand_logo_id: opts.brandLogoId,
                 brand_accent: opts.brandAccent,
+                motion_effect: opts.motionEffect,
+                broll_mode: opts.brollMode,
+                broll_topic: opts.brollTopic,
+                broll_id: opts.brollId,
                 user_id: getCurrentUserId(),
             })
         });

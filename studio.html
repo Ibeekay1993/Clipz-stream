@@ -249,6 +249,38 @@
                         </select>
                     </div>
 
+                    <div class="control-group settings-field-group">
+                        <div class="control-label">Motion &amp; cuts</div>
+                        <select id="motion-effect" class="form-input">
+                            <option value="kinetics" selected>Kinetic pops + hook badge</option>
+                            <option value="punch">Dynamic punch-in cuts</option>
+                            <option value="cinematic">Cinematic contrast grade</option>
+                            <option value="none">Clean studio cut only</option>
+                        </select>
+                    </div>
+
+                    <div class="control-group settings-field-group">
+                        <div class="control-label">AI B-Roll overlay</div>
+                        <select id="broll-mode" class="form-input">
+                            <option value="off" selected>Off (speaker only)</option>
+                            <option value="auto">Auto AI cutaways (free)</option>
+                            <option value="custom">Custom topic / my media</option>
+                        </select>
+                    </div>
+
+                    <div class="control-group settings-field-group" id="broll-custom-row" style="display: none; grid-column: 1 / -1; background: rgba(255,255,255,0.025); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 10px 12px;">
+                        <div class="control-label" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px;">
+                            <span>B-Roll cutaway source</span>
+                            <span id="broll-upload-status" style="font-size: 0.72rem; color: var(--text-muted, #9aa4b2); font-weight: 400;">Auto-matches each clip topic</span>
+                        </div>
+                        <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+                            <input type="text" id="broll-topic-input" class="form-input" maxlength="80" placeholder="Optional topic (e.g. podcast mic, neon city, chart)" style="flex: 1 1 200px; min-width: 0;">
+                            <input type="file" id="broll-file-input" accept="image/png,image/jpeg,image/webp,video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.png,.jpg,.jpeg,.webp" style="display: none;">
+                            <button type="button" id="broll-upload-btn" class="brand-kit-upload-btn" style="flex: 0 0 auto;">Upload MP4/JPG</button>
+                            <button type="button" id="broll-clear-btn" class="brand-kit-upload-btn" style="display: none; flex: 0 0 auto;">Clear</button>
+                        </div>
+                    </div>
+
                     <div class="control-group settings-field-group" id="live-window-group" style="display: none; grid-column: 1 / -1;">
                         <div class="control-label">Live broadcast capture window (Twitch / Kick live)</div>
                         <select id="live-duration-sec" class="form-input">

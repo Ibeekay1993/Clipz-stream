@@ -36,6 +36,11 @@ except ImportError:
     import monid_api
 
 try:
+    from backend import broll_engine
+except ImportError:
+    import broll_engine
+
+try:
     from backend.groq_models import parse_json_object, resolve_groq_chat_models, strip_reasoning_blocks
 except ImportError:
     from groq_models import parse_json_object, resolve_groq_chat_models, strip_reasoning_blocks
@@ -421,10 +426,12 @@ RAW_UPLOADS_DIR = os.path.join(_STORAGE_ROOT, "raw_uploads") if _STORAGE_ROOT el
 CLIPS_DIR = os.path.join(_STORAGE_ROOT, "clips") if _STORAGE_ROOT else "clips"
 DOWNLOADS_DIR = os.path.join(_STORAGE_ROOT, "downloads") if _STORAGE_ROOT else "downloads"
 BRAND_LOGOS_DIR = os.path.join(_STORAGE_ROOT, "brand_logos") if _STORAGE_ROOT else "brand_logos"
+BROLL_DIR = os.path.join(_STORAGE_ROOT, "broll") if _STORAGE_ROOT else "broll"
 os.makedirs(RAW_UPLOADS_DIR, exist_ok=True)
 os.makedirs(CLIPS_DIR, exist_ok=True)
 os.makedirs(DOWNLOADS_DIR, exist_ok=True)
 os.makedirs(BRAND_LOGOS_DIR, exist_ok=True)
+os.makedirs(BROLL_DIR, exist_ok=True)
 
 # Supabase Initialization
 SUPABASE_URL = os.getenv("SUPABASE_URL")
@@ -473,7 +480,7 @@ def quality_frame_filter(crop_x_expr: str = "(in_w-out_w)/2", aspect_ratio: str 
             "setpts=PTS-STARTPTS,"
             f"crop=w='min(iw,ih)':h='min(iw,ih)':x='{crop_x_expr}':y='(ih-oh)/2',"
             "scale=1080:1080:flags=lanczos,"
-            "unsharp=5:5:0.5:5:5:0.0,"
+            "unsharp=5:5:0.75:5:5:0.0,"
             "setsar=1"
         )
     if ratio == "16:9":
@@ -487,7 +494,7 @@ def quality_frame_filter(crop_x_expr: str = "(in_w-out_w)/2", aspect_ratio: str 
         "setpts=PTS-STARTPTS,"
         f"crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='{crop_x_expr}':y='(ih-oh)/2',"
         "scale=1080:1920:flags=lanczos,"
-        "unsharp=5:5:0.5:5:5:0.0,"
+        "unsharp=5:5:0.75:5:5:0.0,"
         "setsar=1"
     )
 
@@ -522,6 +529,10 @@ class ProcessRequest(BaseModel):
     subtitle_language: Optional[str] = "auto"
     brand_logo_id: Optional[str] = ""
     brand_accent: Optional[str] = ""
+    motion_effect: Optional[str] = "kinetics"
+    broll_mode: Optional[str] = "off"
+    broll_topic: Optional[str] = ""
+    broll_id: Optional[str] = ""
     user_id: Optional[str] = None
     live_duration_sec: int = 120
     start_sec: Optional[float] = None
@@ -538,6 +549,10 @@ class RenderRequest(BaseModel):
     subtitle_language: Optional[str] = "auto"
     brand_logo_id: Optional[str] = ""
     brand_accent: Optional[str] = ""
+    motion_effect: Optional[str] = "kinetics"
+    broll_mode: Optional[str] = "off"
+    broll_topic: Optional[str] = ""
+    broll_id: Optional[str] = ""
     user_id: Optional[str] = None
 
 class AuthRequest(BaseModel):
@@ -2575,8 +2590,8 @@ def translate_clip_words_preserve_timing(words: List[dict], target_language: str
     return words
 
 
-def generate_ass_file(words: List[dict], clip_start_sec: float, ass_out_path: str, clip_end_sec: float = None, style: str = "neon", brand_accent: Optional[str] = None):
-    """Generate clean, readable ASS word-highlighted captions with 8 designer presets & optional brand color."""
+def generate_ass_file(words: List[dict], clip_start_sec: float, ass_out_path: str, clip_end_sec: float = None, style: str = "neon", brand_accent: Optional[str] = None, kinetic_pop: bool = False, hook_title: str = ""):
+    """Generate clean, readable ASS word-highlighted captions with 8 presets, optional kinetic pop animation, and top hook pill."""
     spec = CAPTION_STYLE_SPECS.get(str(style or "neon").strip().lower(), CAPTION_STYLE_SPECS["neon"])
     accent_norm = normalize_brand_accent(brand_accent)
     highlight_color = _hex_to_ass_bgr(accent_norm) if accent_norm else spec["highlight"]
@@ -2591,6 +2606,7 @@ WrapStyle: 0
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,DejaVu Sans,{spec["font_size"]},{spec["primary"]},{highlight_color},{spec["outline_color"]},{spec["back_color"]},-1,0,0,0,100,100,0.4,0,{spec["border_style"]},{spec["outline"]},{spec["shadow"]},2,46,46,{spec["margin_v"]},1
+Style: HookTitle,DejaVu Sans,34,&H00FFFFFF,{highlight_color},&H000E1117,&HD80E1117,-1,0,0,0,100,100,0.3,0,3,8,0,8,54,54,96,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -2661,6 +2677,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     if group:
         groups.append(group)
 
+    clean_hook = ass_escape(re.sub(r"\s+", " ", str(hook_title or "").strip()))[:48]
+    if kinetic_pop and clean_hook and clip_duration >= 4.5:
+        lines_events.append(
+            f"Dialogue: 1,0:00:00.15,0:00:03.65,HookTitle,,0,0,0,,{{\\fad(180,240)}}{clean_hook}"
+        )
+
     for g_idx, group in enumerate(groups):
         next_group_start = groups[g_idx + 1][0]["start"] if g_idx + 1 < len(groups) else None
         for idx, active_w in enumerate(group):
@@ -2690,7 +2712,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 if not word_str:
                     continue
                 if j == idx:
-                    formatted_words.append(f"{{\\b1\\c{highlight_color}\\fscx108\\fscy108}}{word_str}{{\\r}}")
+                    if kinetic_pop:
+                        formatted_words.append(
+                            f"{{\\b1\\c{highlight_color}\\fscx92\\fscy92\\t(0,65,\\fscx112\\fscy112)\\t(65,135,\\fscx106\\fscy106)}}{word_str}{{\\r}}"
+                        )
+                    else:
+                        formatted_words.append(f"{{\\b1\\c{highlight_color}\\fscx108\\fscy108}}{word_str}{{\\r}}")
                 else:
                     formatted_words.append(word_str)
 
@@ -2869,6 +2896,14 @@ def build_dynamic_crop_x_expr(points: List[Tuple[float, float]], tracking_mode: 
         smoothed.append((curr_bin, sum(bin_vals) / len(bin_vals)))
     if not smoothed: return "(in_w-out_w)/2"
 
+    # Suppress micro-jitter from Haar face boxes (<4.5% frame width) so stationary speakers stay razor-sharp.
+    deadband = 0.045 if mode == "smart" else 0.025
+    stabilized = [smoothed[0]]
+    for t_s, x_val in smoothed[1:]:
+        prev_x = stabilized[-1][1]
+        stabilized.append((t_s, prev_x if abs(x_val - prev_x) < deadband else x_val))
+    smoothed = stabilized
+
     if len(smoothed) >= 3:
         ts = [s[0] for s in smoothed]
         xs = [s[1] for s in smoothed]
@@ -2898,7 +2933,10 @@ def build_dynamic_crop_x_expr(points: List[Tuple[float, float]], tracking_mode: 
         expr_parts.append((t_sec, target_x))
 
     expr = "(in_w-out_w)/2"
-    for t_sec, val in reversed(expr_parts):
+    # Build inside-out (earliest first -> latest outermost) so FFmpeg's top-down
+    # if(gte(t, T), ...) matches the latest elapsed keyframe instead of always
+    # matching t >= 0.0 on every frame.
+    for t_sec, val in expr_parts:
         expr = f"if(gte(t,{t_sec:.1f}),{val},{expr})"
     return expr
 
@@ -2928,10 +2966,14 @@ def upload_user_clip_to_supabase(local_path: str, user_id: str, access_token: st
         logger.warning(f"Supabase user clip upload error: {e}")
         return None
 
-def transcode_and_upload(src: str, start: float, end: float, out: str, words: List[dict] = None, burn_captions: bool = False, caption_style: str = "neon", user_id: str = None, access_token: str = None, aspect_ratio: str = "9:16", tracking_mode: str = "smart", source_info: Optional[dict] = None, ffmpeg_threads: int = 2, trim_mode: str = "natural", subtitle_language: str = "auto", brand_logo_id: Optional[str] = None, brand_accent: Optional[str] = None) -> str:
-    """Render a clip with speaker tracking, optional pause/filler compaction, brand logo, and translated ASS captions."""
+def transcode_and_upload(src: str, start: float, end: float, out: str, words: List[dict] = None, burn_captions: bool = False, caption_style: str = "neon", user_id: str = None, access_token: str = None, aspect_ratio: str = "9:16", tracking_mode: str = "smart", source_info: Optional[dict] = None, ffmpeg_threads: int = 2, trim_mode: str = "natural", subtitle_language: str = "auto", brand_logo_id: Optional[str] = None, brand_accent: Optional[str] = None, motion_effect: str = "kinetics", broll_mode: str = "off", broll_query: str = "", broll_topic: str = "", broll_id: str = "", hook_title: str = "") -> str:
+    """Render a crisp 1080p clip with de-jittered speaker crop, clean audio fades, optional B-roll cutaways, motion kinetics, brand logo, and translated ASS captions."""
     norm_trim = normalize_trim_mode(trim_mode)
     norm_lang = normalize_subtitle_language(subtitle_language)
+    norm_motion = broll_engine.normalize_motion_effect(motion_effect)
+    norm_broll = broll_engine.normalize_broll_mode(broll_mode)
+    kinetic_pop = norm_motion in ("kinetics", "cinematic", "punch")
+
     keep_segments, compacted_words = compute_pacing_keep_segments(start, end, words, trim_mode=norm_trim)
     is_compacted = len(keep_segments) > 1 or (keep_segments and abs((keep_segments[0][1] - keep_segments[0][0]) - (end - start)) > 0.35)
     total_dur = max(1.0, sum(e_k - s_k for s_k, e_k in keep_segments))
@@ -2956,12 +2998,29 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
         if norm_lang not in ("auto", "original"):
             active_words = translate_clip_words_preserve_timing(active_words, norm_lang)
         if is_compacted:
-            generate_ass_file(active_words, 0.0, ass_path, total_dur, style=caption_style, brand_accent=brand_accent)
+            generate_ass_file(active_words, 0.0, ass_path, total_dur, style=caption_style, brand_accent=brand_accent, kinetic_pop=kinetic_pop, hook_title=hook_title)
         else:
-            generate_ass_file(active_words, start, ass_path, end, style=caption_style, brand_accent=brand_accent)
+            generate_ass_file(active_words, start, ass_path, end, style=caption_style, brand_accent=brand_accent, kinetic_pop=kinetic_pop, hook_title=hook_title)
         use_subtitles = os.path.exists(ass_path)
 
     logo_path = resolve_brand_logo_path(brand_logo_id)
+    broll_asset = None
+    if (norm_broll != "off" or broll_id) and total_dur >= 6.5:
+        try:
+            broll_asset = broll_engine.resolve_broll_asset(
+                broll_query,
+                os.path.join(BROLL_DIR, "stock_cache"),
+                broll_mode=norm_broll,
+                custom_broll_id=broll_id,
+                custom_topic=broll_topic,
+                broll_dir=BROLL_DIR,
+                aspect_ratio=aspect_ratio or "9:16",
+                modal_volume=modal_volume,
+            )
+        except Exception as br_err:
+            logger.warning("B-roll asset resolution skipped safely: %s", br_err)
+
+    target_w, target_h = (1080, 1080) if (aspect_ratio or "9:16") == "1:1" else ((1920, 1080) if aspect_ratio == "16:9" else (1080, 1920))
     crop_filter = quality_frame_filter(crop_x_expr, aspect_ratio=aspect_ratio)
     escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
     threads_arg = str(max(1, int(ffmpeg_threads or 2)))
@@ -2975,18 +3034,30 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
             has_audio = True
 
         ffmpeg_bin = resolve_media_binary("FFMPEG_BINARY", "ffmpeg")
-        if not (allow_complex and (len(keep_segments) > 1 or logo_path)):
+        wants_complex = allow_complex and (
+            len(keep_segments) > 1
+            or bool(logo_path)
+            or bool(broll_asset)
+            or norm_motion in ("cinematic", "punch")
+        )
+        fade_out_st = max(0.30, total_dur - 0.10)
+        if not wants_complex:
             seg_s, seg_e = keep_segments[0] if keep_segments else (start, end)
+            seg_dur = max(1.0, seg_e - seg_s)
+            single_fade_out = max(0.30, seg_dur - 0.10)
             vf_single = f"{filter_crop},subtitles='{escaped_ass}',fps=30" if use_subtitles else f"{filter_crop},fps=30"
             audio_args = (
-                ["-af", "asetpts=PTS-STARTPTS,dynaudnorm=f=150:g=15:p=0.9", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+                [
+                    "-af", f"asetpts=PTS-STARTPTS,dynaudnorm=f=150:g=15:p=0.9,afade=t=in:st=0:d=0.045,afade=t=out:st={single_fade_out:.3f}:d=0.10",
+                    "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+                ]
                 if has_audio else ["-an"]
             )
             cmd = [
                 ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
                 "-threads", threads_arg,
                 "-ss", str(max(0.0, seg_s - 1.5)), "-i", src,
-                "-ss", str(min(1.5, seg_s)), "-t", str(max(1.0, seg_e - seg_s)),
+                "-ss", str(min(1.5, seg_s)), "-t", str(seg_dur),
                 "-vf", vf_single, *render_quality_args(),
                 *audio_args, "-movflags", "+faststart", "-pix_fmt", "yuv420p", out,
             ]
@@ -3000,9 +3071,14 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
                 for k, (s_k, e_k) in enumerate(keep_segments):
                     rs = max(0.0, s_k - in_seek)
                     re_ = max(rs + 0.25, e_k - in_seek)
+                    seg_len = max(0.25, re_ - rs)
+                    seg_fo = max(0.05, seg_len - 0.020)
                     fc_parts.append(f"[0:v]trim=start={rs:.3f}:end={re_:.3f},setpts=PTS-STARTPTS[vk{k}]")
                     if has_audio:
-                        fc_parts.append(f"[0:a]atrim=start={rs:.3f}:end={re_:.3f},asetpts=PTS-STARTPTS[ak{k}]")
+                        fc_parts.append(
+                            f"[0:a]atrim=start={rs:.3f}:end={re_:.3f},asetpts=PTS-STARTPTS,"
+                            f"afade=t=in:st=0:d=0.020,afade=t=out:st={seg_fo:.3f}:d=0.020[ak{k}]"
+                        )
                         concat_ins.append(f"[vk{k}][ak{k}]")
                     else:
                         concat_ins.append(f"[vk{k}]")
@@ -3019,16 +3095,60 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
                     fc_parts.append(f"[0:a]atrim=start={rs:.3f}:end={re_:.3f},asetpts=PTS-STARTPTS[acomp]")
                 video_in = "[vraw]"
 
-            fc_parts.append(f"{video_in}{filter_crop}[vcrop]")
+            crop_suffix = ""
+            if norm_motion == "cinematic":
+                crop_suffix = ",eq=contrast=1.06:saturation=1.12:brightness=0.01,vignette=angle=PI/7"
+            fc_parts.append(f"{video_in}{filter_crop}{crop_suffix}[vcrop]")
             cur_v = "[vcrop]"
+
+            if norm_motion == "punch" and total_dur >= 10.0:
+                fc_parts.append(
+                    f"{cur_v}split=2[vnorm][vfz];"
+                    f"[vfz]crop=iw*0.92:ih*0.92:(iw-ow)/2:(ih-oh)/2,scale={target_w}:{target_h}:flags=lanczos[vzoom];"
+                    f"[vnorm][vzoom]overlay=0:0:enable='between(mod(t,12),5.0,10.5)'[vpunch]"
+                )
+                cur_v = "[vpunch]"
+
             cmd = [
                 ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
                 "-threads", threads_arg,
                 "-ss", str(in_seek), "-t", str(read_dur), "-i", src,
             ]
+            next_in_idx = 1
+
+            if broll_asset and total_dur >= 6.5:
+                b_path, b_is_img, _b_src = broll_asset
+                b_start = round(min(3.8, total_dur * 0.25), 2)
+                b_dur = round(min(3.5, total_dur - b_start - 1.2), 2)
+                if b_dur >= 1.8:
+                    b_end = round(b_start + b_dur, 2)
+                    b_idx = next_in_idx
+                    next_in_idx += 1
+                    if b_is_img:
+                        cmd.extend(["-loop", "1", "-framerate", "30", "-t", f"{b_dur + 0.5:.2f}", "-i", b_path])
+                        zw = int(target_w * 1.16)
+                        zh = int(target_h * 1.16)
+                        d_frames = max(60, int(round(b_dur * 30)) + 8)
+                        fc_parts.append(
+                            f"[{b_idx}:v]scale={zw}:{zh}:force_original_aspect_ratio=increase:flags=lanczos,"
+                            f"crop={zw}:{zh},"
+                            f"zoompan=z='min(1+0.0014*on,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={d_frames}:fps=30:s={target_w}x{target_h},"
+                            f"setsar=1,trim=0:{b_dur:.3f},setpts=PTS-STARTPTS+{b_start:.3f}/TB[bv_t]"
+                        )
+                    else:
+                        cmd.extend(["-stream_loop", "-1", "-t", f"{b_dur + 0.5:.2f}", "-i", b_path])
+                        fc_parts.append(
+                            f"[{b_idx}:v]scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                            f"crop={target_w}:{target_h},fps=30,setsar=1,trim=0:{b_dur:.3f},setpts=PTS-STARTPTS+{b_start:.3f}/TB[bv_t]"
+                        )
+                    fc_parts.append(f"{cur_v}[bv_t]overlay=0:0:enable='between(t,{b_start:.3f},{b_end:.3f})':eof_action=pass[vbroll]")
+                    cur_v = "[vbroll]"
+
             if logo_path:
+                l_idx = next_in_idx
+                next_in_idx += 1
                 cmd.extend(["-i", logo_path])
-                fc_parts.append("[1:v]scale='min(144,iw)':-2:flags=bilinear,format=rgba,colorchannelmixer=aa=0.88[wm]")
+                fc_parts.append(f"[{l_idx}:v]scale='min(144,iw)':-2:flags=lanczos,format=rgba,colorchannelmixer=aa=0.88[wm]")
                 fc_parts.append(f"{cur_v}[wm]overlay=main_w-overlay_w-26:28:format=auto[vlogo]")
                 cur_v = "[vlogo]"
 
@@ -3038,7 +3158,9 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
                 fc_parts.append(f"{cur_v}fps=30[vout]")
 
             if has_audio:
-                fc_parts.append("[acomp]dynaudnorm=f=150:g=15:p=0.9[aout]")
+                fc_parts.append(
+                    f"[acomp]dynaudnorm=f=150:g=15:p=0.9,afade=t=in:st=0:d=0.045,afade=t=out:st={fade_out_st:.3f}:d=0.10[aout]"
+                )
 
             cmd.extend(["-filter_complex", ";".join(fc_parts), "-map", "[vout]"])
             if has_audio:
@@ -3297,7 +3419,7 @@ TRANSCRIPT CHUNKS:
 {json.dumps(payload_chunks, indent=2)}
 
 Return ONLY valid JSON:
-{{"clips": [{{"chunk_id": int, "title": "crisp 4-7 word title", "viralScore": int (75-99), "hookType": "Secret|Revelation|Story|Contrarian|Tutorial|Curiosity|Emotional|Warning", "viralReason": "1 concise sentence explaining why this moment holds retention", "socialCaption": "1-2 punchy sentences ready to post, no hashtags", "hashtags": ["tag1", "tag2", "tag3"]}}]}}
+{{"clips": [{{"chunk_id": int, "title": "crisp 4-7 word title", "viralScore": int (75-99), "hookType": "Secret|Revelation|Story|Contrarian|Tutorial|Curiosity|Emotional|Warning", "viralReason": "1 concise sentence explaining why this moment holds retention", "brollQuery": "2-4 word visual B-roll keyword matching what is talked about", "socialCaption": "1-2 punchy sentences ready to post, no hashtags", "hashtags": ["tag1", "tag2", "tag3"]}}]}}
 """
     for model_name in _resolve_groq_chat_models(client)[:4]:
         try:
@@ -3570,7 +3692,7 @@ def build_social_caption_and_hashtags(title_text: str, chunk: Chunk) -> Tuple[st
     return caption[:400], [f"#{t}" for t in clean_tags]
 
 
-def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: str = None, burn_captions: bool = True, user_id: str = None, access_token: str = None, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart", trim_mode: str = "natural", subtitle_language: str = "auto", brand_logo_id: str = "", brand_accent: str = "") -> dict:
+def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: str = None, burn_captions: bool = True, user_id: str = None, access_token: str = None, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart", trim_mode: str = "natural", subtitle_language: str = "auto", brand_logo_id: str = "", brand_accent: str = "", motion_effect: str = "kinetics", broll_mode: str = "off", broll_topic: str = "", broll_id: str = "") -> dict:
     def update_job(prog: int, step: str):
         if job_id:
             push_job_update(job_id, prog, step, user_id=user_id, access_token=access_token)
@@ -3667,6 +3789,9 @@ def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: str = 
                 tracking_mode=tracking_mode, source_info=source_meta_cached, ffmpeg_threads=per_worker_threads,
                 trim_mode=trim_mode, subtitle_language=subtitle_language,
                 brand_logo_id=brand_logo_id, brand_accent=brand_accent,
+                motion_effect=motion_effect, broll_mode=broll_mode,
+                broll_query=getattr(chunk, "broll_query", "") or title_text,
+                broll_topic=broll_topic, broll_id=broll_id, hook_title=title_text,
             )
             if clip_url.startswith("/clips/"):
                 clip_url = f"{base}{clip_url}"
@@ -3856,7 +3981,7 @@ def run_youtube_transcript_first_pipeline(url: str, n: int, base: str, job_id: s
     return {"url": url, "duration": words[-1]["endMs"] / 1000.0 if words else 0, "clips": clips_out, "status": "needs_review"}
 
 
-def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart", live_duration_sec: int = 120, start_sec: Optional[float] = None, end_sec: Optional[float] = None, trim_mode: str = "natural", subtitle_language: str = "auto", brand_logo_id: str = "", brand_accent: str = ""):
+def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart", live_duration_sec: int = 120, start_sec: Optional[float] = None, end_sec: Optional[float] = None, trim_mode: str = "natural", subtitle_language: str = "auto", brand_logo_id: str = "", brand_accent: str = "", motion_effect: str = "kinetics", broll_mode: str = "off", broll_topic: str = "", broll_id: str = ""):
     try:
         if is_youtube_url(url) and start_sec is None and end_sec is None:
             try:
@@ -3867,6 +3992,10 @@ def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = 
                 res["subtitle_language"] = subtitle_language
                 res["brand_logo_id"] = brand_logo_id
                 res["brand_accent"] = brand_accent
+                res["motion_effect"] = motion_effect
+                res["broll_mode"] = broll_mode
+                res["broll_topic"] = broll_topic
+                res["broll_id"] = broll_id
                 push_job_update(job_id, progress=100, current_step="Complete", status="completed", result=res, user_id=user_id, access_token=access_token)
                 return
             except Exception as fast_err:
@@ -3935,6 +4064,10 @@ def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = 
                     "subtitle_language": subtitle_language,
                     "brand_logo_id": brand_logo_id,
                     "brand_accent": brand_accent,
+                    "motion_effect": motion_effect,
+                    "broll_mode": broll_mode,
+                    "broll_topic": broll_topic,
+                    "broll_id": broll_id,
                 }
                 push_job_update(job_id, progress=100, current_step="Complete", status="completed", result=res, user_id=user_id, access_token=access_token)
                 return
@@ -3942,16 +4075,16 @@ def execute_url_job_bg(job_id: str, url: str, n: int, base: str, user_id: str = 
                 logger.warning(f"Audio-first fast path failed ({audio_err}); falling back to full yt-dlp video ingest...")
                 push_job_update(job_id, progress=15, current_step="Downloading video stream for clipping...", user_id=user_id, access_token=access_token)
                 vpath = download_video_ingest(url, RAW_UPLOADS_DIR, job_id, live_duration_sec=live_duration_sec, start_sec=start_sec, end_sec=end_sec)
-                execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, trim_mode=trim_mode, subtitle_language=subtitle_language, brand_logo_id=brand_logo_id, brand_accent=brand_accent)
+                execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, trim_mode=trim_mode, subtitle_language=subtitle_language, brand_logo_id=brand_logo_id, brand_accent=brand_accent, motion_effect=motion_effect, broll_mode=broll_mode, broll_topic=broll_topic, broll_id=broll_id)
                 return
 
         vpath = download_video_ingest(url, RAW_UPLOADS_DIR, job_id, live_duration_sec=live_duration_sec, start_sec=start_sec, end_sec=end_sec)
-        execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, trim_mode=trim_mode, subtitle_language=subtitle_language, brand_logo_id=brand_logo_id, brand_accent=brand_accent)
+        execute_job_bg(job_id, vpath, url, n, base, user_id=user_id, access_token=access_token, burn_captions=burn_captions, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, trim_mode=trim_mode, subtitle_language=subtitle_language, brand_logo_id=brand_logo_id, brand_accent=brand_accent, motion_effect=motion_effect, broll_mode=broll_mode, broll_topic=broll_topic, broll_id=broll_id)
     except Exception as e:
         logger.error(f"URL job {job_id} failed: {e}")
         push_job_update(job_id, progress=0, current_step="Failed", status="failed", error=str(e), user_id=user_id, access_token=access_token)
 
-def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart", trim_mode: str = "natural", subtitle_language: str = "auto", brand_logo_id: str = "", brand_accent: str = ""):
+def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart", trim_mode: str = "natural", subtitle_language: str = "auto", brand_logo_id: str = "", brand_accent: str = "", motion_effect: str = "kinetics", broll_mode: str = "off", broll_topic: str = "", broll_id: str = ""):
     full_video_cache = {"path": None, "lock": threading.Lock()}
     downloaded_sections: List[str] = []
     try:
@@ -4025,7 +4158,7 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                             except Exception as w_err:
                                 logger.warning(f"Whisper clip transcription fallback for clip {i}: {w_err}")
 
-                    clip_url = transcode_and_upload(sec_path, adj_start, adj_end, fpath, words=w_for_clip, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, source_info=source_info, ffmpeg_threads=per_worker_threads, trim_mode=trim_mode, subtitle_language=subtitle_language, brand_logo_id=brand_logo_id, brand_accent=brand_accent)
+                    clip_url = transcode_and_upload(sec_path, adj_start, adj_end, fpath, words=w_for_clip, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, source_info=source_info, ffmpeg_threads=per_worker_threads, trim_mode=trim_mode, subtitle_language=subtitle_language, brand_logo_id=brand_logo_id, brand_accent=brand_accent, motion_effect=motion_effect, broll_mode=broll_mode, broll_query=str(clip.get("brollQuery") or clip.get("title") or ""), broll_topic=broll_topic, broll_id=broll_id, hook_title=str(clip.get("title") or ""))
                 else:
                     source_info = probe_source_media(vpath)
                     start_sec = max(0.0, float(clip['startSec']))
@@ -4044,7 +4177,7 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                         source_info["audio_streams"], start_sec, end_sec,
                     )
                     words_for_render = source_captions_from_clip(clip, start_sec) if burn_captions else []
-                    clip_url = transcode_and_upload(vpath, start_sec, end_sec, fpath, words=words_for_render, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, source_info=source_info, ffmpeg_threads=per_worker_threads, trim_mode=trim_mode, subtitle_language=subtitle_language, brand_logo_id=brand_logo_id, brand_accent=brand_accent)
+                    clip_url = transcode_and_upload(vpath, start_sec, end_sec, fpath, words=words_for_render, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, source_info=source_info, ffmpeg_threads=per_worker_threads, trim_mode=trim_mode, subtitle_language=subtitle_language, brand_logo_id=brand_logo_id, brand_accent=brand_accent, motion_effect=motion_effect, broll_mode=broll_mode, broll_query=str(clip.get("brollQuery") or clip.get("title") or ""), broll_topic=broll_topic, broll_id=broll_id, hook_title=str(clip.get("title") or ""))
 
                 if clip_url.startswith("/clips/"):
                     clip_url = f"{base}{clip_url}"
@@ -4132,9 +4265,9 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
             except OSError:
                 pass
 
-def execute_job_bg(job_id: str, vpath: str, url_or_name: str, n: int, base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart", trim_mode: str = "natural", subtitle_language: str = "auto", brand_logo_id: str = "", brand_accent: str = ""):
+def execute_job_bg(job_id: str, vpath: str, url_or_name: str, n: int, base: str, user_id: str = None, access_token: str = None, burn_captions: bool = True, clip_duration: str = "auto", caption_style: str = "neon", aspect_ratio: str = "9:16", tracking_mode: str = "smart", trim_mode: str = "natural", subtitle_language: str = "auto", brand_logo_id: str = "", brand_accent: str = "", motion_effect: str = "kinetics", broll_mode: str = "off", broll_topic: str = "", broll_id: str = ""):
     try:
-        res = run_pipeline(vpath, url_or_name, n, base, job_id, burn_captions=burn_captions, user_id=user_id, access_token=access_token, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, trim_mode=trim_mode, subtitle_language=subtitle_language, brand_logo_id=brand_logo_id, brand_accent=brand_accent)
+        res = run_pipeline(vpath, url_or_name, n, base, job_id, burn_captions=burn_captions, user_id=user_id, access_token=access_token, clip_duration=clip_duration, caption_style=caption_style, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, trim_mode=trim_mode, subtitle_language=subtitle_language, brand_logo_id=brand_logo_id, brand_accent=brand_accent, motion_effect=motion_effect, broll_mode=broll_mode, broll_topic=broll_topic, broll_id=broll_id)
         push_job_update(job_id, progress=100, current_step="Complete", status="completed", result=res, user_id=user_id, access_token=access_token)
     except Exception as e:
         logger.error(f"Job {job_id} failed: {e}")
@@ -4158,7 +4291,7 @@ async def process_video_api(body: ProcessRequest, request: Request):
     vpath = None
     try:
         vpath = await run_in_threadpool(download_video_ingest, safe_url, RAW_UPLOADS_DIR)
-        return await run_in_threadpool(run_pipeline, vpath, safe_url, max(1, min(body.num_clips, 30)), base, None, body.burn_captions, user_id, access_token, body.clip_duration, body.caption_style or "neon", body.aspect_ratio or "9:16", body.tracking_mode or "smart", body.trim_mode or "natural", body.subtitle_language or "auto", body.brand_logo_id or "", body.brand_accent or "")
+        return await run_in_threadpool(run_pipeline, vpath, safe_url, max(1, min(body.num_clips, 30)), base, None, body.burn_captions, user_id, access_token, body.clip_duration, body.caption_style or "neon", body.aspect_ratio or "9:16", body.tracking_mode or "smart", body.trim_mode or "natural", body.subtitle_language or "auto", body.brand_logo_id or "", body.brand_accent or "", body.motion_effect or "kinetics", body.broll_mode or "off", body.broll_topic or "", body.broll_id or "")
     except HTTPException:
         raise
     except Exception as e:
@@ -4193,7 +4326,7 @@ def create_render_job_api(body: RenderRequest, background_tasks: BackgroundTasks
         access_token=access_token
     )
 
-    background_tasks.add_task(execute_render_job_bg, job_id, safe_source, body.clips, base, user_id, access_token, body.burn_captions, body.caption_style or "neon", body.aspect_ratio or "9:16", body.tracking_mode or "smart", body.trim_mode or "natural", body.subtitle_language or "auto", body.brand_logo_id or "", body.brand_accent or "")
+    background_tasks.add_task(execute_render_job_bg, job_id, safe_source, body.clips, base, user_id, access_token, body.burn_captions, body.caption_style or "neon", body.aspect_ratio or "9:16", body.tracking_mode or "smart", body.trim_mode or "natural", body.subtitle_language or "auto", body.brand_logo_id or "", body.brand_accent or "", body.motion_effect or "kinetics", body.broll_mode or "off", body.broll_topic or "", body.broll_id or "")
     logger.info(f"Queued render background task for job {job_id}")
 
     return {"job_id": job_id, "status": "processing"}
@@ -4240,6 +4373,10 @@ def create_job_api(body: ProcessRequest, background_tasks: BackgroundTasks, requ
         body.subtitle_language or "auto",
         body.brand_logo_id or "",
         body.brand_accent or "",
+        body.motion_effect or "kinetics",
+        body.broll_mode or "off",
+        body.broll_topic or "",
+        body.broll_id or "",
     )
     logger.info(f"Queued URL background task for job {job_id}")
 
@@ -4326,8 +4463,64 @@ async def get_brand_kit_logo(logo_id: str):
     return FileResponse(logo_path, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
 
 
+@app.post("/api/broll/upload")
+async def upload_custom_broll_api(request: Request, file: UploadFile = File(...)):
+    """Upload a custom B-roll MP4/MOV/WEBM clip (<=40 MB) or PNG/JPG image (<=8 MB) for cutaway overlays."""
+    enforce_rate_limit(request, "broll_upload", max_requests=12, window_seconds=60)
+    raw_name = (file.filename or "").lower()
+    ext = os.path.splitext(raw_name)[1] or ""
+    is_img = ext in (".png", ".jpg", ".jpeg", ".webp")
+    is_vid = ext in (".mp4", ".mov", ".webm", ".m4v")
+    if not (is_img or is_vid):
+        raise HTTPException(415, "Upload an MP4/MOV/WEBM clip or PNG/JPG/WebP image for B-roll.")
+    max_b = broll_engine.MAX_BROLL_IMAGE_BYTES if is_img else 40 * 1024 * 1024
+    raw = await file.read(max_b + 1)
+    if not raw:
+        raise HTTPException(400, "Selected B-roll file is empty.")
+    if len(raw) > max_b:
+        raise HTTPException(413, "B-roll file exceeds size limit (8 MB image / 40 MB video).")
+
+    def _save_broll() -> Tuple[str, str]:
+        os.makedirs(BROLL_DIR, exist_ok=True)
+        if is_img:
+            import cv2
+            import numpy as np
+            arr = np.frombuffer(raw, dtype=np.uint8)
+            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if img is None or img.size == 0:
+                raise HTTPException(415, "Could not read image file.")
+            h, w = img.shape[:2]
+            if max(h, w) > 1920:
+                scale = 1920.0 / float(max(h, w))
+                img = cv2.resize(img, (max(2, int(w * scale)), max(2, int(h * scale))), interpolation=cv2.INTER_AREA)
+            ok, enc = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+            if not ok:
+                raise HTTPException(500, "Could not encode B-roll image.")
+            bid = f"broll_{uuid.uuid4().hex[:12]}.jpg"
+            with open(os.path.join(BROLL_DIR, bid), "wb") as bf:
+                bf.write(enc.tobytes())
+            kind = "image"
+        else:
+            save_ext = ".mp4" if ext == ".m4v" else ext
+            bid = f"broll_{uuid.uuid4().hex[:12]}{save_ext}"
+            out_p = os.path.join(BROLL_DIR, bid)
+            with open(out_p, "wb") as bf:
+                bf.write(raw)
+            probe_source_media(out_p)
+            kind = "video"
+        if modal_volume:
+            try:
+                modal_volume.commit()
+            except Exception:
+                pass
+        return bid, kind
+
+    broll_id, kind = await run_in_threadpool(_save_broll)
+    return {"broll_id": broll_id, "kind": kind}
+
+
 @app.post("/api/upload")
-async def upload_video_api(request: Request, background_tasks: BackgroundTasks, file: UploadFile = File(...), num_clips: int = Form(3), clip_duration: str = Form("auto"), user_id: Optional[str] = Form(None), burn_captions: bool = Form(True), caption_style: str = Form("neon"), aspect_ratio: str = Form("9:16"), tracking_mode: str = Form("smart"), trim_mode: str = Form("natural"), subtitle_language: str = Form("auto"), brand_logo_id: str = Form(""), brand_accent: str = Form("")):
+async def upload_video_api(request: Request, background_tasks: BackgroundTasks, file: UploadFile = File(...), num_clips: int = Form(3), clip_duration: str = Form("auto"), user_id: Optional[str] = Form(None), burn_captions: bool = Form(True), caption_style: str = Form("neon"), aspect_ratio: str = Form("9:16"), tracking_mode: str = Form("smart"), trim_mode: str = Form("natural"), subtitle_language: str = Form("auto"), brand_logo_id: str = Form(""), brand_accent: str = Form(""), motion_effect: str = Form("kinetics"), broll_mode: str = Form("off"), broll_topic: str = Form(""), broll_id: str = Form("")):
     enforce_rate_limit(request, "upload", max_requests=10, window_seconds=60)
     base = str(request.base_url).rstrip("/")
     verified_user_id, access_token = await run_in_threadpool(verify_request_user, request, user_id)
@@ -4373,7 +4566,7 @@ async def upload_video_api(request: Request, background_tasks: BackgroundTasks, 
 
         num_c = max(1, min(num_clips, 30))
 
-        background_tasks.add_task(execute_job_bg, job_id, vpath, file.filename, num_c, base, verified_user_id, access_token, burn_captions, clip_duration, caption_style, aspect_ratio, tracking_mode, trim_mode, subtitle_language, brand_logo_id, brand_accent)
+        background_tasks.add_task(execute_job_bg, job_id, vpath, file.filename, num_c, base, verified_user_id, access_token, burn_captions, clip_duration, caption_style, aspect_ratio, tracking_mode, trim_mode, subtitle_language, brand_logo_id, brand_accent, motion_effect, broll_mode, broll_topic, broll_id)
         logger.info(f"Queued uploaded file background task for job {job_id}")
 
         return {"job_id": job_id, "status": "processing"}
@@ -4521,6 +4714,10 @@ def execute_sections_render_bg(
     subtitle_language: str = "auto",
     brand_logo_id: str = "",
     brand_accent: str = "",
+    motion_effect: str = "kinetics",
+    broll_mode: str = "off",
+    broll_topic: str = "",
+    broll_id: str = "",
 ):
     """Render pre-selected clip section files uploaded from the phone (skips full-video transfer & AI re-analysis)."""
     try:
@@ -4573,6 +4770,12 @@ def execute_sections_render_bg(
                     subtitle_language=subtitle_language,
                     brand_logo_id=brand_logo_id,
                     brand_accent=brand_accent,
+                    motion_effect=motion_effect,
+                    broll_mode=broll_mode,
+                    broll_query=str(meta.get("brollQuery") or meta.get("title") or ""),
+                    broll_topic=broll_topic,
+                    broll_id=broll_id,
+                    hook_title=str(meta.get("title") or ""),
                 )
                 if clip_url.startswith("/clips/"):
                     clip_url = f"{base}{clip_url}"
@@ -4642,6 +4845,10 @@ async def render_uploaded_sections_api(
     subtitle_language: str = Form("auto"),
     brand_logo_id: str = Form(""),
     brand_accent: str = Form(""),
+    motion_effect: str = Form("kinetics"),
+    broll_mode: str = Form("off"),
+    broll_topic: str = Form(""),
+    broll_id: str = Form(""),
 ):
     """Render pre-cut section MP4s uploaded directly by Clipz Android after /api/jobs/analyze-audio."""
     enforce_rate_limit(request, "upload", max_requests=10, window_seconds=60)
@@ -4693,7 +4900,7 @@ async def render_uploaded_sections_api(
         )
         background_tasks.add_task(
             execute_sections_render_bg,
-            job_id, entries, base, verified_user_id, access_token, burn_captions, caption_style, aspect_ratio, tracking_mode, trim_mode, subtitle_language, brand_logo_id, brand_accent,
+            job_id, entries, base, verified_user_id, access_token, burn_captions, caption_style, aspect_ratio, tracking_mode, trim_mode, subtitle_language, brand_logo_id, brand_accent, motion_effect, broll_mode, broll_topic, broll_id,
         )
         return {"job_id": job_id, "status": "processing"}
     except Exception:

@@ -1,3 +1,5 @@
+import os
+import tempfile
 import unittest
 from fastapi import HTTPException
 
@@ -538,11 +540,11 @@ class SpeedAndAiModelTests(unittest.TestCase):
 
         vf_9_16 = quality_frame_filter("(in_w-out_w)/2", aspect_ratio="9:16")
         self.assertIn("scale=1080:1920:flags=lanczos", vf_9_16)
-        self.assertIn("unsharp=5:5:0.5:5:5:0.0", vf_9_16)
+        self.assertIn("unsharp=5:5:0.75:5:5:0.0", vf_9_16)
 
         vf_1_1 = quality_frame_filter("(in_w-out_w)/2", aspect_ratio="1:1")
         self.assertIn("scale=1080:1080:flags=lanczos", vf_1_1)
-        self.assertIn("unsharp=5:5:0.5:5:5:0.0", vf_1_1)
+        self.assertIn("unsharp=5:5:0.75:5:5:0.0", vf_1_1)
 
         vf_16_9 = quality_frame_filter("(in_w-out_w)/2", aspect_ratio="16:9")
         self.assertIn("flags=lanczos", vf_16_9)
@@ -900,6 +902,121 @@ class EngineeringArchitectureTests(unittest.TestCase):
                     self.assertEqual(cnt, 1)
                     items = social_publish._load_scheduled_posts()
                     self.assertEqual(items[0]["status"], "published")
+
+
+class MotionAndBrollEngineTests(unittest.TestCase):
+    def test_dynamic_crop_deadband_stabilization(self):
+        from backend.main import build_dynamic_crop_x_expr
+
+        # Small speaker jitter < 4.5% in smart mode should snap to initial crop (no micro-pan drift)
+        tiny_jitter_points = [(0.0, 0.50), (2.0, 0.52), (4.0, 0.49), (6.0, 0.51)]
+        locked_expr = build_dynamic_crop_x_expr(tiny_jitter_points, tracking_mode="smart")
+        self.assertIn("0.5000", locked_expr)
+        self.assertNotIn("0.5200", locked_expr)
+        self.assertNotIn("0.4900", locked_expr)
+        self.assertNotIn("0.5100", locked_expr)
+
+        # Genuine camera/speaker jump > 4.5% should emit a hard cut and check later t >= 3.0 before t >= 0.0
+        cut_points = [(0.0, 0.25), (3.0, 0.78)]
+        cut_expr = build_dynamic_crop_x_expr(cut_points, tracking_mode="smart")
+        self.assertEqual(cut_expr.count("lerp("), 0)
+        self.assertIn("if(gte(t,3.0),", cut_expr)
+        self.assertIn("if(gte(t,0.0),", cut_expr)
+        self.assertLess(cut_expr.index("if(gte(t,3.0),"), cut_expr.index("if(gte(t,0.0),"))
+
+    def test_kinetic_ass_captions_and_hook_badge(self):
+        from backend.main import generate_ass_file
+
+        words = [
+            {"word": "Stop", "startMs": 100, "endMs": 400},
+            {"word": "scrolling", "startMs": 450, "endMs": 900},
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ass_kinetic = os.path.join(tmpdir, "kinetic.ass")
+            generate_ass_file(words, 0.0, ass_kinetic, clip_end_sec=6.0, style="neon", kinetic_pop=True, hook_title="How Creators Win")
+            with open(ass_kinetic, "r", encoding="utf-8") as f:
+                content = f.read()
+            self.assertIn("Style: HookTitle", content)
+            self.assertIn("Dialogue: 1,0:00:00.15,0:00:03.65,HookTitle", content)
+            self.assertIn("How Creators Win", content)
+            self.assertIn(r"\fscx92\fscy92\t(0,65,\fscx112\fscy112)", content)
+
+            ass_static = os.path.join(tmpdir, "static.ass")
+            generate_ass_file(words, 0.0, ass_static, clip_end_sec=6.0, style="neon", kinetic_pop=False, hook_title="")
+            with open(ass_static, "r", encoding="utf-8") as f:
+                static_content = f.read()
+            self.assertNotIn(r"\fscx92\fscy92\t(0,65", static_content)
+            self.assertNotIn("Dialogue: 1,0:00:00.15", static_content)
+
+    def test_llama_prompt_requests_broll_query(self):
+        import inspect
+        from backend.main import llama_analyze_chunks
+
+        src = inspect.getsource(llama_analyze_chunks)
+        self.assertIn("brollQuery", src)
+
+    def test_broll_engine_normalization_and_path_traversal(self):
+        from backend import broll_engine
+
+        self.assertEqual(broll_engine.normalize_broll_mode("auto"), "auto")
+        self.assertEqual(broll_engine.normalize_broll_mode("custom"), "custom")
+        self.assertEqual(broll_engine.normalize_broll_mode("invalid_mode"), "off")
+
+        self.assertEqual(broll_engine.normalize_motion_effect("kinetics"), "kinetics")
+        self.assertEqual(broll_engine.normalize_motion_effect("punch"), "punch")
+        self.assertEqual(broll_engine.normalize_motion_effect("cinematic"), "cinematic")
+        self.assertEqual(broll_engine.normalize_motion_effect("none"), "none")
+        self.assertEqual(broll_engine.normalize_motion_effect("unknown"), "none")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self.assertIsNone(broll_engine.resolve_custom_broll_path("../../etc/passwd", tmpdir))
+            self.assertIsNone(broll_engine.resolve_custom_broll_path("broll_1234567890ab.exe", tmpdir))
+
+            vid_id = "broll_1234567890ab.mp4"
+            img_id = "broll_abcdef123456.jpg"
+            with open(os.path.join(tmpdir, vid_id), "wb") as f:
+                f.write(b"0000ftypmp42")
+            with open(os.path.join(tmpdir, img_id), "wb") as f:
+                f.write(b"\xff\xd8\xff\xd9")
+
+            vid_res = broll_engine.resolve_custom_broll_path(vid_id, tmpdir)
+            self.assertEqual(vid_res, (os.path.join(tmpdir, vid_id), False))
+
+            img_res = broll_engine.resolve_custom_broll_path(img_id, tmpdir)
+            self.assertEqual(img_res, (os.path.join(tmpdir, img_id), True))
+
+    def test_broll_engine_ssrf_and_openverse_resolution(self):
+        from unittest import mock
+        from backend import broll_engine
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with self.assertRaises(ValueError):
+                broll_engine._download_checked_asset(
+                    "http://127.0.0.1/secret.jpg",
+                    os.path.join(tmpdir, "blocked.jpg"),
+                    max_bytes=1024 * 1024,
+                    is_image=True,
+                )
+
+            def fake_dl(url, dest, *, max_bytes, is_image):
+                with open(dest, "wb") as f:
+                    f.write(b"\xff\xd8\xff\xd9")
+                return dest
+
+            with mock.patch.dict(os.environ, {"PEXELS_API_KEY": "", "PIXABAY_API_KEY": ""}):
+                with mock.patch.object(broll_engine, "_search_openverse_image", return_value="https://cdn.example.org/studio.jpg"):
+                    with mock.patch.object(broll_engine, "_download_checked_asset", side_effect=fake_dl):
+                        resolved = broll_engine.resolve_broll_asset(
+                            "podcast studio mic",
+                            tmpdir,
+                            broll_mode="auto",
+                            broll_dir=tmpdir,
+                        )
+            self.assertIsNotNone(resolved)
+            asset_path, is_image, source_tag = resolved
+            self.assertTrue(os.path.isfile(asset_path))
+            self.assertTrue(is_image)
+            self.assertEqual(source_tag, "openverse")
 
 
 if __name__ == "__main__":
