@@ -1492,7 +1492,8 @@ def _capture_bounded_live_stream(
     proc = subprocess.run(copy_cmd, capture_output=True, text=True, timeout=bounded_sec + 90)
     if proc.returncode != 0 or not os.path.exists(out_file) or os.path.getsize(out_file) < 20_000:
         encode_cmd = base_cmd + [
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "19",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
             "-movflags", "+faststart", out_file,
         ]
@@ -1570,7 +1571,16 @@ def download_video_ingest(
             )
 
         extra_opts: Dict[str, Any] = {
-            "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/bestvideo+bestaudio/best",
+            "format": (
+                "best[height=1080][ext=mp4][vcodec!=none][acodec!=none]/"
+                "best[height<=1080][height>=1080][ext=mp4]/"
+                "bestvideo[height=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
+                "bestvideo[height=1080]+bestaudio/"
+                "best[height<=1080][height>=720][ext=mp4][vcodec!=none][acodec!=none]/"
+                "bestvideo[height<=1080][height>=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
+                "bestvideo[height<=1080][height>=720]+bestaudio/"
+                "best[height<=1080]/bestvideo+bestaudio/best"
+            ),
             "merge_output_format": "mp4",
             "outtmpl": out_file,
         }
@@ -1843,7 +1853,15 @@ def download_youtube_section(url: str, out_dir: str, start: float, end: float, i
                 )
 
     extra_opts = {
-        "format": "bestvideo[height<=1080][height>=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][height>=720]+bestaudio/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
+        "format": (
+            "best[height=1080][ext=mp4][vcodec!=none][acodec!=none]/"
+            "bestvideo[height=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
+            "bestvideo[height=1080]+bestaudio/"
+            "best[height<=1080][height>=720][ext=mp4][vcodec!=none][acodec!=none]/"
+            "bestvideo[height<=1080][height>=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
+            "bestvideo[height<=1080][height>=720]+bestaudio/"
+            "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
+        ),
         "merge_output_format": "mp4",
         "final_ext": "mp4",
         "outtmpl": out_file,

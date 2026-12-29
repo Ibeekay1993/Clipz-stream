@@ -502,11 +502,11 @@ class ClipzNativeBridge(
                             req.addOption("--audio-format", "mp3")
                             req.addOption("--audio-quality", "192K")
                         } else {
-                            // Prefer fast single-stream MP4 at requested HD resolution before split DASH+ffmpeg muxing.
+                            // True 1080p sharp priority (pre-muxed 1080p MP4 first when available, then 1080p DASH, before 720p fallbacks).
                             val fmt = when (quality) {
                                 "480p_mp4" -> "best[height<=480][ext=mp4]/bestvideo[height<=480][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=480]/best"
                                 "720p_mp4" -> "best[height<=720][ext=mp4]/bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720]/best"
-                                else -> "best[height<=1080][height>=720][ext=mp4]/bestvideo[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080][ext=mp4]/best[ext=mp4]/best"
+                                else -> "best[height=1080][ext=mp4]/bestvideo[height=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height=1080]+bestaudio/best[height<=1080][height>=720][ext=mp4]/bestvideo[height<=1080][height>=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][height>=720]+bestaudio/best[height<=1080]/best"
                             }
                             req.addOption("-f", fmt)
                             if (isYouTube(url)) {
@@ -656,7 +656,7 @@ class ClipzNativeBridge(
                             applyCommonOptions(secReq, url, useAltClient)
                             secReq.addOption(
                                 "-f",
-                                "bestvideo[height<=1080][height>=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][height>=720]+bestaudio/best[height<=1080][height>=720]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
+                                "best[height=1080][ext=mp4]/bestvideo[height=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height=1080]+bestaudio/best[height<=1080][height>=720][ext=mp4]/bestvideo[height<=1080][height>=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][height>=720]+bestaudio/best[height<=1080]/best",
                             )
                             secReq.addOption("--download-sections", rangeArg)
                             secReq.addOption("--merge-output-format", "mp4")
@@ -899,7 +899,7 @@ class ClipzNativeBridge(
                         applyCommonOptions(req, url, useAltClient)
                         req.addOption(
                             "-f",
-                            "bestvideo[height<=1080][height>=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][height>=720]+bestaudio/best[height<=1080][height>=720]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
+                            "best[height=1080][ext=mp4]/bestvideo[height=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height=1080]+bestaudio/best[height<=1080][height>=720][ext=mp4]/bestvideo[height<=1080][height>=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][height>=720]+bestaudio/best[height<=1080]/best",
                         )
                         if (isLiveStream) {
                             req.addOption("--downloader", "ffmpeg")

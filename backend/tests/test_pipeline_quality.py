@@ -1225,8 +1225,13 @@ class LongVideoAndParallelRenderTests(unittest.TestCase):
                 {"offsetSec": 6.0, "durationSec": 2.8, "query": "too close skipped"},
                 {"offsetSec": 14.0, "durationSec": 2.6, "query": "goat farm field"},
             ]
+            def fake_wikimedia(q, *args, **kwargs):
+                if "truck" in str(q).lower():
+                    return ("https://upload.wikimedia.org/truck.mp4", False)
+                return ("https://upload.wikimedia.org/goat.jpg", True)
+
             with mock.patch.dict(os.environ, {"PEXELS_API_KEY": "", "PIXABAY_API_KEY": ""}):
-                with mock.patch.object(broll_engine, "_search_wikimedia_media", side_effect=[("https://upload.wikimedia.org/truck.mp4", False), ("https://upload.wikimedia.org/goat.jpg", True)]):
+                with mock.patch.object(broll_engine, "_search_wikimedia_media", side_effect=fake_wikimedia):
                     with mock.patch.object(broll_engine, "_download_checked_asset", side_effect=fake_dl):
                         cutaways = broll_engine.resolve_broll_cutaways(
                             cues,
@@ -1257,6 +1262,19 @@ class LongVideoAndParallelRenderTests(unittest.TestCase):
         self.assertEqual(out[0]["clip_url"], "https://modal.example/clips/o0.mp4")
         self.assertEqual(out[1]["clip_url"], "https://modal.example/clips/o1.mp4")
         self.assertEqual(len(seen), 2)
+
+    def test_ingest_prefers_true_1080p_before_720p_fallback(self):
+        import inspect
+        from backend import main
+
+        ingest_src = inspect.getsource(main.download_video_ingest)
+        yt_sec_src = inspect.getsource(main.download_youtube_section)
+        for src in (ingest_src, yt_sec_src):
+            idx_1080 = src.find("height=1080")
+            idx_720 = src.find("height>=720")
+            self.assertNotEqual(idx_1080, -1)
+            self.assertNotEqual(idx_720, -1)
+            self.assertLess(idx_1080, idx_720)
 
 
 if __name__ == "__main__":
