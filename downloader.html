@@ -413,21 +413,29 @@
             display: none;
             align-items: center;
             justify-content: center;
-            padding: 20px;
+            padding: 16px;
+            box-sizing: border-box;
         }
         .dl-modal-backdrop.open { display: flex; }
         .dl-modal-card {
             width: min(360px, 100%);
+            max-width: 100%;
+            max-height: calc(100dvh - 32px);
+            box-sizing: border-box;
             background: #171b21;
             border: 1px solid var(--hairline-strong);
             border-radius: 16px;
-            padding: 22px;
+            padding: 20px;
             color: var(--text);
             box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
             display: grid;
+            grid-template-columns: minmax(0, 1fr);
             gap: 12px;
+            overflow-y: auto;
+            overflow-x: hidden;
         }
-        .dl-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+        .dl-modal-card > * { min-width: 0; }
+        .dl-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
         .dl-modal-badge {
             display: inline-flex;
             align-items: center;
@@ -435,6 +443,7 @@
             font-size: 12px;
             font-weight: 600;
             color: var(--accent-bright);
+            min-width: 0;
         }
         .dl-modal-close {
             width: 30px;
@@ -446,10 +455,46 @@
             font-size: 16px;
             display: grid;
             place-items: center;
+            flex-shrink: 0;
         }
-        .dl-modal-title { margin: 0; font-size: 17px; font-weight: 600; line-height: 1.3; }
-        .dl-modal-sub { margin: 0; font-size: 13px; color: var(--text-secondary); line-height: 1.45; word-break: break-word; }
-        .dl-modal-progress-row { display: flex; justify-content: space-between; font-size: 12px; font-family: "Geist Mono", monospace; color: var(--text-secondary); margin-bottom: 6px; }
+        .dl-modal-title {
+            margin: 0;
+            font-size: 17px;
+            font-weight: 600;
+            line-height: 1.3;
+            overflow-wrap: anywhere;
+            word-break: break-word;
+        }
+        .dl-modal-sub {
+            margin: 0;
+            font-size: 13px;
+            color: var(--text-secondary);
+            line-height: 1.45;
+            overflow-wrap: anywhere;
+            word-break: break-word;
+        }
+        .dl-modal-progress-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            min-width: 0;
+            font-size: 12px;
+            font-family: "Geist Mono", monospace;
+            color: var(--text-secondary);
+            margin-bottom: 6px;
+        }
+        #dl-modal-stage {
+            min-width: 0;
+            flex: 1 1 auto;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        #dl-modal-pct {
+            flex-shrink: 0;
+            font-variant-numeric: tabular-nums;
+        }
         .dl-modal-track { width: 100%; height: 7px; border-radius: 999px; background: var(--bg-deep); overflow: hidden; }
         .dl-modal-fill { width: 0%; height: 100%; border-radius: 999px; background: var(--accent); transition: width 180ms ease; }
         .dl-live-bar {
@@ -476,6 +521,9 @@
         }
         .dl-ai-caption-box {
             display: none;
+            min-width: 0;
+            width: 100%;
+            box-sizing: border-box;
             background: var(--bg-deep);
             border: 1px solid var(--hairline);
             border-radius: 10px;

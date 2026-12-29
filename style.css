@@ -2085,17 +2085,38 @@ select.form-input {
 
 /* Unified single-step Share modal inside Studio */
 .share-single-card {
-    max-width: 390px;
-    max-height: 92vh;
+    width: min(390px, 100%);
+    max-width: 100%;
+    max-height: calc(100dvh - 32px);
     height: auto;
+    box-sizing: border-box;
     overflow-y: auto;
+    overflow-x: hidden;
     padding: 20px;
     border-radius: 16px;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 12px;
 }
+.share-single-card > * { min-width: 0; }
 .share-single-head {
     padding-right: 30px;
+    min-width: 0;
+}
+#share-modal-title, #share-video-status {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+#share-progress-stage {
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+#share-progress-pct {
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
 }
 .share-single-badge {
     display: inline-flex;

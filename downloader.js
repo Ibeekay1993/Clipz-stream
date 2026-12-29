@@ -759,7 +759,7 @@ async function downloadMediaOption(qualityId, btnEl) {
             let highestPct = 40;
             openDownloadModal({
                 title: mediaTitle,
-                stage: `Saving ${outFilename}${sizeLabel} to Downloads/Clipz...`,
+                stage: sizeLabel ? `Saving${sizeLabel} to Downloads/Clipz...` : "Saving to Downloads/Clipz...",
                 pct: highestPct,
                 remoteUrl: dlUrl,
                 filename: outFilename,
@@ -808,8 +808,8 @@ async function downloadMediaOption(qualityId, btnEl) {
 
         triggerBrowserDownload(dlUrl, outFilename);
         openDownloadModal({
-            title: `${outFilename}${sizeLabel}`,
-            stage: "Download started",
+            title: "Saved to Downloads",
+            stage: `${outFilename}${sizeLabel}`,
             pct: 100,
             done: true,
             remoteUrl: dlUrl,
