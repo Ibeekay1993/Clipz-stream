@@ -10,13 +10,14 @@ All outbound URLs and redirects run under Clipz's thread-scoped SSRF guard and s
 """
 from __future__ import annotations
 
+import concurrent.futures
 import logging
 import os
 import re
 import uuid
 from collections import OrderedDict
 import threading
-from typing import Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import requests
 
@@ -158,6 +159,45 @@ def _search_pixabay_video(query: str) -> Optional[str]:
     return None
 
 
+def _search_wikimedia_media(query: str) -> Optional[Tuple[str, bool]]:
+    with socket_guard_scope(enabled=True):
+        resp = requests.get(
+            "https://commons.wikimedia.org/w/api.php",
+            params={
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": f"{query} filetype:bitmap|video",
+                "gsrnamespace": "6",
+                "gsrlimit": "6",
+                "prop": "imageinfo",
+                "iiprop": "url|mime|size",
+                "format": "json",
+            },
+            headers={"User-Agent": "ClipzStudio/1.0 (https://studio.claimspilot.online)"},
+            timeout=8,
+            allow_redirects=False,
+        )
+    if resp.status_code != 200:
+        return None
+    pages = (resp.json() or {}).get("query", {}).get("pages") or {}
+    vid_pick = None
+    img_pick = None
+    for page in pages.values():
+        info = (page.get("imageinfo") or [{}])[0]
+        u = str(info.get("url") or "").strip()
+        mime = str(info.get("mime") or "").lower()
+        w = int(info.get("width") or 0)
+        h = int(info.get("height") or 0)
+        size = int(info.get("size") or 0)
+        if not u.startswith("https://"):
+            continue
+        if ("video/mp4" in mime or "video/webm" in mime) and (0 < size <= MAX_BROLL_VIDEO_BYTES) and not vid_pick:
+            vid_pick = (u, False)
+        elif mime in ("image/jpeg", "image/png", "image/webp") and max(w, h) >= 720 and not img_pick:
+            img_pick = (u, True)
+    return vid_pick or img_pick
+
+
 def _search_openverse_image(query: str) -> Optional[str]:
     with socket_guard_scope(enabled=True):
         resp = requests.get(
@@ -220,7 +260,7 @@ def resolve_broll_asset(
 
     os.makedirs(cache_dir, exist_ok=True)
 
-    # 1. Pexels stock video -> 2. Pixabay stock video -> 3. Openverse zero-key CC photo (Ken Burns animated)
+    # 1. Pexels stock video -> 2. Pixabay stock video -> 3. Wikimedia video/photo -> 4. Openverse photo
     candidates = []
     try:
         px = _search_pexels_video(search_q, orientation)
@@ -235,6 +275,13 @@ def resolve_broll_asset(
                 candidates.append((pb, False, "pixabay"))
     except Exception as exc:
         logger.debug("Pixabay search note: %s", exc)
+    try:
+        if not candidates:
+            wm = _search_wikimedia_media(search_q)
+            if wm:
+                candidates.append((wm[0], wm[1], "wikimedia"))
+    except Exception as exc:
+        logger.debug("Wikimedia search note: %s", exc)
     try:
         if not candidates:
             ov = _search_openverse_image(search_q)
@@ -269,3 +316,115 @@ def resolve_broll_asset(
                 except OSError:
                     pass
     return None
+
+
+def resolve_broll_cutaways(
+    broll_cues: Optional[List[dict]],
+    default_query: str,
+    cache_dir: str,
+    *,
+    clip_dur: float,
+    broll_mode: str = "off",
+    custom_broll_id: str = "",
+    custom_topic: str = "",
+    broll_dir: str = "",
+    aspect_ratio: str = "9:16",
+    modal_volume=None,
+) -> List[Dict[str, object]]:
+    """
+    Resolve up to 2 spaced, speech-timed B-roll cutaways inside [2.2s, clip_dur - 1.5s].
+    Zero-key free sources (Wikimedia video/photo + Openverse) work automatically unless keys/custom media are supplied.
+    """
+    mode = normalize_broll_mode(broll_mode)
+    if (mode == "off" and not custom_broll_id) or clip_dur < 6.5:
+        return []
+
+    if custom_broll_id or custom_topic:
+        single = resolve_broll_asset(
+            custom_topic or default_query,
+            cache_dir,
+            broll_mode="custom" if mode == "off" else mode,
+            custom_broll_id=custom_broll_id,
+            custom_topic=custom_topic,
+            broll_dir=broll_dir,
+            aspect_ratio=aspect_ratio,
+            modal_volume=modal_volume,
+        )
+        if not single:
+            return []
+        st = round(min(3.4, max(2.2, clip_dur * 0.22)), 2)
+        dur = round(min(3.4, max(0.0, clip_dur - st - 1.2)), 2)
+        if dur < 1.8:
+            return []
+        return [{"path": single[0], "is_image": bool(single[1]), "source": single[2], "start_sec": st, "dur_sec": dur}]
+
+    normalized_cues: List[Dict[str, object]] = []
+    if isinstance(broll_cues, list):
+        for item in broll_cues:
+            if not isinstance(item, dict):
+                continue
+            q = re.sub(r"\s+", " ", str(item.get("query") or "").strip())[:80]
+            if not q:
+                continue
+            try:
+                off = float(item.get("offsetSec", 3.2) or 3.2)
+            except (TypeError, ValueError):
+                off = 3.2
+            try:
+                dur = float(item.get("durationSec", 2.8) or 2.8)
+            except (TypeError, ValueError):
+                dur = 2.8
+            off = round(max(2.2, min(clip_dur - 3.2, off)), 2)
+            dur = round(max(2.0, min(3.4, dur, clip_dur - off - 1.2)), 2)
+            if dur < 1.8:
+                continue
+            if normalized_cues and abs(off - float(normalized_cues[-1]["start_sec"])) < 5.5:
+                continue
+            normalized_cues.append({"query": q, "start_sec": off, "dur_sec": dur})
+            if len(normalized_cues) >= 2:
+                break
+
+    if not normalized_cues and default_query:
+        st = round(min(3.5, max(2.2, clip_dur * 0.24)), 2)
+        dur = round(min(3.2, max(0.0, clip_dur - st - 1.2)), 2)
+        if dur >= 1.8:
+            normalized_cues.append({"query": default_query, "start_sec": st, "dur_sec": dur})
+
+    if not normalized_cues:
+        return []
+
+    def _fetch_one(cue: Dict[str, object]) -> Optional[Dict[str, object]]:
+        res = resolve_broll_asset(
+            str(cue["query"]),
+            cache_dir,
+            broll_mode=mode,
+            broll_dir=broll_dir,
+            aspect_ratio=aspect_ratio,
+            modal_volume=modal_volume,
+        )
+        if not res:
+            return None
+        return {
+            "path": res[0],
+            "is_image": bool(res[1]),
+            "source": res[2],
+            "start_sec": cue["start_sec"],
+            "dur_sec": cue["dur_sec"],
+        }
+
+    if len(normalized_cues) == 1:
+        one = _fetch_one(normalized_cues[0])
+        return [one] if one else []
+
+    out: List[Dict[str, object]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        futs = [pool.submit(_fetch_one, c) for c in normalized_cues]
+        for f in futs:
+            try:
+                hit = f.result(timeout=18)
+                if hit:
+                    out.append(hit)
+            except Exception:
+                pass
+    out.sort(key=lambda item: float(item["start_sec"]))
+    return out

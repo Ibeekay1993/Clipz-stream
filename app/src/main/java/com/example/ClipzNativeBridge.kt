@@ -50,7 +50,10 @@ class ClipzNativeBridge(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val inspectExecutor = Executors.newFixedThreadPool(2)
     private val mediaJobExecutor = Executors.newFixedThreadPool(2)
+    private val remoteMonitorExecutor = Executors.newSingleThreadExecutor()
     private val activeFgJobs = AtomicInteger(0)
+    @Volatile private var activeMonitorJobId: String? = null
+    @Volatile private var activeMonitorGen = 0
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(300, TimeUnit.SECONDS)
@@ -118,6 +121,88 @@ class ClipzNativeBridge(
     }
 
     @JavascriptInterface
+    fun monitorRemoteJob(jobId: String, authToken: String, jobTitle: String) {
+        val cleanId = jobId.trim()
+        if (cleanId.isBlank()) return
+        if (activeMonitorJobId == cleanId) return
+        val myGen = ++activeMonitorGen
+        activeMonitorJobId = cleanId
+        val fgTitle = jobTitle.ifBlank { "Clipz AI Studio" }
+        remoteMonitorExecutor.execute {
+            val pollClient = httpClient.newBuilder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .build()
+            try {
+                withWakeLock("RemoteJobMonitor", fgTitle) {
+                    val maxProg = AtomicInteger(10)
+                    val deadline = System.currentTimeMillis() + 20 * 60 * 1000L
+                    while (activeMonitorGen == myGen && System.currentTimeMillis() < deadline) {
+                        val reqBuilder = Request.Builder().url("$MODAL_BASE_URL/api/jobs/status/$cleanId")
+                        if (authToken.isNotBlank()) {
+                            reqBuilder.addHeader("Authorization", "Bearer $authToken")
+                        }
+                        var status = "processing"
+                        var pct = maxProg.get()
+                        var step = "Processing in background..."
+                        try {
+                            pollClient.newCall(reqBuilder.build()).execute().use { resp ->
+                                if (resp.isSuccessful) {
+                                    val j = JSONObject(resp.body?.string().orEmpty())
+                                    status = j.optString("status", "processing")
+                                    pct = j.optInt("progress", pct)
+                                    step = j.optString("current_step", step)
+                                    if (status == "processing") {
+                                        val safePct = maxProg.updateAndGet { p -> maxOf(p, pct.coerceIn(5, 99)) }
+                                        ClipzJobService.startOrUpdate(
+                                            context.applicationContext,
+                                            fgTitle,
+                                            "${safePct}% — $step",
+                                            safePct,
+                                        )
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {}
+
+                        if (status == "completed") {
+                            ClipzJobService.showCompletedNotification(
+                                context.applicationContext,
+                                "Clips ready!",
+                                "Tap to view and download your vertical clips.",
+                            )
+                            break
+                        }
+                        if (status == "failed") {
+                            ClipzJobService.showCompletedNotification(
+                                context.applicationContext,
+                                "Clipz job paused",
+                                "Open Clipz to review or retry.",
+                            )
+                            break
+                        }
+                        try {
+                            Thread.sleep(2500L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                }
+            } finally {
+                if (activeMonitorGen == myGen) {
+                    activeMonitorJobId = null
+                }
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun stopRemoteJobMonitor() {
+        activeMonitorGen++
+        activeMonitorJobId = null
+    }
+
+    @JavascriptInterface
     fun isReady(): Boolean = ytdlReady
 
     private fun detectPlatform(url: String): String {
@@ -146,7 +231,7 @@ class ClipzNativeBridge(
         req.addOption("--no-warnings")
         req.addOption("--no-update")
         req.addOption("--no-part")
-        req.addOption("--concurrent-fragments", "8")
+        req.addOption("--concurrent-fragments", "12")
         req.addOption("--socket-timeout", "20")
         req.addOption("--retries", "2")
 
@@ -404,11 +489,11 @@ class ClipzNativeBridge(
                             req.addOption("--audio-format", "mp3")
                             req.addOption("--audio-quality", "192K")
                         } else {
-                            // Prefer single-container MP4 streams first so progress stays linear and remuxing cannot break on HLS/TS streams.
+                            // Prefer true 1080p/720p DASH H.264+AAC streams before progressive 360p MP4 fallbacks.
                             val fmt = when (quality) {
-                                "480p_mp4" -> "best[height<=480][ext=mp4]/bestvideo[height<=480][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=480]/best"
-                                "720p_mp4" -> "best[height<=720][ext=mp4]/bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720]/best"
-                                else -> "best[height<=1080][ext=mp4]/bestvideo[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=1080]/best"
+                                "480p_mp4" -> "bestvideo[height<=480][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=480]/best"
+                                "720p_mp4" -> "bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720]/best"
+                                else -> "bestvideo[height<=1080][height>=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][height>=720]+bestaudio/best[height<=1080][height>=720]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
                             }
                             req.addOption("-f", fmt)
                             if (isYouTube(url)) {
@@ -475,6 +560,14 @@ class ClipzNativeBridge(
         burnCaptions: Boolean,
         authToken: String,
         maxProgress: AtomicInteger,
+        trimMode: String = "natural",
+        subtitleLanguage: String = "auto",
+        brandLogoId: String = "",
+        brandAccent: String = "",
+        motionEffect: String = "kinetics",
+        brollMode: String = "off",
+        brollTopic: String = "",
+        brollId: String = "",
     ): JSONObject? {
         return try {
             // Phase 1: Compact audio-only fetch (~5-18 MB even for a 45-min video!)
@@ -526,13 +619,13 @@ class ClipzNativeBridge(
             audioFile.delete()
             if (analyzedClips.length() == 0) return null
 
-            // Phase 3: Download selected clip windows in parallel (2 workers keep phone RAM safe while cutting wait time)
+            // Phase 3: Download selected clip windows in parallel (3 workers + true 1080p DASH sharpness)
             val totalClips = analyzedClips.length()
-            emitMonotonicProgress(maxProgress, 44, "Selected $totalClips clips! Fetching selected video scenes...", "Clipz AI Studio")
+            emitMonotonicProgress(maxProgress, 44, "Selected $totalClips clips! Fetching 1080p scenes...", "Clipz AI Studio")
             val downloadedFiles = arrayOfNulls<File>(totalClips)
             val offsetsArray = DoubleArray(totalClips)
             val completedCount = AtomicInteger(0)
-            val secPool = Executors.newFixedThreadPool(minOf(2, totalClips).coerceAtLeast(1))
+            val secPool = Executors.newFixedThreadPool(minOf(3, totalClips).coerceAtLeast(1))
             try {
                 val secFutures = (0 until totalClips).map { i ->
                     val clipObj = analyzedClips.getJSONObject(i)
@@ -550,7 +643,7 @@ class ClipzNativeBridge(
                             applyCommonOptions(secReq, url, useAltClient)
                             secReq.addOption(
                                 "-f",
-                                "best[height<=720][ext=mp4]/bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720]/best",
+                                "bestvideo[height<=1080][height>=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][height>=720]+bestaudio/best[height<=1080][height>=720]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
                             )
                             secReq.addOption("--download-sections", rangeArg)
                             secReq.addOption("--merge-output-format", "mp4")
@@ -607,6 +700,14 @@ class ClipzNativeBridge(
                 .addFormDataPart("aspect_ratio", aspectRatio.ifBlank { "9:16" })
                 .addFormDataPart("tracking_mode", trackingMode.ifBlank { "smart" })
                 .addFormDataPart("burn_captions", burnCaptions.toString())
+                .addFormDataPart("trim_mode", trimMode.ifBlank { "natural" })
+                .addFormDataPart("subtitle_language", subtitleLanguage.ifBlank { "auto" })
+                .addFormDataPart("brand_logo_id", brandLogoId)
+                .addFormDataPart("brand_accent", brandAccent)
+                .addFormDataPart("motion_effect", motionEffect.ifBlank { "kinetics" })
+                .addFormDataPart("broll_mode", brollMode.ifBlank { "off" })
+                .addFormDataPart("broll_topic", brollTopic)
+                .addFormDataPart("broll_id", brollId)
 
             val renderReqBuilder = Request.Builder()
                 .url("$MODAL_BASE_URL/api/jobs/render-sections")
@@ -662,6 +763,37 @@ class ClipzNativeBridge(
     }
 
     @JavascriptInterface
+    fun clipMediaWithExtraJson(callbackId: String, optionsJson: String) {
+        val opts = try {
+            JSONObject(optionsJson)
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        clipMediaCore(
+            callbackId = callbackId,
+            url = opts.optString("url", ""),
+            numClips = opts.optInt("numClips", 3),
+            clipDuration = opts.optString("clipDuration", "auto"),
+            captionStyle = opts.optString("captionStyle", "neon"),
+            aspectRatio = opts.optString("aspectRatio", "9:16"),
+            trackingMode = opts.optString("trackingMode", "smart"),
+            burnCaptions = opts.optBoolean("burnCaptions", true),
+            authToken = opts.optString("authToken", ""),
+            liveDurationSec = opts.optInt("liveDurationSec", 120),
+            startSec = if (opts.isNull("startSec")) -1.0 else opts.optDouble("startSec", -1.0),
+            endSec = if (opts.isNull("endSec")) -1.0 else opts.optDouble("endSec", -1.0),
+            trimMode = opts.optString("trimMode", "natural"),
+            subtitleLanguage = opts.optString("subtitleLanguage", "auto"),
+            brandLogoId = opts.optString("brandLogoId", ""),
+            brandAccent = opts.optString("brandAccent", ""),
+            motionEffect = opts.optString("motionEffect", "kinetics"),
+            brollMode = opts.optString("brollMode", "off"),
+            brollTopic = opts.optString("brollTopic", ""),
+            brollId = opts.optString("brollId", ""),
+        )
+    }
+
+    @JavascriptInterface
     fun clipMediaWithOptions(
         callbackId: String,
         url: String,
@@ -675,6 +807,35 @@ class ClipzNativeBridge(
         liveDurationSec: Int,
         startSec: Double,
         endSec: Double,
+    ) {
+        clipMediaCore(
+            callbackId, url, numClips, clipDuration, captionStyle,
+            aspectRatio, trackingMode, burnCaptions, authToken,
+            liveDurationSec, startSec, endSec,
+        )
+    }
+
+    private fun clipMediaCore(
+        callbackId: String,
+        url: String,
+        numClips: Int,
+        clipDuration: String,
+        captionStyle: String,
+        aspectRatio: String,
+        trackingMode: String,
+        burnCaptions: Boolean,
+        authToken: String,
+        liveDurationSec: Int,
+        startSec: Double,
+        endSec: Double,
+        trimMode: String = "natural",
+        subtitleLanguage: String = "auto",
+        brandLogoId: String = "",
+        brandAccent: String = "",
+        motionEffect: String = "kinetics",
+        brollMode: String = "off",
+        brollTopic: String = "",
+        brollId: String = "",
     ) {
         mediaJobExecutor.execute {
             val workDir = File(context.cacheDir, "clipz_studio_${UUID.randomUUID().toString().take(8)}")
@@ -708,6 +869,8 @@ class ClipzNativeBridge(
                         val fastResult = tryFastYouTubeAudioThenSections(
                             url, workDir, numClips, clipDuration, captionStyle,
                             aspectRatio, trackingMode, burnCaptions, authToken, maxProgress,
+                            trimMode, subtitleLanguage, brandLogoId, brandAccent,
+                            motionEffect, brollMode, brollTopic, brollId,
                         )
                         if (fastResult != null) {
                             resolveJs(callbackId, fastResult)
@@ -716,17 +879,15 @@ class ClipzNativeBridge(
                         workDir.listFiles()?.forEach { it.deleteRecursively() }
                     }
 
-                    emitMonotonicProgress(maxProgress, 6, if (isLiveStream) "Capturing ${boundedLive}s live stream on phone..." else "Importing video stream on your phone...", fgTitle)
+                    emitMonotonicProgress(maxProgress, 6, if (isLiveStream) "Capturing ${boundedLive}s live stream on phone..." else "Importing 1080p stream on your phone...", fgTitle)
                     val outFile = File(workDir, "video_source.%(ext)s")
                     runWithYouTubeFallback(url) { useAltClient ->
                         workDir.listFiles()?.forEach { it.deleteRecursively() }
                         val req = YoutubeDLRequest(url)
                         applyCommonOptions(req, url, useAltClient)
-                        // Prefer pre-muxed single-stream MP4 first (zero ffmpeg merge overhead + monotonic progress);
-                        // omit strict --merge-output-format on non-YouTube so Twitch HLS streams never fail postprocessing.
                         req.addOption(
                             "-f",
-                            "best[height<=720][ext=mp4]/best[height<=480][ext=mp4]/bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720]/best",
+                            "bestvideo[height<=1080][height>=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][height>=720]+bestaudio/best[height<=1080][height>=720]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
                         )
                         if (isLiveStream) {
                             req.addOption("--downloader", "ffmpeg")
@@ -774,6 +935,14 @@ class ClipzNativeBridge(
                         .addFormDataPart("aspect_ratio", aspectRatio.ifBlank { "9:16" })
                         .addFormDataPart("tracking_mode", trackingMode.ifBlank { "smart" })
                         .addFormDataPart("burn_captions", burnCaptions.toString())
+                        .addFormDataPart("trim_mode", trimMode.ifBlank { "natural" })
+                        .addFormDataPart("subtitle_language", subtitleLanguage.ifBlank { "auto" })
+                        .addFormDataPart("brand_logo_id", brandLogoId)
+                        .addFormDataPart("brand_accent", brandAccent)
+                        .addFormDataPart("motion_effect", motionEffect.ifBlank { "kinetics" })
+                        .addFormDataPart("broll_mode", brollMode.ifBlank { "off" })
+                        .addFormDataPart("broll_topic", brollTopic)
+                        .addFormDataPart("broll_id", brollId)
                         .build()
 
                     val reqBuilder = Request.Builder()

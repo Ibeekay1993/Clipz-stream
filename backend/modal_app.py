@@ -42,8 +42,16 @@ image = (
         "&& cd /opt/bgutil-ytdlp-pot-provider/server "
         "&& /usr/local/bin/deno install --allow-scripts=npm:@swc/core,npm:canvas --frozen || true"
     )
+    # Bake OpenCV Res10 SSD face detector (20x more reliable than 2001 Haar cascades on hats, sunglasses & profiles)
+    .run_commands(
+        "mkdir -p /opt/clipz_models "
+        "&& curl -fsSL -o /opt/clipz_models/deploy.prototxt https://raw.githubusercontent.com/opencv/opencv/master/samples/dnn/face_detector/deploy.prototxt "
+        "&& curl -fsSL -o /opt/clipz_models/res10_300x300_ssd_iter_140000_fp16.caffemodel https://raw.githubusercontent.com/opencv/opencv_3rdparty/dnn_samples_face_detector_20180205_fp16/res10_300x300_ssd_iter_140000_fp16.caffemodel "
+        "|| true"
+    )
     .env({
-        "BUILD_ID": "20261227_v34",
+        "BUILD_ID": "20261229_v35",
+        "MODAL_IS_REMOTE": "1",
         "SUPABASE_URL": "https://tmfpcjbskawwqjsxeoqs.supabase.co",
         "SUPABASE_KEY": "sb_publishable_jIPY8GPLnjhrJVqdmmDvlg_gbVrRxj6",
         "GROQ_API_KEY": os.getenv("GROQ_API_KEY", ""),
@@ -101,8 +109,33 @@ def _ensure_bgutil_pot_server():
     threading.Thread(target=_spawn, daemon=True).start()
 
 
+@app.function(
+    image=image,
+    secrets=[modal.Secret.from_name("clipz-secrets")],
+    timeout=300,
+    cpu=4.0,
+    memory=4096,
+    max_containers=6,
+    volumes={"/root/storage": volume},
+)
+def render_clip_modal_worker(spec: dict) -> dict:
+    """Dedicated 4-vCPU container worker so multi-clip jobs render simultaneously with full encoding speed & sharpness."""
+    import sys
+    os.environ["BUILD_ID"] = "20261229_v35"
+    os.environ["MODAL_IS_REMOTE"] = "1"
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    sys.path.insert(0, "/root/backend")
+    import main as main_mod
+    main_mod.modal_volume = volume
+    try:
+        volume.reload()
+    except Exception:
+        pass
+    return main_mod.execute_single_render_worker_spec(spec)
+
+
 # Cost guard (Modal bills per physical core-second, so 8 cores x every request adds up fast):
-#  - cpu 4 / 4 GiB is plenty for ffmpeg + OpenCV at "superfast" preset
+#  - cpu 4 / 4 GiB is plenty for ffmpeg + OpenCV at "veryfast" preset
 #  - concurrent lets status polls share one container instead of each starting a new one
 #  - max_containers is a hard ceiling on how much a traffic spike can spend
 @app.function(
@@ -119,12 +152,15 @@ def _ensure_bgutil_pot_server():
 @modal.asgi_app()
 def fastapi_app():
     import sys
+    os.environ["BUILD_ID"] = "20261229_v35"
+    os.environ["MODAL_IS_REMOTE"] = "1"
     _ensure_bgutil_pot_server()
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     sys.path.insert(0, "/root/backend")
     import main as main_mod
     import social_publish as social_mod
     main_mod.modal_volume = volume
+    main_mod.modal_render_worker_fn = render_clip_modal_worker
     social_mod.set_modal_volume(volume)
     return main_mod.app
 

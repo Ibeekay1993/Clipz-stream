@@ -14,8 +14,8 @@ android {
     applicationId = "com.aistudio.lclipz.vclip"
     minSdk = 24
     targetSdk = 36
-    versionCode = 12
-    versionName = "1.11"
+    versionCode = 13
+    versionName = "1.12"
 
     ndk {
       abiFilters += listOf("arm64-v8a")

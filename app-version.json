@@ -1,13 +1,12 @@
 {
-  "versionCode": 12,
-  "versionName": "1.11",
+  "versionCode": 13,
+  "versionName": "1.12",
   "apkUrl": "https://studio.claimspilot.online/clipz-android.apk",
   "highlights": [
-    "Videos download directly inside Clipz with a live progress bar",
-    "Direct TikTok, X, and phone sharing right after saving",
-    "Automatic background downloads for future updates",
-    "Faster AI share captions and automatic session refresh",
-    "Live Twitch and Kick capture plus steadier screen-lock downloads"
+    "Background clipping keeps running cleanly when your screen locks or you switch apps",
+    "Crisper 1080p HD clips with smarter two-speaker split-screen framing",
+    "Automatic AI-timed B-roll cutaways and full-video highlight scanning on long videos",
+    "Completion alerts when your clips finish rendering"
   ],
-  "notes": "In-app download progress, reliable TikTok and X sharing, and automatic background update downloads."
+  "notes": "Faster parallel clipping, sharper 1080p two-speaker framing, AI B-roll cutaways, and background lock-screen resilience."
 }

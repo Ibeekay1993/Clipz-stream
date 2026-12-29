@@ -119,6 +119,44 @@ class ClipzJobService : Service() {
             }
         }
 
+        fun showCompletedNotification(context: Context, title: String, detail: String) {
+            try {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val doneChannelId = "clipz_bg_done"
+                    if (nm.getNotificationChannel(doneChannelId) == null) {
+                        val ch = NotificationChannel(
+                            doneChannelId,
+                            "Clipz Completed Clips",
+                            NotificationManager.IMPORTANCE_DEFAULT,
+                        ).apply {
+                            description = "Alerts when video clipping or download finishes in background"
+                        }
+                        nm.createNotificationChannel(ch)
+                    }
+                    val launchIntent = Intent(context, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    }
+                    val pi = PendingIntent.getActivity(
+                        context,
+                        1,
+                        launchIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    val notif = Notification.Builder(context, doneChannelId)
+                        .setContentTitle(title)
+                        .setContentText(detail)
+                        .setSmallIcon(R.mipmap.ic_launcher)
+                        .setContentIntent(pi)
+                        .setAutoCancel(true)
+                        .build()
+                    nm.notify(NOTIFICATION_DONE_ID, notif)
+                }
+            } catch (_: Exception) {}
+        }
+
+        private const val NOTIFICATION_DONE_ID = 4402
+
         fun stop(context: Context) {
             val intent = Intent(context, ClipzJobService::class.java).apply {
                 action = ACTION_STOP

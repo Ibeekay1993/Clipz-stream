@@ -1764,7 +1764,7 @@ def download_youtube_section(url: str, out_dir: str, start: float, end: float, i
                 )
 
     extra_opts = {
-        "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
+        "format": "bestvideo[height<=1080][height>=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][height>=720]+bestaudio/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
         "merge_output_format": "mp4",
         "final_ext": "mp4",
         "outtmpl": out_file,
@@ -1812,6 +1812,7 @@ class Chunk:
     start: float; end: float; text: str; words: List[dict]; score: int = 0
     hook: str = "General"; reasons: List[str] = field(default_factory=list); viable: bool = False
     broll_query: str = ""
+    broll_cues: List[dict] = field(default_factory=list)
     social_caption: str = ""
     hashtags: List[str] = field(default_factory=list)
     @property
@@ -2058,8 +2059,9 @@ def transcribe(video_path: str, progress_cb=None) -> List[dict]:
         chunk_pattern = os.path.join(temp_dir, "audio_%04d.mp3")
         command = [
             resolve_media_binary("FFMPEG_BINARY", "ffmpeg"), "-y", "-hide_banner", "-loglevel", "error",
+            "-threads", "4",
             "-i", video_path, "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000",
-            "-c:a", "libmp3lame", "-b:a", "32k", "-f", "segment", "-segment_time", "600",
+            "-c:a", "libmp3lame", "-b:a", "24k", "-f", "segment", "-segment_time", "600",
             "-reset_timestamps", "1", chunk_pattern,
         ]
         extraction = subprocess.run(command, capture_output=True, text=True, timeout=180)
@@ -2115,7 +2117,7 @@ def transcribe(video_path: str, progress_cb=None) -> List[dict]:
         if len(indexed_chunks) > 1:
             done_chunks = 0
             chunk_results = []
-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(indexed_chunks))) as pool:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(indexed_chunks))) as pool:
                 futures = [pool.submit(_transcribe_single_chunk, item) for item in indexed_chunks]
                 for future in concurrent.futures.as_completed(futures):
                     chunk_results.append(future.result())
@@ -2309,7 +2311,17 @@ def fill_requested_chunks(chosen: List[Tuple[Chunk, str]], n: int, candidates: L
     if len(chosen) >= n:
         return chosen[:n]
     existing = [(c.start, c.end) for c, _ in chosen]
-    fallback_pool = candidates or []
+    # Rank remaining candidates by hook strength rather than picking chronological 00:00 segments
+    ranked_pool = list(candidates or [])
+    if ranked_pool:
+        scored_pool = []
+        for c in ranked_pool:
+            c_eval = c if getattr(c, "score", 0) > 0 else score(Chunk(c.start, c.end, c.text, c.words))
+            scored_pool.append((int(getattr(c_eval, "score", 0) or 0), c))
+        scored_pool.sort(key=lambda item: (-item[0], item[1].start))
+        fallback_pool = [item[1] for item in scored_pool]
+    else:
+        fallback_pool = []
     for fallback in fallback_pool:
         if len(chosen) >= n:
             break
@@ -2734,14 +2746,37 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 # ============================================================================
 # TIER 3: DELIVERY LAYER (FFmpeg OpenCV Face-Tracking Crop & Supabase)
 # ============================================================================
-def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fps: float = 1.5, aspect_ratio: str = "9:16") -> list:
-    """Track active speaker face center (480px scale + frontal/alt2/profile + motion fallback, avoiding empty wall centering)."""
+_DNN_FACE_TLS = threading.local()
+_DNN_PROTO_PATH = "/opt/clipz_models/deploy.prototxt"
+_DNN_MODEL_PATH = "/opt/clipz_models/res10_300x300_ssd_iter_140000_fp16.caffemodel"
+
+
+def _get_thread_dnn_face_net():
+    """Return a thread-local OpenCV Res10 SSD face detector when baked into the container."""
+    cached = getattr(_DNN_FACE_TLS, "net", None)
+    if cached is not None:
+        return None if cached is False else cached
+    try:
+        import cv2
+        if os.path.isfile(_DNN_PROTO_PATH) and os.path.isfile(_DNN_MODEL_PATH):
+            net = cv2.dnn.readNetFromCaffe(_DNN_PROTO_PATH, _DNN_MODEL_PATH)
+            _DNN_FACE_TLS.net = net
+            return net
+    except Exception as exc:
+        logger.debug("DNN face net unavailable, using Haar fallback: %s", exc)
+    _DNN_FACE_TLS.net = False
+    return None
+
+
+def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fps: float = 1.5, aspect_ratio: str = "9:16", meta_out: Optional[dict] = None) -> list:
+    """Track active speaker face center (DNN Res10 primary + Haar fallback, margin-safe clamp & 2-speaker split detection)."""
     try:
         import cv2
         import numpy as np
         if not os.path.exists(vpath):
             return []
 
+        dnn_net = _get_thread_dnn_face_net()
         frontal_path = cv2.data.haarcascades + 'haarcascade_frontalface_default.xml'
         alt2_path = cv2.data.haarcascades + 'haarcascade_frontalface_alt2.xml'
         profile_path = cv2.data.haarcascades + 'haarcascade_profileface.xml'
@@ -2750,7 +2785,7 @@ def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fp
         alt2_cascade = cv2.CascadeClassifier(alt2_path) if os.path.exists(alt2_path) else None
         profile_cascade = cv2.CascadeClassifier(profile_path) if os.path.exists(profile_path) else None
 
-        if not frontal_cascade and not alt2_cascade and not profile_cascade:
+        if not dnn_net and not frontal_cascade and not alt2_cascade and not profile_cascade:
             return []
 
         cap = cv2.VideoCapture(vpath)
@@ -2764,6 +2799,7 @@ def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fp
         scale = target_w / max(1.0, orig_w)
         target_h = max(1, int(orig_h * scale))
         width = float(target_w)
+        height_f = float(target_h)
 
         ratio_num = 1.0 if (aspect_ratio or "9:16").strip() == "1:1" else (9.0 / 16.0)
         crop_width_norm = min(0.95, max(0.22, (orig_h * ratio_num) / max(1.0, orig_w)))
@@ -2777,17 +2813,41 @@ def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fp
         points = []
         prev_gray = None
         tracked_x = None
+        split_left_xs = []
+        split_right_xs = []
+        sampled_frames = 0
 
         while current_frame <= end_frame:
             ret, frame = cap.read()
             if not ret:
                 break
+            sampled_frames += 1
             t_rel = (current_frame - start_frame) / fps
             small = cv2.resize(frame, (target_w, target_h), interpolation=cv2.INTER_LINEAR) if scale < 0.99 else frame
             gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
 
             faces = []
-            if frontal_cascade:
+            if dnn_net is not None:
+                try:
+                    blob = cv2.dnn.blobFromImage(small, 1.0, (300, 300), (104.0, 177.0, 123.0))
+                    dnn_net.setInput(blob)
+                    dets = dnn_net.forward()
+                    for idx_d in range(dets.shape[2]):
+                        conf = float(dets[0, 0, idx_d, 2])
+                        if conf < 0.45:
+                            continue
+                        fx1 = int(max(0.0, min(1.0, float(dets[0, 0, idx_d, 3]))) * width)
+                        fy1 = int(max(0.0, min(1.0, float(dets[0, 0, idx_d, 4]))) * height_f)
+                        fx2 = int(max(0.0, min(1.0, float(dets[0, 0, idx_d, 5]))) * width)
+                        fy2 = int(max(0.0, min(1.0, float(dets[0, 0, idx_d, 6]))) * height_f)
+                        fw = fx2 - fx1
+                        fh = fy2 - fy1
+                        if fw >= 14 and fh >= 16:
+                            faces.append((fx1, fy1, fw, fh))
+                except Exception:
+                    faces = []
+
+            if not faces and frontal_cascade:
                 faces = list(frontal_cascade.detectMultiScale(gray, scaleFactor=1.18, minNeighbors=4, minSize=(18, 18)))
             if not faces and alt2_cascade:
                 faces = list(alt2_cascade.detectMultiScale(gray, scaleFactor=1.18, minNeighbors=3, minSize=(18, 18)))
@@ -2802,25 +2862,37 @@ def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fp
                         frame_w = gray.shape[1]
                         faces = [(frame_w - (px + pw), py, pw, ph) for (px, py, pw, ph) in left_profiles]
 
+            bg_med_motion = 0.0
+            if prev_gray is not None:
+                try:
+                    bg_med_motion = float(np.median(cv2.absdiff(gray, prev_gray)))
+                except Exception:
+                    bg_med_motion = 0.0
+
             if len(faces) > 0:
                 frame_area = float(small.shape[0] * small.shape[1])
                 face_scores = []
                 for x, y, w, h in faces:
-                    center_x = (x + w / 2.0) / width
+                    raw_cx = (x + w / 2.0) / width
+                    fw_norm = w / width
+                    safe_pad = max(0.06, min(0.20, fw_norm * 0.65))
+                    center_x = min(1.0 - safe_pad, max(safe_pad, raw_cx))
                     size_score = min(1.0, (w * h) / max(1.0, frame_area * 0.08))
                     center_score = 1.0 - min(1.0, abs(center_x - 0.5) * 2.0)
                     continuity_score = 1.0 - min(1.0, abs(center_x - tracked_x) * 2.6) if tracked_x is not None else center_score
                     motion_score = 0.0
                     if prev_gray is not None:
-                        mouth_y1 = y + int(h * 0.50)
+                        mouth_y1 = y + int(h * 0.52)
                         mouth_y2 = min(gray.shape[0], y + h)
                         mouth_x1 = max(0, x)
                         mouth_x2 = min(gray.shape[1], x + w)
                         curr_roi = gray[mouth_y1:mouth_y2, mouth_x1:mouth_x2]
                         prev_roi = prev_gray[mouth_y1:mouth_y2, mouth_x1:mouth_x2]
                         if curr_roi.size and prev_roi.shape == curr_roi.shape:
-                            motion_score = min(1.0, float(np.mean(cv2.absdiff(curr_roi, prev_roi))) / 14.0)
-                    score_val = (motion_score * 0.44) + (continuity_score * 0.34) + (size_score * 0.14) + (center_score * 0.08)
+                            raw_mouth = float(np.mean(cv2.absdiff(curr_roi, prev_roi)))
+                            net_mouth = max(0.0, raw_mouth - (bg_med_motion * 0.85))
+                            motion_score = min(1.0, net_mouth / 11.0)
+                    score_val = (motion_score * 0.48) + (continuity_score * 0.30) + (size_score * 0.14) + (center_score * 0.08)
                     face_scores.append((score_val, center_x, motion_score, w * h))
 
                 ranked = sorted(face_scores, key=lambda item: item[0], reverse=True)
@@ -2835,11 +2907,15 @@ def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fp
                     # Never average far-apart podcast seats (which would point the camera at empty background).
                     if group_span <= crop_width_norm * 0.42:
                         center_x_norm = min(0.95, max(0.05, (min_center + max_center) / 2.0))
-                    elif tracked_x is not None:
-                        # Hysteresis: stay on current speaker unless a different face shows clearly stronger speaking motion.
-                        stay_cand = min(ranked, key=lambda item: abs(item[1] - tracked_x))
-                        if abs(stay_cand[1] - tracked_x) <= crop_width_norm * 0.35 and (best_score - stay_cand[0]) < 0.10:
-                            center_x_norm = stay_cand[1]
+                    else:
+                        if min_center <= 0.48 and max_center >= 0.52 and group_span >= crop_width_norm * 0.72:
+                            split_left_xs.append(min_center)
+                            split_right_xs.append(max_center)
+                        if tracked_x is not None:
+                            # Hysteresis: stay on current speaker unless a different face shows clearly stronger speaking motion.
+                            stay_cand = min(ranked, key=lambda item: abs(item[1] - tracked_x))
+                            if abs(stay_cand[1] - tracked_x) <= crop_width_norm * 0.35 and (best_score - stay_cand[0]) < 0.09:
+                                center_x_norm = stay_cand[1]
 
                 tracked_x = center_x_norm
                 points.append((t_rel, center_x_norm))
@@ -2866,6 +2942,16 @@ def analyze_face_centers(vpath: str, start_sec: float, end_sec: float, sample_fp
                 current_frame += 1
             current_frame += 1
         cap.release()
+
+        if isinstance(meta_out, dict):
+            is_widescreen = orig_w >= orig_h * 1.45
+            if is_widescreen and aspect_ratio == "9:16" and sampled_frames >= 4 and len(split_left_xs) >= max(4, int(sampled_frames * 0.42)):
+                l_med = sorted(split_left_xs)[len(split_left_xs) // 2]
+                r_med = sorted(split_right_xs)[len(split_right_xs) // 2]
+                meta_out["split_pair"] = (
+                    min(0.42, max(0.14, float(l_med))),
+                    max(0.58, min(0.86, float(r_med))),
+                )
         return points
     except Exception as e:
         logger.warning(f"OpenCV face tracking error: {e}")
@@ -2967,8 +3053,8 @@ def upload_user_clip_to_supabase(local_path: str, user_id: str, access_token: st
         logger.warning(f"Supabase user clip upload error: {e}")
         return None
 
-def transcode_and_upload(src: str, start: float, end: float, out: str, words: List[dict] = None, burn_captions: bool = False, caption_style: str = "neon", user_id: str = None, access_token: str = None, aspect_ratio: str = "9:16", tracking_mode: str = "smart", source_info: Optional[dict] = None, ffmpeg_threads: int = 2, trim_mode: str = "natural", subtitle_language: str = "auto", brand_logo_id: Optional[str] = None, brand_accent: Optional[str] = None, motion_effect: str = "kinetics", broll_mode: str = "off", broll_query: str = "", broll_topic: str = "", broll_id: str = "", hook_title: str = "") -> str:
-    """Render a crisp 1080p clip with de-jittered speaker crop, clean audio fades, optional B-roll cutaways, motion kinetics, brand logo, and translated ASS captions."""
+def transcode_and_upload(src: str, start: float, end: float, out: str, words: List[dict] = None, burn_captions: bool = False, caption_style: str = "neon", user_id: str = None, access_token: str = None, aspect_ratio: str = "9:16", tracking_mode: str = "smart", source_info: Optional[dict] = None, ffmpeg_threads: int = 2, trim_mode: str = "natural", subtitle_language: str = "auto", brand_logo_id: Optional[str] = None, brand_accent: Optional[str] = None, motion_effect: str = "kinetics", broll_mode: str = "off", broll_query: str = "", broll_topic: str = "", broll_id: str = "", hook_title: str = "", broll_cues: Optional[List[dict]] = None) -> str:
+    """Render a crisp 1080p clip with de-jittered speaker crop / auto 2-speaker split-screen, clean audio fades, multi-beat B-roll cutaways, motion kinetics, brand logo, and translated ASS captions."""
     norm_trim = normalize_trim_mode(trim_mode)
     norm_lang = normalize_subtitle_language(subtitle_language)
     norm_motion = broll_engine.normalize_motion_effect(motion_effect)
@@ -2979,15 +3065,21 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
     is_compacted = len(keep_segments) > 1 or (keep_segments and abs((keep_segments[0][1] - keep_segments[0][0]) - (end - start)) > 0.35)
     total_dur = max(1.0, sum(e_k - s_k for s_k, e_k in keep_segments))
 
-    # 1. Analyze face positions for dynamic speaker tracking (for vertical/square crops)
+    # 1. Analyze face positions for dynamic speaker tracking or automatic 2-speaker split-screen
+    face_meta: Dict[str, Any] = {}
+    split_pair: Optional[Tuple[float, float]] = None
     if (aspect_ratio or "9:16") == "16:9" or (tracking_mode or "smart") == "center":
         crop_x_expr = "(in_w-out_w)/2"
     else:
-        face_pts = analyze_face_centers(src, start, end, aspect_ratio=aspect_ratio)
+        face_pts = analyze_face_centers(src, start, end, aspect_ratio=aspect_ratio, meta_out=face_meta)
         if is_compacted:
             face_pts = _remap_face_points_for_segments(face_pts, start, keep_segments)
         crop_x_expr = build_dynamic_crop_x_expr(face_pts, tracking_mode=tracking_mode)
-        logger.info(f"OpenCV Face Tracking ({tracking_mode}) generated {len(face_pts)} face samples. Crop X expr: {crop_x_expr[:60]}...")
+        if (aspect_ratio or "9:16") == "9:16" and (tracking_mode or "smart") == "smart" and face_meta.get("split_pair"):
+            split_pair = face_meta["split_pair"]
+            logger.info("Two-speaker split-screen activated: left=%.2f right=%.2f", split_pair[0], split_pair[1])
+        else:
+            logger.info(f"OpenCV Face Tracking ({tracking_mode}) generated {len(face_pts)} face samples. Crop X expr: {crop_x_expr[:60]}...")
 
     # 2. Generate ASS subtitles when captions are enabled (after compaction & optional translation).
     ass_path = out + ".ass"
@@ -3005,12 +3097,14 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
         use_subtitles = os.path.exists(ass_path)
 
     logo_path = resolve_brand_logo_path(brand_logo_id)
-    broll_asset = None
+    broll_cutaways: List[Dict[str, object]] = []
     if (norm_broll != "off" or broll_id) and total_dur >= 6.5:
         try:
-            broll_asset = broll_engine.resolve_broll_asset(
+            broll_cutaways = broll_engine.resolve_broll_cutaways(
+                broll_cues,
                 broll_query,
                 os.path.join(BROLL_DIR, "stock_cache"),
+                clip_dur=total_dur,
                 broll_mode=norm_broll,
                 custom_broll_id=broll_id,
                 custom_topic=broll_topic,
@@ -3035,10 +3129,12 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
             has_audio = True
 
         ffmpeg_bin = resolve_media_binary("FFMPEG_BINARY", "ffmpeg")
+        use_split_screen = bool(allow_complex and split_pair and (aspect_ratio or "9:16") == "9:16")
         wants_complex = allow_complex and (
-            len(keep_segments) > 1
+            use_split_screen
+            or len(keep_segments) > 1
             or bool(logo_path)
-            or bool(broll_asset)
+            or bool(broll_cutaways)
             or norm_motion in ("cinematic", "punch")
         )
         fade_out_st = max(0.30, total_dur - 0.10)
@@ -3096,13 +3192,27 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
                     fc_parts.append(f"[0:a]atrim=start={rs:.3f}:end={re_:.3f},asetpts=PTS-STARTPTS[acomp]")
                 video_in = "[vraw]"
 
-            crop_suffix = ""
-            if norm_motion == "cinematic":
-                crop_suffix = ",eq=contrast=1.06:saturation=1.12:brightness=0.01,vignette=angle=PI/7"
-            fc_parts.append(f"{video_in}{filter_crop}{crop_suffix}[vcrop]")
+            crop_grade = ",eq=contrast=1.06:saturation=1.12:brightness=0.01,vignette=angle=PI/7" if norm_motion == "cinematic" else ""
+            if use_split_screen and split_pair:
+                lx, rx = split_pair
+                fc_parts.append(f"{video_in}split=2[vsl][vsr]")
+                fc_parts.append(
+                    f"[vsl]crop=w='min(iw*0.48,ih*0.80*1080/958)':h='ih*0.80':"
+                    f"x='min(max(0,iw*{lx:.4f}-ow/2),iw-ow)':y='max(0,ih*0.04)',"
+                    f"scale=1080:958:flags=lanczos,unsharp=5:5:0.75:5:5:0.0,setsar=1,"
+                    f"pad=1080:962:0:0:#0f1318[vtop]"
+                )
+                fc_parts.append(
+                    f"[vsr]crop=w='min(iw*0.48,ih*0.80*1080/958)':h='ih*0.80':"
+                    f"x='min(max(0,iw*{rx:.4f}-ow/2),iw-ow)':y='max(0,ih*0.04)',"
+                    f"scale=1080:958:flags=lanczos,unsharp=5:5:0.75:5:5:0.0,setsar=1[vbot]"
+                )
+                fc_parts.append(f"[vtop][vbot]vstack=inputs=2{crop_grade}[vcrop]")
+            else:
+                fc_parts.append(f"{video_in}{filter_crop}{crop_grade}[vcrop]")
             cur_v = "[vcrop]"
 
-            if norm_motion == "punch" and total_dur >= 10.0:
+            if (not use_split_screen) and norm_motion == "punch" and total_dur >= 10.0:
                 fc_parts.append(
                     f"{cur_v}split=2[vnorm][vfz];"
                     f"[vfz]crop=iw*0.92:ih*0.92:(iw-ow)/2:(ih-oh)/2,scale={target_w}:{target_h}:flags=lanczos[vzoom];"
@@ -3117,33 +3227,35 @@ def transcode_and_upload(src: str, start: float, end: float, out: str, words: Li
             ]
             next_in_idx = 1
 
-            if broll_asset and total_dur >= 6.5:
-                b_path, b_is_img, _b_src = broll_asset
-                b_start = round(min(3.8, total_dur * 0.25), 2)
-                b_dur = round(min(3.5, total_dur - b_start - 1.2), 2)
-                if b_dur >= 1.8:
-                    b_end = round(b_start + b_dur, 2)
-                    b_idx = next_in_idx
-                    next_in_idx += 1
-                    if b_is_img:
-                        cmd.extend(["-loop", "1", "-framerate", "30", "-t", f"{b_dur + 0.5:.2f}", "-i", b_path])
-                        zw = int(target_w * 1.16)
-                        zh = int(target_h * 1.16)
-                        d_frames = max(60, int(round(b_dur * 30)) + 8)
-                        fc_parts.append(
-                            f"[{b_idx}:v]scale={zw}:{zh}:force_original_aspect_ratio=increase:flags=lanczos,"
-                            f"crop={zw}:{zh},"
-                            f"zoompan=z='min(1+0.0014*on,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={d_frames}:fps=30:s={target_w}x{target_h},"
-                            f"setsar=1,trim=0:{b_dur:.3f},setpts=PTS-STARTPTS+{b_start:.3f}/TB[bv_t]"
-                        )
-                    else:
-                        cmd.extend(["-stream_loop", "-1", "-t", f"{b_dur + 0.5:.2f}", "-i", b_path])
-                        fc_parts.append(
-                            f"[{b_idx}:v]scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=lanczos,"
-                            f"crop={target_w}:{target_h},fps=30,setsar=1,trim=0:{b_dur:.3f},setpts=PTS-STARTPTS+{b_start:.3f}/TB[bv_t]"
-                        )
-                    fc_parts.append(f"{cur_v}[bv_t]overlay=0:0:enable='between(t,{b_start:.3f},{b_end:.3f})':eof_action=pass[vbroll]")
-                    cur_v = "[vbroll]"
+            for br_i, cutaway in enumerate(broll_cutaways[:2]):
+                b_path = str(cutaway["path"])
+                b_is_img = bool(cutaway["is_image"])
+                b_start = float(cutaway["start_sec"])
+                b_dur = float(cutaway["dur_sec"])
+                if b_dur < 1.8:
+                    continue
+                b_end = round(b_start + b_dur, 2)
+                b_idx = next_in_idx
+                next_in_idx += 1
+                if b_is_img:
+                    cmd.extend(["-loop", "1", "-framerate", "30", "-t", f"{b_dur + 0.5:.2f}", "-i", b_path])
+                    zw = int(target_w * 1.16)
+                    zh = int(target_h * 1.16)
+                    d_frames = max(60, int(round(b_dur * 30)) + 8)
+                    fc_parts.append(
+                        f"[{b_idx}:v]scale={zw}:{zh}:force_original_aspect_ratio=increase:flags=lanczos,"
+                        f"crop={zw}:{zh},"
+                        f"zoompan=z='min(1+0.0014*on,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={d_frames}:fps=30:s={target_w}x{target_h},"
+                        f"setsar=1,trim=0:{b_dur:.3f},setpts=PTS-STARTPTS+{b_start:.3f}/TB[bv_{br_i}]"
+                    )
+                else:
+                    cmd.extend(["-stream_loop", "-1", "-t", f"{b_dur + 0.5:.2f}", "-i", b_path])
+                    fc_parts.append(
+                        f"[{b_idx}:v]scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                        f"crop={target_w}:{target_h},fps=30,setsar=1,trim=0:{b_dur:.3f},setpts=PTS-STARTPTS+{b_start:.3f}/TB[bv_{br_i}]"
+                    )
+                fc_parts.append(f"{cur_v}[bv_{br_i}]overlay=0:0:enable='between(t,{b_start:.3f},{b_end:.3f})':eof_action=pass[vbroll_{br_i}]")
+                cur_v = f"[vbroll_{br_i}]"
 
             if logo_path:
                 l_idx = next_in_idx
@@ -3393,11 +3505,178 @@ Return ONLY a JSON object with key "clips". Each clip must have:
 
 _resolve_groq_chat_models = resolve_groq_chat_models
 
+_EDITOR_SKILL_CACHE: Optional[str] = None
+_DEFAULT_EDITOR_SKILL = (
+    "You are a senior short-form retention video editor. Pick the strongest standalone moments evenly across "
+    "the full video timeline (never favor the intro or filler), craft punchy 4-7 word titles, and output 1-2 "
+    "specific spoken-word timed brollCues per clip when visual cutaways genuinely illustrate concrete nouns or actions."
+)
+
+
+def load_editor_skill_prompt() -> str:
+    """Load Clipz's short-form editing & B-roll skill specification for LLM system prompts."""
+    global _EDITOR_SKILL_CACHE
+    if _EDITOR_SKILL_CACHE is not None:
+        return _EDITOR_SKILL_CACHE
+    here = os.path.dirname(os.path.abspath(__file__))
+    for skill_path in (
+        os.path.join(here, "editor_skill.md"),
+        os.path.join(here, "backend", "editor_skill.md"),
+        "/root/backend/editor_skill.md",
+    ):
+        try:
+            if os.path.isfile(skill_path):
+                with open(skill_path, "r", encoding="utf-8") as f:
+                    text = f.read().strip()
+                if text:
+                    _EDITOR_SKILL_CACHE = text[:4500]
+                    return _EDITOR_SKILL_CACHE
+        except OSError:
+            pass
+    _EDITOR_SKILL_CACHE = _DEFAULT_EDITOR_SKILL
+    return _EDITOR_SKILL_CACHE
+
+
+def _prioritize_selector_models(models: List[str], prefer_flagship: bool = True) -> List[str]:
+    if not models:
+        return []
+    if not prefer_flagship:
+        fast_first = sorted(models, key=lambda m: (0 if ("8b" in m or "instant" in m or "scout" in m) else 1))
+        return fast_first[:4]
+    flagship_first = sorted(models, key=lambda m: (0 if ("llama-3.3-70b" in m or "70b" in m or "maverick" in m) else 1))
+    return flagship_first[:4]
+
+
+def _map_reduce_select_with_groq(client, chunks: List[Chunk], n: int, skill_prompt: str, fast_models: List[str], reduce_models: List[str]) -> List[dict]:
+    """Full-timeline Map-Reduce AI selection so 1-3h podcasts evaluate start, middle, and end equally."""
+    import math
+    window_size = 24
+    windows: List[List[Tuple[int, Chunk]]] = [
+        [(i, chunks[i]) for i in range(s, min(len(chunks), s + window_size))]
+        for s in range(0, len(chunks), window_size)
+    ]
+    per_win = max(3, min(6, int(math.ceil((max(n, 3) * 1.8) / max(1, len(windows)))) + 1))
+
+    def _map_window(win_items: List[Tuple[int, Chunk]]) -> List[dict]:
+        win_payload = [
+            {"id": idx, "start": round(c.start, 1), "end": round(c.end, 1), "text": c.text[:380]}
+            for idx, c in win_items
+        ]
+        map_prompt = (
+            f"Scan ALL chunks in this section of a longer video and return the TOP {per_win} strongest standalone hooks.\n"
+            f"Avoid intros, outros, and sponsor reads. Prioritize high-stakes stories, contrarian claims, actionable insights, and emotional turns.\n\n"
+            f"CHUNKS:\n{json.dumps(win_payload)}\n\n"
+            f'Return ONLY valid JSON: {{"candidates": [{{"chunk_id": int, "hookScore": int (70-99), "reason": "short 1-line hook summary"}}]}}'
+        )
+        for model_name in fast_models[:2]:
+            try:
+                resp = client.chat.completions.create(
+                    model=model_name,
+                    messages=[{"role": "system", "content": skill_prompt}, {"role": "user", "content": map_prompt}],
+                    response_format={"type": "json_object"},
+                    temperature=0.2,
+                    max_tokens=900,
+                )
+                data = parse_json_object(resp.choices[0].message.content or "") or {}
+                items = data.get("candidates") or data.get("clips") or []
+                if isinstance(items, list) and items:
+                    valid = []
+                    for item in items:
+                        try:
+                            cid = int(item.get("chunk_id", -1))
+                        except (TypeError, ValueError):
+                            continue
+                        if 0 <= cid < len(chunks):
+                            valid.append({"chunk_id": cid, "hookScore": int(item.get("hookScore") or 82), "reason": str(item.get("reason") or "")})
+                    if valid:
+                        return valid
+            except Exception as exc:
+                logger.debug("Map window Groq error (%s): %s", model_name, exc)
+        # Local heuristic guarantee if a window call fails
+        local_scored = sorted(
+            [(score(Chunk(c.start, c.end, c.text, c.words)).score, idx, c) for idx, c in win_items],
+            key=lambda x: -x[0],
+        )
+        return [{"chunk_id": idx, "hookScore": sc, "reason": "; ".join(c.reasons[:1])} for sc, idx, c in local_scored[:per_win]]
+
+    map_candidates: List[dict] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(windows))) as pool:
+        futs = [pool.submit(_map_window, w) for w in windows]
+        for f in futs:
+            try:
+                map_candidates.extend(f.result(timeout=12))
+            except Exception:
+                pass
+
+    # Keep top balanced finalists across timeline (up to 42 for concise high-precision Reduce)
+    seen_ids = set()
+    unique_cands = []
+    for item in sorted(map_candidates, key=lambda x: -int(x.get("hookScore") or 0)):
+        cid = int(item["chunk_id"])
+        if cid in seen_ids:
+            continue
+        seen_ids.add(cid)
+        unique_cands.append((cid, int(item.get("hookScore") or 80), str(item.get("reason") or "")))
+    cap = min(42, max(n * 3, 24))
+    shortlist = sorted(unique_cands[:cap], key=lambda item: item[0])
+    if not shortlist:
+        return []
+
+    reduce_payload = [
+        {
+            "id": cid,
+            "start": round(chunks[cid].start, 1),
+            "end": round(chunks[cid].end, 1),
+            "duration": round(chunks[cid].duration, 1),
+            "hintScore": hscore,
+            "hint": hint,
+            "text": chunks[cid].text[:650],
+        }
+        for cid, hscore, hint in shortlist
+    ]
+    reduce_prompt = f"""
+You scanned the ENTIRE long video across all time blocks and gathered these top candidate moments.
+Select EXACTLY {n} distinct, non-overlapping clips that represent the absolute highest-retention highlights across the whole video.
+Follow your editor skill rules: strong 0-3s hook, complete narrative payoff, even consideration of all acts, concrete spoken-word timed B-roll cues.
+
+CANDIDATE MOMENTS:
+{json.dumps(reduce_payload, indent=2)}
+
+Return ONLY valid JSON:
+{{"clips": [{{"chunk_id": int, "title": "crisp 4-7 word title", "viralScore": int (78-99), "hookType": "Secret|Revelation|Story|Contrarian|Tutorial|Curiosity|Emotional|Warning", "viralReason": "1 concise sentence explaining why this moment holds retention", "brollQuery": "2-4 word visual B-roll keyword matching what is spoken", "brollCues": [{{"offsetSec": float, "durationSec": float, "query": "2-4 word concrete visual scene"}}], "socialCaption": "1-2 punchy sentences ready to post, no hashtags", "hashtags": ["tag1", "tag2", "tag3"]}}]}}
+"""
+    for model_name in reduce_models:
+        try:
+            resp = client.chat.completions.create(
+                model=model_name,
+                messages=[{"role": "system", "content": skill_prompt}, {"role": "user", "content": reduce_prompt}],
+                response_format={"type": "json_object"},
+                temperature=0.25,
+                max_tokens=min(4096, 380 * max(n, 4)),
+            )
+            data = parse_json_object(resp.choices[0].message.content or "") or {}
+            clips = data.get("clips", [])
+            if clips:
+                logger.info("Map-Reduce clip selector picked %d/%d clips using %s", len(clips), n, model_name)
+                return clips
+        except Exception as exc:
+            logger.warning("Reduce Groq %s error: %s", model_name, exc)
+    return []
+
 
 def llama_analyze_chunks(chunks: List[Chunk], n: int) -> List[dict]:
-    """Call Groq's best available chat model to select the strongest standalone clips."""
+    """Call Groq with the Clipz editor skill and Map-Reduce full-timeline analysis on 1-3h videos."""
     client = Groq(api_key=os.getenv("GROQ_API_KEY"))
-    # For long videos (e.g. 1-2h podcasts), pre-rank to top 40 candidates so prompt stays fast & inside context limits
+    skill_prompt = load_editor_skill_prompt()
+    all_models = _resolve_groq_chat_models(client)
+    reduce_models = _prioritize_selector_models(all_models, prefer_flagship=True)
+    fast_models = _prioritize_selector_models(all_models, prefer_flagship=False)
+
+    if len(chunks) > 34:
+        mr_clips = _map_reduce_select_with_groq(client, chunks, n, skill_prompt, fast_models, reduce_models)
+        if mr_clips:
+            return mr_clips
+
     indexed = list(enumerate(chunks))
     if len(indexed) > 40:
         scored_pairs = [(idx, score(Chunk(c.start, c.end, c.text, c.words)).score) for idx, c in indexed]
@@ -3420,15 +3699,16 @@ TRANSCRIPT CHUNKS:
 {json.dumps(payload_chunks, indent=2)}
 
 Return ONLY valid JSON:
-{{"clips": [{{"chunk_id": int, "title": "crisp 4-7 word title", "viralScore": int (75-99), "hookType": "Secret|Revelation|Story|Contrarian|Tutorial|Curiosity|Emotional|Warning", "viralReason": "1 concise sentence explaining why this moment holds retention", "brollQuery": "2-4 word visual B-roll keyword matching what is talked about", "socialCaption": "1-2 punchy sentences ready to post, no hashtags", "hashtags": ["tag1", "tag2", "tag3"]}}]}}
+{{"clips": [{{"chunk_id": int, "title": "crisp 4-7 word title", "viralScore": int (75-99), "hookType": "Secret|Revelation|Story|Contrarian|Tutorial|Curiosity|Emotional|Warning", "viralReason": "1 concise sentence explaining why this moment holds retention", "brollQuery": "2-4 word visual B-roll keyword matching what is talked about", "brollCues": [{{"offsetSec": float, "durationSec": float, "query": "2-4 word concrete visual scene"}}], "socialCaption": "1-2 punchy sentences ready to post, no hashtags", "hashtags": ["tag1", "tag2", "tag3"]}}]}}
 """
-    for model_name in _resolve_groq_chat_models(client)[:4]:
+    for model_name in reduce_models:
         try:
             resp = client.chat.completions.create(
                 model=model_name,
-                messages=[{"role": "user", "content": prompt}],
+                messages=[{"role": "system", "content": skill_prompt}, {"role": "user", "content": prompt}],
                 response_format={"type": "json_object"},
-                temperature=0.3,
+                temperature=0.25,
+                max_tokens=min(4096, 380 * max(n, 4)),
             )
             data = parse_json_object(resp.choices[0].message.content or "") or {}
             clips = data.get("clips", [])
@@ -3454,19 +3734,20 @@ def run_ai_selector_with_timeout(label: str, fn, chunks: List[Chunk], n: int, ti
         executor.shutdown(wait=False, cancel_futures=True)
 
 def orchestrate_multi_ai_pipeline(chunks: List[Chunk], n: int) -> List[dict]:
-    """Fast-first AI clip selector: Groq Llama-3 (<1s) first, then Gemini fallback (avoids 20s dead endpoint timeouts)."""
+    """Fast-first AI clip selector: Groq Map-Reduce on long videos + Gemini/DeepSeek fallbacks."""
     clips = []
     if os.getenv("GROQ_API_KEY"):
         logger.info("Running Groq Llama-3 clip selector...")
-        clips = run_ai_selector_with_timeout("Groq Llama-3", llama_analyze_chunks, chunks, n, 10)
+        groq_timeout = 24 if len(chunks) > 34 else 12
+        clips = run_ai_selector_with_timeout("Groq Llama-3", llama_analyze_chunks, chunks, n, groq_timeout)
 
     if not clips and os.getenv("GEMINI_API_KEY"):
         logger.info("Delegating to Google Gemini Flash...")
-        clips = run_ai_selector_with_timeout("Gemini Flash", gemini_analyze_chunks, chunks, n, 8)
+        clips = run_ai_selector_with_timeout("Gemini Flash", gemini_analyze_chunks, chunks, n, 10)
 
     if not clips and os.getenv("OPENROUTER_API_KEY"):
         logger.info("Delegating to DeepSeek-R1...")
-        clips = run_ai_selector_with_timeout("DeepSeek-R1", deepseek_analyze_chunks, chunks, n, 8)
+        clips = run_ai_selector_with_timeout("DeepSeek-R1", deepseek_analyze_chunks, chunks, n, 10)
 
     return clips or []
 
@@ -3475,7 +3756,102 @@ JOBS = {}
 JOBS_LOCK = threading.Lock()
 JOB_TOKENS = {}
 modal_background_job_fn = None
+modal_render_worker_fn = None
 modal_volume = None
+
+
+def execute_single_render_worker_spec(spec: dict) -> dict:
+    """Execute one clip render inside an isolated 4-vCPU Modal container (or local thread fallback)."""
+    idx = int(spec["index"])
+    try:
+        clip_url = transcode_and_upload(
+            spec["src"],
+            float(spec["start"]),
+            float(spec["end"]),
+            spec["out"],
+            words=spec.get("words") or [],
+            burn_captions=bool(spec.get("burn_captions")),
+            caption_style=str(spec.get("caption_style") or "neon"),
+            user_id=spec.get("user_id"),
+            access_token=spec.get("access_token"),
+            aspect_ratio=str(spec.get("aspect_ratio") or "9:16"),
+            tracking_mode=str(spec.get("tracking_mode") or "smart"),
+            source_info=spec.get("source_info"),
+            ffmpeg_threads=int(spec.get("ffmpeg_threads") or 4),
+            trim_mode=str(spec.get("trim_mode") or "natural"),
+            subtitle_language=str(spec.get("subtitle_language") or "auto"),
+            brand_logo_id=str(spec.get("brand_logo_id") or ""),
+            brand_accent=str(spec.get("brand_accent") or ""),
+            motion_effect=str(spec.get("motion_effect") or "kinetics"),
+            broll_mode=str(spec.get("broll_mode") or "off"),
+            broll_query=str(spec.get("broll_query") or ""),
+            broll_topic=str(spec.get("broll_topic") or ""),
+            broll_id=str(spec.get("broll_id") or ""),
+            hook_title=str(spec.get("hook_title") or ""),
+            broll_cues=spec.get("broll_cues"),
+        )
+        base = str(spec.get("base") or "").rstrip("/")
+        if clip_url.startswith("/clips/") and base:
+            clip_url = f"{base}{clip_url}"
+        return {"index": idx, "ok": True, "clip_url": clip_url}
+    except Exception as exc:
+        logger.error("Clip worker %s failed: %s", idx, exc)
+        return {"index": idx, "ok": False, "error": str(exc)}
+
+
+def dispatch_clip_renders_parallel(specs: List[dict], progress_cb=None) -> Dict[int, dict]:
+    """Fan out multi-clip renders across Modal 4-vCPU containers when available; fallback to local ThreadPoolExecutor."""
+    results: Dict[int, dict] = {}
+    if not specs:
+        return results
+
+    storage_root_abs = os.path.abspath(STORAGE_DIR)
+    can_modal_fanout = (
+        modal_render_worker_fn is not None
+        and len(specs) >= 2
+        and os.getenv("MODAL_IS_REMOTE") == "1"
+        and all(os.path.abspath(str(s.get("src") or "")).startswith(storage_root_abs + os.sep) for s in specs)
+    )
+    if can_modal_fanout:
+        try:
+            if modal_volume:
+                try:
+                    modal_volume.commit()
+                except Exception:
+                    pass
+            worker_specs = [{**s, "ffmpeg_threads": 4} for s in specs]
+            done_n = 0
+            for item in modal_render_worker_fn.map(worker_specs, order_outputs=False, return_exceptions=True):
+                done_n += 1
+                if isinstance(item, dict) and "index" in item:
+                    results[int(item["index"])] = item
+                if progress_cb:
+                    try:
+                        progress_cb(done_n, len(worker_specs), item if isinstance(item, dict) else {})
+                    except Exception:
+                        pass
+            if results:
+                return results
+        except Exception as exc:
+            logger.warning("Modal parallel worker fan-out fell back cleanly to local threads: %s", exc)
+            results.clear()
+
+    workers_n = render_worker_count(len(specs))
+    local_threads = ffmpeg_threads_for_workers(workers_n)
+    local_specs = [{**s, "ffmpeg_threads": local_threads} for s in specs]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers_n) as executor:
+        futs = [executor.submit(execute_single_render_worker_spec, s) for s in local_specs]
+        done_n = 0
+        for fut in concurrent.futures.as_completed(futs):
+            done_n += 1
+            res = fut.result()
+            results[int(res["index"])] = res
+            if progress_cb:
+                try:
+                    progress_cb(done_n, len(local_specs), res)
+                except Exception:
+                    pass
+    return results
 
 STORAGE_DIR = _STORAGE_ROOT if _STORAGE_ROOT else ("/root/storage" if os.path.exists("/root/storage") or os.path.exists("/root") else tempfile.gettempdir())
 JOBS_FILE = os.path.join(STORAGE_DIR, "jobs_state.json")
@@ -3750,6 +4126,7 @@ def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: str = 
                 c.hook = str(la.get("hookType") or "General")
                 c.reasons = [str(la.get("viralReason") or "High-engagement viral hook")]
                 c.broll_query = str(la.get("brollQuery") or "")
+                c.broll_cues = la.get("brollCues") if isinstance(la.get("brollCues"), list) else []
                 c.social_caption = str(la.get("socialCaption") or "").strip()
                 raw_ht = la.get("hashtags")
                 c.hashtags = [str(x).strip() for x in raw_ht] if isinstance(raw_ht, list) else []
@@ -3775,63 +4152,72 @@ def run_pipeline(vpath: str, url_or_name: str, n: int, base: str, job_id: str = 
         source_meta_cached = probe_source_media(vpath)
     except Exception:
         source_meta_cached = None
-    workers_n = render_worker_count(len(chosen_chunks))
-    per_worker_threads = ffmpeg_threads_for_workers(workers_n)
 
-    def process_selected_chunk(index_and_tuple):
-        i, (chunk, title_text) = index_and_tuple
+    specs = []
+    prepared_meta = {}
+    for i, (chunk, title_text) in enumerate(chosen_chunks):
         fname = f"clip_{uuid.uuid4().hex[:8]}_{i}.mp4"
         fpath = os.path.join(CLIPS_DIR, fname)
-        try:
-            clip_url = transcode_and_upload(
-                vpath, chunk.start, chunk.end, fpath,
-                words=chunk.words, burn_captions=burn_captions, caption_style=caption_style,
-                user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio,
-                tracking_mode=tracking_mode, source_info=source_meta_cached, ffmpeg_threads=per_worker_threads,
-                trim_mode=trim_mode, subtitle_language=subtitle_language,
-                brand_logo_id=brand_logo_id, brand_accent=brand_accent,
-                motion_effect=motion_effect, broll_mode=broll_mode,
-                broll_query=getattr(chunk, "broll_query", "") or title_text,
-                broll_topic=broll_topic, broll_id=broll_id, hook_title=title_text,
-            )
-            if clip_url.startswith("/clips/"):
-                clip_url = f"{base}{clip_url}"
+        captions = response_captions_for_chunk(chunk)
+        social_caption, hashtags = build_social_caption_and_hashtags(title_text, chunk)
+        prepared_meta[i] = {
+            "id": i,
+            "title": title_text,
+            "startSec": int(chunk.start),
+            "endSec": int(chunk.end),
+            "viralScore": chunk.score or 85,
+            "viralReason": chunk.reasons[0] if chunk.reasons else "High-engagement clip",
+            "captions": captions,
+            "socialCaption": social_caption,
+            "hashtags": hashtags,
+            "hookType": chunk.hook,
+            "durationSec": round(chunk.duration, 1),
+            "brollQuery": getattr(chunk, "broll_query", ""),
+            "brollCues": getattr(chunk, "broll_cues", []),
+        }
+        specs.append({
+            "index": i,
+            "src": vpath,
+            "start": float(chunk.start),
+            "end": float(chunk.end),
+            "out": fpath,
+            "words": chunk.words,
+            "burn_captions": burn_captions,
+            "caption_style": caption_style,
+            "user_id": user_id,
+            "access_token": access_token,
+            "aspect_ratio": aspect_ratio,
+            "tracking_mode": tracking_mode,
+            "source_info": source_meta_cached,
+            "trim_mode": trim_mode,
+            "subtitle_language": subtitle_language,
+            "brand_logo_id": brand_logo_id,
+            "brand_accent": brand_accent,
+            "motion_effect": motion_effect,
+            "broll_mode": broll_mode,
+            "broll_query": getattr(chunk, "broll_query", "") or title_text,
+            "broll_cues": getattr(chunk, "broll_cues", []),
+            "broll_topic": broll_topic,
+            "broll_id": broll_id,
+            "hook_title": title_text,
+            "base": base,
+        })
 
-            captions = response_captions_for_chunk(chunk)
-            social_caption, hashtags = build_social_caption_and_hashtags(title_text, chunk)
-            return i, {
-                "id": i,
-                "title": title_text,
-                "startSec": int(chunk.start),
-                "endSec": int(chunk.end),
-                "viralScore": chunk.score or 85,
-                "viralReason": chunk.reasons[0] if chunk.reasons else "High-engagement clip",
-                "captions": captions,
-                "socialCaption": social_caption,
-                "hashtags": hashtags,
-                "hookType": chunk.hook,
-                "durationSec": round(chunk.duration, 1),
-                "clipUrl": clip_url,
-                "clip_url": clip_url,
-                "brollQuery": getattr(chunk, "broll_query", ""),
-            }
-        except Exception as e:
-            logger.error(f"Failed to render selected chunk {i}: {e}")
-            return i, None, str(e)
+    total_chunks = max(1, len(specs))
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers_n) as executor:
-        futures = [executor.submit(process_selected_chunk, item) for item in enumerate(chosen_chunks)]
-        completed_count = 0
-        total_chunks = max(1, len(chosen_chunks))
-        for future in concurrent.futures.as_completed(futures):
-            idx, rendered, *err = future.result()
-            completed_count += 1
-            if rendered:
-                clips_out[idx] = rendered
-                update_job(58 + int((completed_count / total_chunks) * 36), f"Rendered clip {completed_count} of {total_chunks}...")
-            else:
-                errMsg = err[0] if err else "unknown error"
-                clip_errors.append(f"Clip {idx + 1}: {errMsg}")
+    def _on_clip_done(done_n: int, tot_n: int, _res: dict):
+        update_job(58 + int((done_n / max(1, tot_n)) * 36), f"Rendered clip {done_n} of {tot_n}...")
+
+    render_results = dispatch_clip_renders_parallel(specs, progress_cb=_on_clip_done)
+    for i in range(len(chosen_chunks)):
+        rr = render_results.get(i)
+        if rr and rr.get("ok") and rr.get("clip_url"):
+            item = dict(prepared_meta[i])
+            item["clipUrl"] = rr["clip_url"]
+            item["clip_url"] = rr["clip_url"]
+            clips_out[i] = item
+        else:
+            clip_errors.append(f"Clip {i + 1}: {(rr or {}).get('error') or 'render error'}")
 
     # Retry any failed clips once with the shared centered-crop safe fallback
     for idx in range(len(clips_out)):
@@ -4159,7 +4545,7 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                             except Exception as w_err:
                                 logger.warning(f"Whisper clip transcription fallback for clip {i}: {w_err}")
 
-                    clip_url = transcode_and_upload(sec_path, adj_start, adj_end, fpath, words=w_for_clip, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, source_info=source_info, ffmpeg_threads=per_worker_threads, trim_mode=trim_mode, subtitle_language=subtitle_language, brand_logo_id=brand_logo_id, brand_accent=brand_accent, motion_effect=motion_effect, broll_mode=broll_mode, broll_query=str(clip.get("brollQuery") or clip.get("title") or ""), broll_topic=broll_topic, broll_id=broll_id, hook_title=str(clip.get("title") or ""))
+                    clip_url = transcode_and_upload(sec_path, adj_start, adj_end, fpath, words=w_for_clip, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, source_info=source_info, ffmpeg_threads=per_worker_threads, trim_mode=trim_mode, subtitle_language=subtitle_language, brand_logo_id=brand_logo_id, brand_accent=brand_accent, motion_effect=motion_effect, broll_mode=broll_mode, broll_query=str(clip.get("brollQuery") or clip.get("title") or ""), broll_topic=broll_topic, broll_id=broll_id, hook_title=str(clip.get("title") or ""), broll_cues=clip.get("brollCues") if isinstance(clip.get("brollCues"), list) else None)
                 else:
                     source_info = probe_source_media(vpath)
                     start_sec = max(0.0, float(clip['startSec']))
@@ -4178,7 +4564,7 @@ def execute_render_job_bg(job_id: str, url: str, clips: List[dict], base: str, u
                         source_info["audio_streams"], start_sec, end_sec,
                     )
                     words_for_render = source_captions_from_clip(clip, start_sec) if burn_captions else []
-                    clip_url = transcode_and_upload(vpath, start_sec, end_sec, fpath, words=words_for_render, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, source_info=source_info, ffmpeg_threads=per_worker_threads, trim_mode=trim_mode, subtitle_language=subtitle_language, brand_logo_id=brand_logo_id, brand_accent=brand_accent, motion_effect=motion_effect, broll_mode=broll_mode, broll_query=str(clip.get("brollQuery") or clip.get("title") or ""), broll_topic=broll_topic, broll_id=broll_id, hook_title=str(clip.get("title") or ""))
+                    clip_url = transcode_and_upload(vpath, start_sec, end_sec, fpath, words=words_for_render, burn_captions=burn_captions, caption_style=caption_style, user_id=user_id, access_token=access_token, aspect_ratio=aspect_ratio, tracking_mode=tracking_mode, source_info=source_info, ffmpeg_threads=per_worker_threads, trim_mode=trim_mode, subtitle_language=subtitle_language, brand_logo_id=brand_logo_id, brand_accent=brand_accent, motion_effect=motion_effect, broll_mode=broll_mode, broll_query=str(clip.get("brollQuery") or clip.get("title") or ""), broll_topic=broll_topic, broll_id=broll_id, hook_title=str(clip.get("title") or ""), broll_cues=clip.get("brollCues") if isinstance(clip.get("brollCues"), list) else None)
 
                 if clip_url.startswith("/clips/"):
                     clip_url = f"{base}{clip_url}"
@@ -4623,6 +5009,7 @@ def _select_clips_from_words(words: List[dict], n: int, clip_duration: str) -> L
                 c.hook = str(la.get("hookType") or "General")
                 c.reasons = [str(la.get("viralReason") or "High-engagement viral hook")]
                 c.broll_query = str(la.get("brollQuery") or "")
+                c.broll_cues = la.get("brollCues") if isinstance(la.get("brollCues"), list) else []
                 c.social_caption = str(la.get("socialCaption") or "").strip()
                 raw_ht = la.get("hashtags")
                 c.hashtags = [str(x).strip() for x in raw_ht] if isinstance(raw_ht, list) else []
@@ -4654,6 +5041,7 @@ def _select_clips_from_words(words: List[dict], n: int, clip_duration: str) -> L
             "socialCaption": social_caption,
             "hashtags": hashtags,
             "brollQuery": getattr(chunk, "broll_query", ""),
+            "brollCues": getattr(chunk, "broll_cues", []),
         })
     return clips_out
 
@@ -4720,16 +5108,14 @@ def execute_sections_render_bg(
     broll_topic: str = "",
     broll_id: str = "",
 ):
-    """Render pre-selected clip section files uploaded from the phone (skips full-video transfer & AI re-analysis)."""
+    """Render pre-selected clip section files uploaded from the phone across parallel Modal containers."""
     try:
         clips_out = [None] * len(section_entries)
         clip_errors = []
         total = max(1, len(section_entries))
 
-        workers_n = render_worker_count(total)
-        per_worker_threads = ffmpeg_threads_for_workers(workers_n)
-
-        def _render_section(i: int, entry: dict):
+        specs = []
+        for i, entry in enumerate(section_entries):
             fpath_in = entry["file_path"]
             meta = entry["meta"]
             fname = f"clip_{uuid.uuid4().hex[:8]}_{i}.mp4"
@@ -4753,58 +5139,57 @@ def execute_sections_render_bg(
                     except Exception as w_err:
                         logger.warning(f"Section caption fallback note ({i}): {w_err}")
 
-                clip_url = transcode_and_upload(
-                    fpath_in,
-                    render_start,
-                    render_end,
-                    fpath_out,
-                    words=words_for_clip,
-                    burn_captions=burn_captions and bool(words_for_clip),
-                    caption_style=caption_style,
-                    user_id=user_id,
-                    access_token=access_token,
-                    aspect_ratio=aspect_ratio,
-                    tracking_mode=tracking_mode,
-                    source_info=info,
-                    ffmpeg_threads=per_worker_threads,
-                    trim_mode=trim_mode,
-                    subtitle_language=subtitle_language,
-                    brand_logo_id=brand_logo_id,
-                    brand_accent=brand_accent,
-                    motion_effect=motion_effect,
-                    broll_mode=broll_mode,
-                    broll_query=str(meta.get("brollQuery") or meta.get("title") or ""),
-                    broll_topic=broll_topic,
-                    broll_id=broll_id,
-                    hook_title=str(meta.get("title") or ""),
-                )
-                if clip_url.startswith("/clips/"):
-                    clip_url = f"{base}{clip_url}"
-                out_item = dict(meta)
-                out_item["clipUrl"] = clip_url
-                out_item["clip_url"] = clip_url
-                return i, out_item
-            except Exception as exc:
-                logger.error(f"Section clip {i} render failed: {exc}")
-                return i, None, str(exc)
+                specs.append({
+                    "index": i,
+                    "src": fpath_in,
+                    "start": render_start,
+                    "end": render_end,
+                    "out": fpath_out,
+                    "words": words_for_clip,
+                    "burn_captions": burn_captions and bool(words_for_clip),
+                    "caption_style": caption_style,
+                    "user_id": user_id,
+                    "access_token": access_token,
+                    "aspect_ratio": aspect_ratio,
+                    "tracking_mode": tracking_mode,
+                    "source_info": info,
+                    "trim_mode": trim_mode,
+                    "subtitle_language": subtitle_language,
+                    "brand_logo_id": brand_logo_id,
+                    "brand_accent": brand_accent,
+                    "motion_effect": motion_effect,
+                    "broll_mode": broll_mode,
+                    "broll_query": str(meta.get("brollQuery") or meta.get("title") or ""),
+                    "broll_cues": meta.get("brollCues") if isinstance(meta.get("brollCues"), list) else [],
+                    "broll_topic": broll_topic,
+                    "broll_id": broll_id,
+                    "hook_title": str(meta.get("title") or ""),
+                    "base": base,
+                })
+            except Exception as prep_exc:
+                logger.error(f"Section clip {i} prep failed: {prep_exc}")
+                clip_errors.append(f"Clip {i + 1}: {prep_exc}")
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=render_worker_count(total)) as executor:
-            futures = [executor.submit(_render_section, i, ent) for i, ent in enumerate(section_entries)]
-            done_n = 0
-            for fut in concurrent.futures.as_completed(futures):
-                idx, res_clip, *err = fut.result()
-                done_n += 1
-                if res_clip:
-                    clips_out[idx] = res_clip
-                    push_job_update(
-                        job_id,
-                        progress=76 + int((done_n / total) * 20),
-                        current_step=f"Rendered clip {done_n} of {total}...",
-                        user_id=user_id,
-                        access_token=access_token,
-                    )
-                else:
-                    clip_errors.append(f"Clip {idx + 1}: {err[0] if err else 'render error'}")
+        def _on_section_done(done_n: int, tot_n: int, _res: dict):
+            push_job_update(
+                job_id,
+                progress=76 + int((done_n / max(1, tot_n)) * 20),
+                current_step=f"Rendered clip {done_n} of {tot_n}...",
+                user_id=user_id,
+                access_token=access_token,
+            )
+
+        render_results = dispatch_clip_renders_parallel(specs, progress_cb=_on_section_done)
+        for s in specs:
+            idx = int(s["index"])
+            rr = render_results.get(idx)
+            if rr and rr.get("ok") and rr.get("clip_url"):
+                out_item = dict(section_entries[idx]["meta"])
+                out_item["clipUrl"] = rr["clip_url"]
+                out_item["clip_url"] = rr["clip_url"]
+                clips_out[idx] = out_item
+            else:
+                clip_errors.append(f"Clip {idx + 1}: {(rr or {}).get('error') or 'render error'}")
 
         final_clips = [c for c in clips_out if c is not None]
         if not final_clips:
@@ -5932,6 +6317,12 @@ def health():
         "monid_enabled": monid_api.is_monid_configured(),
         "curl_cffi_enabled": _has_curl_cffi(),
         "live_capture_enabled": True,
+        "dnn_face_detector_ready": bool(
+            os.path.isfile("/opt/clipz_models/deploy.prototxt")
+            and os.path.isfile("/opt/clipz_models/res10_300x300_ssd_iter_140000_fp16.caffemodel")
+        ),
+        "editor_skill_loaded": bool(load_editor_skill_prompt().strip()),
+        "parallel_render_workers": bool(modal_render_worker_fn),
         "youtube_fallback_provider": active_fallback_provider(),
         "youtube_proxy_configured": bool((os.getenv("YTDLP_PROXY") or "").strip() and (os.getenv("YTDLP_PROXY") or "").strip().lower() != "dummy"),
         "pot_provider_enabled": _pot_server_alive(),

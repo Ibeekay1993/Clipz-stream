@@ -1,5 +1,6 @@
 package com.example
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.DownloadManager
@@ -7,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -32,6 +34,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -80,6 +83,10 @@ class MainActivity : ComponentActivity() {
             if (downloadId == updateDownloadId) handleUpdateDownloadComplete(downloadId)
         }
     }
+
+    private val notifPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -274,10 +281,20 @@ class MainActivity : ComponentActivity() {
         val initialUrl = extractSharedRoute(intent) ?: CLIPZ_WEB_URL
         webView.loadUrl(initialUrl)
         checkForAppUpdate(force = true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } catch (_: Exception) {}
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        if (::webView.isInitialized && !isFinishing && !isDestroyed) {
+            webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('clipz:app-focus'));", null)
+        }
         if (pendingUpdateInstallUri != null) {
             if (awaitingInstallPermissionSettings) {
                 awaitingInstallPermissionSettings = false

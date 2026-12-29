@@ -99,6 +99,35 @@
                 : callNative("downloadYouTube", [url, quality], onProgress)
         ),
         clipYouTubeOnDevice: (opts, onProgress) => (
+            typeof window.ClipzNative?.clipMediaWithExtraJson === "function"
+                ? callNative(
+                    "clipMediaWithExtraJson",
+                    [
+                        JSON.stringify({
+                            url: opts.url,
+                            numClips: Number(opts.numClips || 3),
+                            clipDuration: String(opts.clipDuration || "auto"),
+                            captionStyle: String(opts.captionStyle || "neon"),
+                            aspectRatio: String(opts.aspectRatio || "9:16"),
+                            trackingMode: String(opts.trackingMode || "smart"),
+                            burnCaptions: Boolean(opts.burnCaptions !== false),
+                            authToken: String(opts.authToken || ""),
+                            liveDurationSec: Number(opts.liveDurationSec || 120),
+                            startSec: opts.startSec != null ? Number(opts.startSec) : -1,
+                            endSec: opts.endSec != null ? Number(opts.endSec) : -1,
+                            trimMode: String(opts.trimMode || "natural"),
+                            subtitleLanguage: String(opts.subtitleLanguage || "auto"),
+                            brandLogoId: String(opts.brandLogoId || ""),
+                            brandAccent: String(opts.brandAccent || ""),
+                            motionEffect: String(opts.motionEffect || "kinetics"),
+                            brollMode: String(opts.brollMode || "off"),
+                            brollTopic: String(opts.brollTopic || ""),
+                            brollId: String(opts.brollId || ""),
+                        }),
+                    ],
+                    onProgress,
+                )
+                : (
             typeof window.ClipzNative?.clipMediaWithOptions === "function"
                 ? callNative(
                     "clipMediaWithOptions",
@@ -131,7 +160,22 @@
                     ],
                     onProgress,
                 )
+        )
         ),
+        monitorRemoteJob: (jobId, authToken, title = "Clipz AI Studio") => {
+            try {
+                if (typeof window.ClipzNative?.monitorRemoteJob === "function") {
+                    window.ClipzNative.monitorRemoteJob(String(jobId || ""), String(authToken || ""), String(title || "Clipz AI Studio"));
+                }
+            } catch {}
+        },
+        stopRemoteJobMonitor: () => {
+            try {
+                if (typeof window.ClipzNative?.stopRemoteJobMonitor === "function") {
+                    window.ClipzNative.stopRemoteJobMonitor();
+                }
+            } catch {}
+        },
         shareVideoFile: (opts, onProgress) => callNative(
             "shareVideoFile",
             [

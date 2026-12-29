@@ -1004,14 +1004,15 @@ class MotionAndBrollEngineTests(unittest.TestCase):
                 return dest
 
             with mock.patch.dict(os.environ, {"PEXELS_API_KEY": "", "PIXABAY_API_KEY": ""}):
-                with mock.patch.object(broll_engine, "_search_openverse_image", return_value="https://cdn.example.org/studio.jpg"):
-                    with mock.patch.object(broll_engine, "_download_checked_asset", side_effect=fake_dl):
-                        resolved = broll_engine.resolve_broll_asset(
-                            "podcast studio mic",
-                            tmpdir,
-                            broll_mode="auto",
-                            broll_dir=tmpdir,
-                        )
+                with mock.patch.object(broll_engine, "_search_wikimedia_media", return_value=None):
+                    with mock.patch.object(broll_engine, "_search_openverse_image", return_value="https://cdn.example.org/studio.jpg"):
+                        with mock.patch.object(broll_engine, "_download_checked_asset", side_effect=fake_dl):
+                            resolved = broll_engine.resolve_broll_asset(
+                                "podcast studio mic",
+                                tmpdir,
+                                broll_mode="auto",
+                                broll_dir=tmpdir,
+                            )
             self.assertIsNotNone(resolved)
             asset_path, is_image, source_tag = resolved
             self.assertTrue(os.path.isfile(asset_path))
@@ -1050,6 +1051,146 @@ class SharePreviewTests(unittest.TestCase):
                     main.resolve_trusted_clip_share_urls("https://evil.example.com/clip.mp4", check_remote_poster=False)
             finally:
                 main.CLIPS_DIR = old_dir
+
+
+class LongVideoAndParallelRenderTests(unittest.TestCase):
+    def test_fill_requested_chunks_ranks_by_score_instead_of_chronological(self):
+        from backend.main import Chunk, fill_requested_chunks
+
+        intro = Chunk(
+            start=0.0, end=32.0,
+            text="Welcome back to the podcast subscribe and follow for more",
+            words=[{"word": "Welcome", "startMs": 0, "endMs": 300}],
+        )
+        mid = Chunk(
+            start=1800.0, end=1835.0,
+            text="Nobody talks about this $500M goat farm secret margin breakdown!",
+            words=[{"word": "Nobody", "startMs": 1800000, "endMs": 1800300}],
+        )
+        late = Chunk(
+            start=5400.0, end=5438.0,
+            text="Here's how we stopped losing money and scaled 200 trucks with zero debt?",
+            words=[{"word": "Here", "startMs": 5400000, "endMs": 5400300}],
+        )
+        picked = fill_requested_chunks([], 2, candidates=[intro, mid, late])
+        starts = [c.start for c, _ in picked]
+        self.assertEqual(starts, [1800.0, 5400.0])
+
+    def test_editor_skill_loaded_and_mapreduce_handles_multi_hour_chunks(self):
+        import json
+        from unittest import mock
+        from backend import main
+
+        skill = main.load_editor_skill_prompt()
+        self.assertIn("brollCues", skill)
+
+        chunks = [
+            main.Chunk(
+                start=float(i * 40),
+                end=float(i * 40 + 32),
+                text=f"Segment {i}: detailed podcast story with real concrete facts and numbers {i * 100}.",
+                words=[{"word": "Segment", "startMs": i * 40000, "endMs": i * 40000 + 250}],
+            )
+            for i in range(60)
+        ]
+
+        call_count = {"n": 0}
+
+        class FakeResp:
+            def __init__(self, payload):
+                self.choices = [type("C", (), {"message": type("M", (), {"content": json.dumps(payload)})()})()]
+
+        def fake_create(**kwargs):
+            call_count["n"] += 1
+            msg_txt = kwargs["messages"][1]["content"]
+            if "Scan ALL chunks" in msg_txt:
+                # Pick first ID mentioned in this window
+                import re as _re
+                ids = [int(m) for m in _re.findall(r'"id":\s*(\d+)', msg_txt)]
+                pick = ids[0] if ids else 0
+                return FakeResp({"candidates": [{"chunk_id": pick, "hookScore": 91, "reason": "Strong window peak"}]})
+            return FakeResp({
+                "clips": [
+                    {
+                        "chunk_id": 0, "title": "Opening Hook", "viralScore": 90, "hookType": "Story",
+                        "viralReason": "Early story setup", "brollQuery": "truck sunset",
+                        "brollCues": [{"offsetSec": 4.0, "durationSec": 2.8, "query": "cargo semi truck"}],
+                        "socialCaption": "Great story.", "hashtags": ["story"],
+                    },
+                    {
+                        "chunk_id": 24, "title": "Mid Act Twist", "viralScore": 95, "hookType": "Secret",
+                        "viralReason": "Middle hour peak", "brollQuery": "ranch aerial",
+                        "brollCues": [{"offsetSec": 5.0, "durationSec": 2.5, "query": "cattle ranch field"}],
+                        "socialCaption": "Big reveal.", "hashtags": ["business"],
+                    },
+                    {
+                        "chunk_id": 48, "title": "Final Hour Payoff", "viralScore": 93, "hookType": "Revelation",
+                        "viralReason": "Late hour payoff", "brollQuery": "goat herd",
+                        "brollCues": [{"offsetSec": 3.5, "durationSec": 2.8, "query": "goats pasture"}],
+                        "socialCaption": "Must watch ending.", "hashtags": ["farming"],
+                    },
+                ]
+            })
+
+        fake_client = mock.MagicMock()
+        fake_client.chat.completions.create.side_effect = fake_create
+
+        with mock.patch.dict(os.environ, {"GROQ_API_KEY": "gsk_test_dummy"}):
+            with mock.patch.object(main, "Groq", return_value=fake_client):
+                with mock.patch.object(main, "_resolve_groq_chat_models", return_value=["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]):
+                    selected = main.llama_analyze_chunks(chunks, 3)
+
+        self.assertGreaterEqual(call_count["n"], 4)
+        self.assertEqual([c["chunk_id"] for c in selected], [0, 24, 48])
+        self.assertEqual(selected[1]["brollCues"][0]["query"], "cattle ranch field")
+
+    def test_resolve_broll_cutaways_spaces_two_cues_with_wikimedia(self):
+        from unittest import mock
+        from backend import broll_engine
+
+        def fake_dl(url, dest, *, max_bytes, is_image):
+            with open(dest, "wb") as f:
+                f.write(b"\xff\xd8\xff\xd9" if is_image else b"0000ftypmp42")
+            return dest
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cues = [
+                {"offsetSec": 4.0, "durationSec": 2.8, "query": "cargo truck highway"},
+                {"offsetSec": 6.0, "durationSec": 2.8, "query": "too close skipped"},
+                {"offsetSec": 14.0, "durationSec": 2.6, "query": "goat farm field"},
+            ]
+            with mock.patch.dict(os.environ, {"PEXELS_API_KEY": "", "PIXABAY_API_KEY": ""}):
+                with mock.patch.object(broll_engine, "_search_wikimedia_media", side_effect=[("https://upload.wikimedia.org/truck.mp4", False), ("https://upload.wikimedia.org/goat.jpg", True)]):
+                    with mock.patch.object(broll_engine, "_download_checked_asset", side_effect=fake_dl):
+                        cutaways = broll_engine.resolve_broll_cutaways(
+                            cues,
+                            "fallback",
+                            tmpdir,
+                            clip_dur=30.0,
+                            broll_mode="auto",
+                            broll_dir=tmpdir,
+                        )
+        self.assertEqual(len(cutaways), 2)
+        self.assertEqual(cutaways[0]["source"], "wikimedia")
+        self.assertFalse(cutaways[0]["is_image"])
+        self.assertGreaterEqual(cutaways[1]["start_sec"] - cutaways[0]["start_sec"], 5.5)
+
+    def test_parallel_dispatch_fallback_renders_all_specs(self):
+        from unittest import mock
+        from backend import main
+
+        specs = [
+            {"index": 0, "src": "in.mp4", "start": 0.0, "end": 10.0, "out": "o0.mp4", "base": "https://modal.example"},
+            {"index": 1, "src": "in.mp4", "start": 10.0, "end": 20.0, "out": "o1.mp4", "base": "https://modal.example"},
+        ]
+        seen = []
+        with mock.patch.object(main, "modal_render_worker_fn", None):
+            with mock.patch.object(main, "transcode_and_upload", side_effect=lambda *a, **k: f"/clips/{os.path.basename(a[3])}"):
+                out = main.dispatch_clip_renders_parallel(specs, progress_cb=lambda d, t, r: seen.append((d, t)))
+        self.assertEqual(len(out), 2)
+        self.assertEqual(out[0]["clip_url"], "https://modal.example/clips/o0.mp4")
+        self.assertEqual(out[1]["clip_url"], "https://modal.example/clips/o1.mp4")
+        self.assertEqual(len(seen), 2)
 
 
 if __name__ == "__main__":

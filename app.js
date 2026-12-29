@@ -367,11 +367,19 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
     window.addEventListener('focus', autoDetectClipboardForStudio);
+    window.addEventListener('clipz:app-focus', () => {
+        autoDetectClipboardForStudio();
+        const pendingId = loadActiveJob();
+        if (pendingId) {
+            goToWizardStep(3);
+            pollJobStatus(pendingId);
+        }
+    });
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
             autoDetectClipboardForStudio();
             const pendingId = loadActiveJob();
-            if (pendingId && !pollingTimer) {
+            if (pendingId) {
                 goToWizardStep(3);
                 pollJobStatus(pendingId);
             }
@@ -1044,6 +1052,9 @@ async function retryFailedAction() {
 
 function backToUpload() {
     window.__clipzStudioActiveUrl = '';
+    if (window.ClipzAppBridge && typeof window.ClipzAppBridge.stopRemoteJobMonitor === 'function') {
+        window.ClipzAppBridge.stopRemoteJobMonitor();
+    }
     pollingToken += 1;
     highestJobProgress = 0;
     clearActiveJob();
@@ -1183,6 +1194,7 @@ async function handleYoutubeSubmit(event) {
     clearActiveJob();
     showProgress("Preparing your video...", 5);
     const runNativeClip = async () => {
+        const opts = readStudioOptions();
         const authHeader = (getAuthHeaders().Authorization || '').replace(/^Bearer\s+/i, '');
         const nativeData = await window.ClipzAppBridge.clipYouTubeOnDevice(
             {
@@ -1195,6 +1207,14 @@ async function handleYoutubeSubmit(event) {
                 burnCaptions: burnCaptionsEnabled,
                 authToken: authHeader,
                 liveDurationSec,
+                trimMode: opts.trimMode,
+                subtitleLanguage: opts.subtitleLanguage,
+                brandLogoId: opts.brandLogoId,
+                brandAccent: opts.brandAccent,
+                motionEffect: opts.motionEffect,
+                brollMode: opts.brollMode,
+                brollTopic: opts.brollTopic,
+                brollId: opts.brollId,
             },
             (pct, msg) => showProgress(msg || "Fetching video on phone...", pct || 15),
         );
@@ -1350,6 +1370,10 @@ let pollingToken = 0;
 function pollJobStatus(jobId) {
     if (pollingTimer) clearTimeout(pollingTimer);
     saveActiveJob(jobId);
+    if (window.ClipzAppBridge && typeof window.ClipzAppBridge.monitorRemoteJob === 'function') {
+        const authToken = (getAuthHeaders().Authorization || '').replace(/^Bearer\s+/i, '');
+        window.ClipzAppBridge.monitorRemoteJob(jobId, authToken, 'Clipz AI Studio');
+    }
     const myToken = ++pollingToken;
     let consecutive404 = 0;
     let consecutiveErrors = 0;
@@ -1366,6 +1390,7 @@ function pollJobStatus(jobId) {
                 consecutive404 += 1;
                 if (consecutive404 >= 5) {
                     clearActiveJob();
+                    if (window.ClipzAppBridge?.stopRemoteJobMonitor) window.ClipzAppBridge.stopRemoteJobMonitor();
                     pollingTimer = null;
                     setProcessingState(false);
                     showError("Processing interrupted: job not found on server. Please retry.");
@@ -1378,6 +1403,7 @@ function pollJobStatus(jobId) {
                 consecutiveErrors += 1;
                 if (consecutiveErrors >= 28) {
                     clearActiveJob();
+                    if (window.ClipzAppBridge?.stopRemoteJobMonitor) window.ClipzAppBridge.stopRemoteJobMonitor();
                     pollingTimer = null;
                     setProcessingState(false);
                     showError("Lost connection to the video server. Please retry.");
@@ -1395,6 +1421,7 @@ function pollJobStatus(jobId) {
             if (job.status === 'completed') {
                 pollingTimer = null;
                 clearActiveJob();
+                if (window.ClipzAppBridge?.stopRemoteJobMonitor) window.ClipzAppBridge.stopRemoteJobMonitor();
                 hideProgress();
                 if (job.result && job.result.status === 'needs_review') {
                     showProgress("Finalising clips...", Math.max(85, highestJobProgress));
@@ -1407,6 +1434,7 @@ function pollJobStatus(jobId) {
             if (job.status === 'failed') {
                 pollingTimer = null;
                 clearActiveJob();
+                if (window.ClipzAppBridge?.stopRemoteJobMonitor) window.ClipzAppBridge.stopRemoteJobMonitor();
                 setProcessingState(false);
                 showError(job.error || "Job processing failed.");
                 return;
@@ -1418,6 +1446,7 @@ function pollJobStatus(jobId) {
             consecutiveErrors += 1;
             if (consecutiveErrors >= 28) {
                 clearActiveJob();
+                if (window.ClipzAppBridge?.stopRemoteJobMonitor) window.ClipzAppBridge.stopRemoteJobMonitor();
                 pollingTimer = null;
                 setProcessingState(false);
                 showError("Network interrupted while waiting for clips. Check your connection and retry.");
@@ -1427,7 +1456,7 @@ function pollJobStatus(jobId) {
         }
     };
 
-    pollingTimer = setTimeout(tick, 1200);
+    pollingTimer = setTimeout(tick, 400);
 }
 
 // Interactive Workspace
