@@ -343,6 +343,72 @@ class AuthSecurityTests(unittest.TestCase):
             else:
                 os.environ["TRUSTED_PROXY_HOPS"] = old
 
+    def test_signup_auto_logs_in_new_and_existing_matching_accounts(self):
+        from unittest.mock import MagicMock, patch
+        from fastapi import HTTPException
+        import backend.main as main_mod
+
+        class FakeClient:
+            host = "198.51.100.44"
+
+        class FakeReq:
+            headers = {"x-forwarded-for": "198.51.100.44"}
+            client = FakeClient()
+
+        body = main_mod.AuthRequest(email="creator_auto@example.com", password="Clipz2026!")
+
+        signup_no_session = MagicMock(status_code=200)
+        signup_no_session.json.return_value = {"user": {"id": "uid-1", "email": "creator_auto@example.com"}}
+        login_ok = MagicMock(status_code=200)
+        login_ok.json.return_value = {
+            "user": {"id": "uid-1", "email": "creator_auto@example.com"},
+            "access_token": "tok-new-123",
+            "refresh_token": "ref-new-123",
+            "expires_at": 9999999999,
+        }
+        with patch.object(main_mod, "SUPABASE_URL", "https://example.supabase.co"), \
+             patch.object(main_mod, "SUPABASE_KEY", "sb_publishable_test"), \
+             patch("backend.main.enforce_rate_limit"), \
+             patch("backend.main.requests.post", side_effect=[signup_no_session, login_ok]):
+            out = main_mod.auth_signup(body, FakeReq())
+        self.assertEqual(out["access_token"], "tok-new-123")
+
+        signup_exists = MagicMock(status_code=422, text='{"error_code":"user_already_exists","msg":"User already registered"}')
+        signup_exists.json.return_value = {"error_code": "user_already_exists", "msg": "User already registered"}
+        with patch.object(main_mod, "SUPABASE_URL", "https://example.supabase.co"), \
+             patch.object(main_mod, "SUPABASE_KEY", "sb_publishable_test"), \
+             patch("backend.main.enforce_rate_limit"), \
+             patch("backend.main.requests.post", side_effect=[signup_exists, login_ok]):
+            out2 = main_mod.auth_signup(body, FakeReq())
+        self.assertEqual(out2["access_token"], "tok-new-123")
+
+        wrong_login = MagicMock(status_code=400)
+        with patch.object(main_mod, "SUPABASE_URL", "https://example.supabase.co"), \
+             patch.object(main_mod, "SUPABASE_KEY", "sb_publishable_test"), \
+             patch("backend.main.enforce_rate_limit"), \
+             patch("backend.main.requests.post", side_effect=[signup_exists, wrong_login]):
+            with self.assertRaises(HTTPException) as ctx:
+                main_mod.auth_signup(body, FakeReq())
+            self.assertEqual(ctx.exception.status_code, 409)
+        main_mod._clear_login_failures("198.51.100.44", "creator_auto@example.com")
+
+    def test_auth_providers_reflects_supabase_settings(self):
+        from unittest.mock import MagicMock, patch
+        import backend.main as main_mod
+
+        fake_settings = MagicMock(status_code=200)
+        fake_settings.json.return_value = {
+            "external": {"google": False, "email": True},
+            "mailer_autoconfirm": True,
+        }
+        with patch.object(main_mod, "SUPABASE_URL", "https://example.supabase.co"), \
+             patch.object(main_mod, "SUPABASE_KEY", "sb_publishable_test"), \
+             patch("backend.main.requests.get", return_value=fake_settings):
+            res = main_mod._get_supabase_auth_providers(force_refresh=True)
+        self.assertFalse(res["google"])
+        self.assertTrue(res["email"])
+        self.assertTrue(res["autoconfirm"])
+
 
 class YouTubeFallbackTests(unittest.TestCase):
     def test_fallback_disabled_by_default_and_without_keys(self):

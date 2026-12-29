@@ -688,12 +688,87 @@ def _clear_login_failures(ip: str, email: str) -> None:
         _LOGIN_FAILURES.pop(key, None)
 
 
+_AUTH_PROVIDERS_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+_AUTH_PROVIDERS_LOCK = threading.Lock()
+
+
+def _get_supabase_auth_providers(force_refresh: bool = False) -> dict:
+    """Query Supabase GoTrue /auth/v1/settings cleanly with a 5-minute TTL cache."""
+    now = time.time()
+    with _AUTH_PROVIDERS_LOCK:
+        cached = _AUTH_PROVIDERS_CACHE.get("data")
+        if not force_refresh and cached is not None and (now - float(_AUTH_PROVIDERS_CACHE.get("ts") or 0.0) < 300.0):
+            return dict(cached)
+
+    info = {"google": False, "email": True, "autoconfirm": True}
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        return info
+    try:
+        res = requests.get(
+            supabase_auth_url("settings"),
+            headers={"apikey": SUPABASE_KEY},
+            timeout=6,
+        )
+        if res.status_code == 200:
+            payload = res.json() or {}
+            ext = payload.get("external") or {}
+            info = {
+                "google": bool(ext.get("google")),
+                "email": bool(ext.get("email", True)),
+                "autoconfirm": bool(payload.get("mailer_autoconfirm", True)),
+            }
+            with _AUTH_PROVIDERS_LOCK:
+                _AUTH_PROVIDERS_CACHE["ts"] = time.time()
+                _AUTH_PROVIDERS_CACHE["data"] = dict(info)
+    except Exception as exc:
+        logger.warning(f"Could not read Supabase auth settings: {exc}")
+    return info
+
+
+def _try_password_login_payload(email: str, password: str) -> Optional[dict]:
+    """Exchange email + password for a live Supabase session if credentials match."""
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        return None
+    try:
+        res = requests.post(
+            supabase_auth_url("token?grant_type=password"),
+            headers={"apikey": SUPABASE_KEY, "Content-Type": "application/json"},
+            json={"email": email, "password": password},
+            timeout=20,
+        )
+        if res.status_code < 400:
+            compact = compact_auth_response(res.json())
+            if compact.get("access_token"):
+                return compact
+    except Exception as exc:
+        logger.warning(f"Password login exchange note: {exc}")
+    return None
+
+
+@app.get("/api/auth/providers")
+def auth_providers():
+    return _get_supabase_auth_providers()
+
+
 @app.post("/api/auth/signup")
 def auth_signup(body: AuthRequest, request: Request):
-    """Register a user via Supabase without blocking FastAPI's asyncio event loop."""
-    # Strict signup rate limit (5 per 10 min per IP) prevents bot account spam even with instant signup enabled
-    enforce_rate_limit(request, "auth_signup", max_requests=5, window_seconds=600)
+    """Register a user via Supabase and return a live session immediately without forcing a second login."""
+    enforce_rate_limit(request, "auth_signup", max_requests=8, window_seconds=600)
     email, password = validate_signup_credentials(body.email, body.password)
+    ip = _client_ip(request)
+
+    def _auto_login_existing_or_409() -> dict:
+        _check_login_lockout(ip, email)
+        logged_in = _try_password_login_payload(email, password)
+        if logged_in:
+            _clear_login_failures(ip, email)
+            logged_in["message"] = "Welcome back! Signed in."
+            return logged_in
+        _record_login_failure(ip, email)
+        raise HTTPException(
+            409,
+            "An account with this email already exists. Enter your existing password to sign in.",
+        )
 
     # Prefer zero-email instant confirmed signup when SUPABASE_SERVICE_ROLE_KEY is provisioned
     service_key = (os.getenv("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
@@ -710,18 +785,13 @@ def auth_signup(body: AuthRequest, request: Request):
                 timeout=20,
             )
             if admin_res.status_code < 400:
-                login_res = requests.post(
-                    supabase_auth_url("token?grant_type=password"),
-                    headers={"apikey": SUPABASE_KEY, "Content-Type": "application/json"},
-                    json={"email": email, "password": password},
-                    timeout=20,
-                )
-                if login_res.status_code < 400:
-                    return compact_auth_response(login_res.json())
+                logged_in = _try_password_login_payload(email, password)
+                if logged_in:
+                    return logged_in
             else:
                 err_txt = admin_res.text.lower()
                 if "already" in err_txt or "exists" in err_txt:
-                    raise HTTPException(409, "An account with this email already exists. Try signing in instead.")
+                    return _auto_login_existing_or_409()
         except HTTPException:
             raise
         except Exception as admin_exc:
@@ -742,13 +812,13 @@ def auth_signup(body: AuthRequest, request: Request):
         except Exception:
             raw_msg = ""
             err_code = ""
+        if "already registered" in raw_msg or "already exists" in raw_msg or "user_already_exists" in err_code:
+            return _auto_login_existing_or_409()
         if res.status_code == 429 or "rate limit" in raw_msg or "over_email_send_rate_limit" in err_code:
             raise HTTPException(
                 429,
                 "Signup email limit reached on Supabase. Disable 'Confirm email' in Supabase -> Authentication -> Providers -> Email for instant signups.",
             )
-        if "already registered" in raw_msg or "already exists" in raw_msg or "user_already_exists" in err_code:
-            raise HTTPException(409, "An account with this email already exists. Try signing in instead.")
         if "sending confirmation" in raw_msg or "smtp" in raw_msg or "mail" in raw_msg:
             raise HTTPException(
                 503,
@@ -759,7 +829,12 @@ def auth_signup(body: AuthRequest, request: Request):
         if "password" in raw_msg:
             raise HTTPException(400, "Password did not meet security requirements. Use 8+ chars with letters and numbers.")
         raise HTTPException(400, "Could not create account right now. Please check your email and password (8+ chars, letters + numbers).")
-    return compact_auth_response(res.json())
+    compact = compact_auth_response(res.json())
+    if not compact.get("access_token"):
+        logged_in = _try_password_login_payload(email, password)
+        if logged_in:
+            return logged_in
+    return compact
 
 @app.post("/api/auth/login")
 def auth_login(body: AuthRequest, request: Request):
@@ -824,6 +899,10 @@ def auth_session(request: Request):
 async def auth_google(redirect_to: str = ""):
     from urllib.parse import quote
     safe_redirect = validate_oauth_redirect(redirect_to)
+    providers = await run_in_threadpool(_get_supabase_auth_providers)
+    if not providers.get("google"):
+        sep = "&" if "?" in safe_redirect else "?"
+        return RedirectResponse(f"{safe_redirect}{sep}auth_error=google_not_enabled")
     url = f"{supabase_auth_url('authorize')}?provider=google&redirect_to={quote(safe_redirect, safe='')}"
     return RedirectResponse(url)
 

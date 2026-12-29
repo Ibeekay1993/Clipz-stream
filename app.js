@@ -453,15 +453,23 @@ function startCountdown() {
     }, 1000);
 }
 
-// Auth
+// Auth (delegated to unified ClipzAuth manager so login state stays synced everywhere)
 async function initializeAuth() {
     await captureOAuthRedirectSession();
     try {
-        currentSession = JSON.parse(localStorage.getItem('clipz_session') || 'null');
+        currentSession = window.ClipzAuth
+            ? window.ClipzAuth.getSession()
+            : JSON.parse(localStorage.getItem('clipz_session') || 'null');
     } catch (_err) {
         currentSession = null;
     }
     updateAuthUi(currentSession);
+    if (window.ClipzAuth && typeof window.ClipzAuth.onChange === 'function') {
+        window.ClipzAuth.onChange((nextSession) => {
+            currentSession = nextSession || null;
+            updateAuthUi(currentSession);
+        });
+    }
 }
 
 async function captureOAuthRedirectSession() {
@@ -473,8 +481,12 @@ async function captureOAuthRedirectSession() {
             headers: { Authorization: `Bearer ${accessToken}` }
         });
         const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || 'Could not finish Google login.');
-        localStorage.setItem('clipz_session', JSON.stringify(data));
+        if (!response.ok) throw new Error(data.detail || 'Could not finish sign in.');
+        if (window.ClipzAuth && typeof window.ClipzAuth.setSession === 'function') {
+            window.ClipzAuth.setSession(data);
+        } else {
+            localStorage.setItem('clipz_session', JSON.stringify(data));
+        }
         history.replaceState(null, '', window.location.pathname + window.location.search);
     } catch (err) {
         console.warn('OAuth session capture failed:', err);
@@ -506,7 +518,7 @@ function updateAuthUi(session) {
         if (bannerText) bannerText.innerText = 'Guest projects expire after 24 hours. Sign up to save clips to your account.';
         if (bannerButton) {
             bannerButton.innerText = 'Sign up';
-            bannerButton.onclick = openAuthModal;
+            bannerButton.onclick = () => openAuthModal('signup');
             bannerButton.style.background = 'var(--accent)';
             bannerButton.style.color = 'var(--bg-base)';
             bannerButton.style.border = 'none';
@@ -514,86 +526,44 @@ function updateAuthUi(session) {
     }
 }
 
-function openAuthModal() {
-    const modal = document.getElementById('auth-modal');
-    if (modal) modal.style.display = 'flex';
+function openAuthModal(mode = 'signin') {
+    if (window.ClipzAuth && typeof window.ClipzAuth.openModal === 'function') {
+        window.ClipzAuth.openModal(mode === 'signup' ? 'signup' : 'signin');
+    }
 }
 
-function closeAuthModal(e) {
-    if (e.target.id === 'auth-modal') closeAuthModalForce();
+function closeAuthModal(_e) {
+    closeAuthModalForce();
 }
 
 function closeAuthModalForce() {
-    const modal = document.getElementById('auth-modal');
-    if (modal) modal.style.display = 'none';
-}
-
-function showAuthMessage(message, isError = false) {
-    const el = document.getElementById('auth-message');
-    if (!el) return;
-    el.style.display = 'block';
-    el.style.color = isError ? 'var(--error)' : 'var(--text-muted)';
-    el.innerText = message;
-}
-
-async function submitAuthForm() {
-    const email = document.getElementById('auth-email')?.value.trim();
-    const password = document.getElementById('auth-password')?.value;
-    const button = document.getElementById('auth-submit-btn');
-    if (!email || !password || password.length < 8) {
-        showAuthMessage('Enter an email and a password with at least 8 characters.', true);
-        return;
+    if (window.ClipzAuth && typeof window.ClipzAuth.closeModal === 'function') {
+        window.ClipzAuth.closeModal();
     }
-    if (button) button.disabled = true;
-    showAuthMessage('Checking your account...');
-    try {
-        let response = await fetch(`${MODAL_BASE_URL}/api/auth/login`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email, password })
-        });
-        if (!response.ok) {
-            response = await fetch(`${MODAL_BASE_URL}/api/auth/signup`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ email, password })
-            });
-        }
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || data.message || 'Authentication failed.');
-        if (data.access_token) {
-            currentSession = data;
-            localStorage.setItem('clipz_session', JSON.stringify(currentSession));
-            updateAuthUi(currentSession);
-            showAuthMessage('Signed in. Future clips will be saved.');
-            setTimeout(closeAuthModalForce, 600);
-        } else {
-            showAuthMessage(data.message || 'Check your email to confirm your account.');
-        }
-    } catch (err) {
-        showAuthMessage(err.message || 'Sign up/login failed.', true);
-    } finally {
-        if (button) button.disabled = false;
-    }
-}
-
-async function signInWithGoogle() {
-    const redirectTo = encodeURIComponent(window.location.origin + window.location.pathname);
-    window.location.href = `${MODAL_BASE_URL}/api/auth/google?redirect_to=${redirectTo}`;
 }
 
 async function signOut() {
     currentSession = null;
-    localStorage.removeItem('clipz_session');
+    if (window.ClipzAuth && typeof window.ClipzAuth.signOut === 'function') {
+        window.ClipzAuth.signOut();
+    } else {
+        localStorage.removeItem('clipz_session');
+    }
     updateAuthUi(null);
 }
 
 function getAuthHeaders() {
+    if (window.ClipzAuth && typeof window.ClipzAuth.getAuthHeaders === 'function') {
+        return window.ClipzAuth.getAuthHeaders();
+    }
     return currentSession?.access_token ? { Authorization: `Bearer ${currentSession.access_token}` } : {};
 }
 
 function getCurrentUserId() {
-    return currentSession?.user_id || null;
+    const s = (window.ClipzAuth && typeof window.ClipzAuth.getSession === 'function')
+        ? window.ClipzAuth.getSession()
+        : currentSession;
+    return s?.user_id || null;
 }
 
 // Backend capabilities
@@ -1202,6 +1172,9 @@ async function handleYoutubeSubmit(event) {
     highestJobProgress = 0;
     clearActiveJob();
     showProgress("Preparing your video...", 5);
+    if (window.ClipzAuth && typeof window.ClipzAuth.ensureFreshToken === 'function') {
+        await window.ClipzAuth.ensureFreshToken().catch(() => null);
+    }
     const runNativeClip = async () => {
         const opts = readStudioOptions();
         const authHeader = (getAuthHeaders().Authorization || '').replace(/^Bearer\s+/i, '');
@@ -1292,6 +1265,9 @@ async function handleFileUploadSubmit() {
     showProgress("Uploading video...", 10);
 
     try {
+        if (window.ClipzAuth && typeof window.ClipzAuth.ensureFreshToken === 'function') {
+            await window.ClipzAuth.ensureFreshToken().catch(() => null);
+        }
         const opts = readStudioOptions();
         const formData = new FormData();
         formData.append("file", selectedFile);
@@ -1524,6 +1500,9 @@ async function autoSubmitRenderJob(resultData) {
     }
     retryLastAction = () => autoSubmitRenderJob(resultData);
     try {
+        if (window.ClipzAuth && typeof window.ClipzAuth.ensureFreshToken === 'function') {
+            await window.ClipzAuth.ensureFreshToken().catch(() => null);
+        }
         const opts = readStudioOptions();
         const aspectRatio = resultData.aspect_ratio || (document.getElementById('aspect-ratio') ? document.getElementById('aspect-ratio').value : '9:16');
         const trackingMode = resultData.tracking_mode || (document.getElementById('tracking-mode') ? document.getElementById('tracking-mode').value : 'smart');
@@ -1590,6 +1569,9 @@ async function submitRenderJob() {
     showProgress("Rendering clips...", 0);
 
     try {
+        if (window.ClipzAuth && typeof window.ClipzAuth.ensureFreshToken === 'function') {
+            await window.ClipzAuth.ensureFreshToken().catch(() => null);
+        }
         const opts = readStudioOptions();
         const aspectRatio = document.getElementById('aspect-ratio') ? document.getElementById('aspect-ratio').value : '9:16';
         const trackingMode = document.getElementById('tracking-mode') ? document.getElementById('tracking-mode').value : 'smart';

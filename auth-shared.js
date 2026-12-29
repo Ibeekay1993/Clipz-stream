@@ -4,6 +4,8 @@
     const MODAL_BASE_URL = "https://ibeekay1993--clipz-stream-fastapi-app.modal.run";
     const SESSION_KEY = "clipz_session";
     const listeners = new Set();
+    let refreshInFlight = null;
+    let cachedProviders = null;
 
     function getSession() {
         try {
@@ -33,6 +35,83 @@
         return s?.access_token ? { Authorization: `Bearer ${s.access_token}` } : {};
     }
 
+    function decodeJwtExp(token) {
+        try {
+            const parts = String(token || "").split(".");
+            if (parts.length !== 3) return 0;
+            const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+            const pad = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+            const payload = JSON.parse(atob(pad));
+            return Number(payload.exp || 0);
+        } catch {
+            return 0;
+        }
+    }
+
+    async function ensureFreshToken() {
+        const s = getSession();
+        if (!s?.access_token) return null;
+        const expSec = Number(s.expires_at || decodeJwtExp(s.access_token) || 0);
+        const nowSec = Math.floor(Date.now() / 1000);
+        if (expSec > 0 && expSec - nowSec > 90) {
+            return s.access_token;
+        }
+        if (refreshInFlight) return refreshInFlight;
+        refreshInFlight = (async () => {
+            try {
+                if (s.refresh_token) {
+                    const refRes = await fetch(`${MODAL_BASE_URL}/api/auth/refresh`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ refresh_token: s.refresh_token }),
+                    });
+                    const refData = await refRes.json().catch(() => ({}));
+                    if (refRes.ok && refData.access_token) {
+                        setSession(refData);
+                        return refData.access_token;
+                    }
+                    if (refRes.status === 400 || refRes.status === 401) {
+                        setSession(null);
+                        return null;
+                    }
+                }
+                const sesRes = await fetch(`${MODAL_BASE_URL}/api/auth/session`, {
+                    headers: { Authorization: `Bearer ${s.access_token}` },
+                });
+                if (sesRes.ok) return s.access_token;
+                if (sesRes.status === 401) {
+                    setSession(null);
+                    return null;
+                }
+                return s.access_token;
+            } catch {
+                return s.access_token;
+            } finally {
+                refreshInFlight = null;
+            }
+        })();
+        return refreshInFlight;
+    }
+
+    async function loadAuthProviders() {
+        if (cachedProviders) return cachedProviders;
+        try {
+            const res = await fetch(`${MODAL_BASE_URL}/api/auth/providers`, { cache: "no-store" });
+            if (res.ok) {
+                cachedProviders = await res.json();
+                return cachedProviders;
+            }
+        } catch {}
+        return { google: false, email: true, autoconfirm: true };
+    }
+
+    function syncGoogleButtonVisibility() {
+        loadAuthProviders().then((p) => {
+            const gBtn = document.getElementById("cua-google");
+            if (gBtn) gBtn.style.display = p && p.google ? "inline-flex" : "none";
+        });
+    }
+
     function onChange(fn) {
         if (typeof fn === "function") listeners.add(fn);
     }
@@ -46,6 +125,12 @@
     }
 
     async function captureOAuthRedirect() {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get("auth_error")) {
+            params.delete("auth_error");
+            const qs = params.toString();
+            history.replaceState(null, "", window.location.pathname + (qs ? `?${qs}` : ""));
+        }
         const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
         const accessToken = hash.get("access_token");
         if (!accessToken) return;
@@ -74,7 +159,7 @@
             .cua-close:hover{color:#f0f4f8;background:#1e2631}
             .cua-eyebrow{font-size:12px;font-weight:500;color:#5ec285;margin:0 0 8px}
             .cua-card h2{margin:0 0 8px;font-size:20px;font-weight:500;letter-spacing:-.01em}
-            .cua-sub{margin:0 0 20px;font-size:13px;color:#9fb0c3;line-height:1.5}
+            .cua-sub{margin:0 0 18px;font-size:13px;color:#9fb0c3;line-height:1.5}
             .cua-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;border-radius:10px;background:#10141a;border:1px solid rgba(235,242,250,.08);margin-bottom:16px}
             .cua-tab{height:34px;border:0;border-radius:7px;background:transparent;color:#9fb0c3;font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:background-color 140ms ease,color 140ms ease}
             .cua-tab.active{background:#1e2631;color:#f0f4f8}
@@ -95,6 +180,7 @@
             .cua-msg.show{display:block}
             .cua-msg.err{padding:9px 12px;border-radius:8px;background:rgba(229,72,77,.12);border:1px solid rgba(229,72,77,.35);color:#ff9ba0}
             .cua-msg.ok{padding:9px 12px;border-radius:8px;background:rgba(63,166,104,.12);border:1px solid rgba(94,194,133,.32);color:#5ec285}
+            .cua-msg-action{display:inline-block;margin-left:6px;padding:0;border:0;background:none;color:#5ec285;font:inherit;font-weight:600;text-decoration:underline;cursor:pointer}
             .cua-btn:disabled{opacity:.65;cursor:wait}
             .cua-guest-note{margin-top:16px;padding-top:12px;border-top:1px solid rgba(235,242,250,.08);text-align:center;font-size:12px;color:#76889c}
             .cua-guest-note button{background:none;border:0;color:#5ec285;font-weight:500;cursor:pointer;font:inherit;text-decoration:underline;text-underline-offset:3px}
@@ -115,7 +201,7 @@
                 <button type="button" class="cua-close" id="cua-close-btn" aria-label="Close">&times;</button>
                 <p class="cua-eyebrow">Clipz account</p>
                 <h2 id="cua-title">Sign in to Clipz</h2>
-                <p class="cua-sub">One account unlocks higher daily quotas, saved Workspace drafts, and direct social publishing.</p>
+                <p class="cua-sub">One free account saves your clips permanently and increases daily limits. Signing up logs you in right away.</p>
                 <div class="cua-tabs" role="tablist">
                     <button type="button" class="cua-tab active" id="cua-tab-signin" role="tab" aria-selected="true">Sign in</button>
                     <button type="button" class="cua-tab" id="cua-tab-signup" role="tab" aria-selected="false">Create account</button>
@@ -129,35 +215,38 @@
                         </span>
                     </label>
                     <p class="cua-hint" id="cua-pw-hint" style="display:none;">Use 8+ characters with at least one letter and one number.</p>
-                    <label class="cua-field" id="cua-confirm-wrap" style="display:none;">Confirm password
-                        <input type="password" id="cua-password-confirm" autocomplete="new-password" placeholder="Re-enter your password" minlength="8" maxlength="128">
-                    </label>
                     <p class="cua-msg" id="cua-msg" role="status" aria-live="polite"></p>
                     <button type="submit" class="cua-btn cua-btn-primary" id="cua-submit">Sign in</button>
                 </form>
-                <button type="button" class="cua-btn cua-btn-google" id="cua-google">Continue with Google</button>
+                <button type="button" class="cua-btn cua-btn-google" id="cua-google" style="display:none;">Continue with Google</button>
                 <div class="cua-guest-note">
-                    <button type="button" id="cua-guest-close">Continue as guest (no account needed)</button>
+                    <button type="button" id="cua-guest-close">Continue without account (no sign-in needed to clip)</button>
                 </div>
             </div>
         `;
         document.body.appendChild(modal);
 
-        const setMsg = (text, kind = "") => {
+        const setMsg = (text, kind = "", actionLabel = "", onAction = null) => {
             const msg = document.getElementById("cua-msg");
             if (!msg) return;
             msg.textContent = text || "";
             msg.className = text ? `cua-msg show ${kind}`.trim() : "cua-msg";
+            if (text && actionLabel && typeof onAction === "function") {
+                const aBtn = document.createElement("button");
+                aBtn.type = "button";
+                aBtn.className = "cua-msg-action";
+                aBtn.textContent = actionLabel;
+                aBtn.addEventListener("click", onAction);
+                msg.appendChild(aBtn);
+            }
         };
 
         const updateModeUi = (signupFlag) => {
             isSignUpMode = Boolean(signupFlag);
             document.getElementById("cua-title").textContent = isSignUpMode ? "Create your Clipz account" : "Sign in to Clipz";
-            document.getElementById("cua-submit").textContent = isSignUpMode ? "Create account" : "Sign in";
+            document.getElementById("cua-submit").textContent = isSignUpMode ? "Create account & sign in" : "Sign in";
             document.getElementById("cua-password").autocomplete = isSignUpMode ? "new-password" : "current-password";
             document.getElementById("cua-pw-hint").style.display = isSignUpMode ? "block" : "none";
-            document.getElementById("cua-confirm-wrap").style.display = isSignUpMode ? "grid" : "none";
-            document.getElementById("cua-password-confirm").required = isSignUpMode;
             document.getElementById("cua-tab-signin").classList.toggle("active", !isSignUpMode);
             document.getElementById("cua-tab-signup").classList.toggle("active", isSignUpMode);
             document.getElementById("cua-tab-signin").setAttribute("aria-selected", String(!isSignUpMode));
@@ -166,7 +255,7 @@
         };
         modal._setMode = updateModeUi;
 
-        ["cua-email", "cua-password", "cua-password-confirm"].forEach((id) => {
+        ["cua-email", "cua-password"].forEach((id) => {
             document.getElementById(id)?.addEventListener("input", () => setMsg(""));
         });
 
@@ -175,11 +264,9 @@
 
         document.getElementById("cua-pw-toggle").addEventListener("click", () => {
             const pw = document.getElementById("cua-password");
-            const cfw = document.getElementById("cua-password-confirm");
             const btn = document.getElementById("cua-pw-toggle");
             const show = pw.type === "password";
             pw.type = show ? "text" : "password";
-            if (cfw) cfw.type = show ? "text" : "password";
             btn.textContent = show ? "Hide" : "Show";
         });
 
@@ -196,9 +283,8 @@
             e.preventDefault();
             const email = document.getElementById("cua-email").value.trim();
             const password = document.getElementById("cua-password").value;
-            const confirmPassword = document.getElementById("cua-password-confirm").value;
             const btn = document.getElementById("cua-submit");
-            const defaultLabel = isSignUpMode ? "Create account" : "Sign in";
+            const defaultLabel = isSignUpMode ? "Create account & sign in" : "Sign in";
 
             if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
                 setMsg("Please enter a valid email address.", "err");
@@ -209,20 +295,14 @@
                 return;
             }
 
-            if (isSignUpMode) {
-                if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
-                    setMsg("Password must include at least one letter and one number.", "err");
-                    return;
-                }
-                if (password !== confirmPassword) {
-                    setMsg("Passwords do not match.", "err");
-                    return;
-                }
+            if (isSignUpMode && (!/[A-Za-z]/.test(password) || !/\d/.test(password))) {
+                setMsg("Password must include at least one letter and one number.", "err");
+                return;
             }
 
-            setMsg(isSignUpMode ? "Creating your account..." : "Signing you in...");
+            setMsg(isSignUpMode ? "Creating your account & signing in..." : "Signing you in...");
             btn.disabled = true;
-            btn.textContent = isSignUpMode ? "Creating account..." : "Signing in...";
+            btn.textContent = isSignUpMode ? "Signing you up..." : "Signing in...";
             let succeeded = false;
             const controller = new AbortController();
             const timer = setTimeout(() => controller.abort(), 25000);
@@ -235,22 +315,28 @@
                     signal: controller.signal,
                 });
                 const data = await res.json().catch(() => ({}));
-                if (!res.ok) throw new Error(data.detail || data.message || "Authentication failed.");
+                if (!res.ok) {
+                    const errDetail = data.detail || data.message || "Authentication failed.";
+                    if (!isSignUpMode && res.status === 401) {
+                        setMsg("Email or password didn't match.", "err", "New here? Create account", () => {
+                            updateModeUi(true);
+                        });
+                        return;
+                    }
+                    throw new Error(errDetail);
+                }
                 if (data.access_token) {
                     succeeded = true;
                     setSession(data);
-                    btn.textContent = isSignUpMode ? "Account created!" : "Signed in!";
-                    setMsg(isSignUpMode ? "Account created! You're now signed in." : "Signed in across all Clipz tools.", "ok");
+                    btn.textContent = "Signed in!";
+                    setMsg(isSignUpMode ? (data.message || "Account ready — you're signed in!") : "Signed in across all Clipz tools.", "ok");
                     setTimeout(() => {
                         btn.disabled = false;
                         btn.textContent = defaultLabel;
                         closeModal();
-                    }, 700);
+                    }, 550);
                 } else {
-                    succeeded = true;
-                    btn.textContent = "Account created";
-                    setMsg(data.message || "Account created. Switch to Sign in to continue.", "ok");
-                    setTimeout(() => { btn.disabled = false; btn.textContent = defaultLabel; }, 1200);
+                    setMsg(data.message || "Check your email to confirm your account.", "ok");
                 }
             } catch (err) {
                 const msgText = err && err.name === "AbortError"
@@ -265,10 +351,12 @@
                 }
             }
         });
+        syncGoogleButtonVisibility();
     }
 
     function openModal(mode) {
         ensureModal();
+        syncGoogleButtonVisibility();
         const modal = document.getElementById("clipz-unified-auth-modal");
         if (modal && typeof modal._setMode === "function") {
             modal._setMode(mode === "signup");
@@ -300,7 +388,7 @@
                         <button type="button" class="cua-nav-btn" data-cua-signin>Sign in</button>
                     </span>
                 `;
-                slot.querySelector("[data-cua-signin]")?.addEventListener("click", openModal);
+                slot.querySelector("[data-cua-signin]")?.addEventListener("click", () => openModal("signin"));
             }
         });
     }
@@ -310,6 +398,7 @@
         setSession,
         signOut,
         getAuthHeaders,
+        ensureFreshToken,
         openModal,
         openAuthModal: openModal,
         closeModal,
@@ -321,32 +410,7 @@
     });
 
     async function verifyStoredSession() {
-        const s = getSession();
-        if (!s?.access_token) return;
-        try {
-            const res = await fetch(`${MODAL_BASE_URL}/api/auth/session`, {
-                headers: { Authorization: `Bearer ${s.access_token}` },
-            });
-            if (res.status === 401) {
-                if (s.refresh_token) {
-                    const refRes = await fetch(`${MODAL_BASE_URL}/api/auth/refresh`, {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ refresh_token: s.refresh_token }),
-                    });
-                    const refData = await refRes.json().catch(() => ({}));
-                    if (refRes.ok && refData.access_token) {
-                        setSession(refData);
-                        return;
-                    }
-                    if (refRes.status === 401 || refRes.status === 400) {
-                        setSession(null);
-                    }
-                } else {
-                    setSession(null);
-                }
-            }
-        } catch {}
+        await ensureFreshToken();
     }
 
     document.addEventListener("DOMContentLoaded", async () => {
