@@ -29,8 +29,12 @@
     Cache-Control = "public, max-age=3600"
     Access-Control-Allow-Origin = "*"
 
+[[edge_functions]]
+  path = "/clip"
+  function = "clip"
+
 [[redirects]]
-  from = "/clip"
+  from = "/share/clip"
   to = "https://ibeekay1993--clipz-stream-fastapi-app.modal.run/share/clip"
   status = 200
   force = true

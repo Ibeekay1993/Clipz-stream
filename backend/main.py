@@ -5475,9 +5475,18 @@ def resolve_trusted_clip_share_urls(clip_url: str, check_remote_poster: bool = T
 
 
 @app.get("/share/clip", response_class=HTMLResponse)
-async def share_clip_preview_page(v: str = "", t: Optional[str] = ""):
+async def share_clip_preview_page(v: str = "", f: str = "", m: str = "", t: Optional[str] = ""):
     """Server-rendered watch page with Open Graph & Twitter video/image cards for social link previews."""
-    video_url, poster_url, img_w, img_h = await run_in_threadpool(resolve_trusted_clip_share_urls, v, True)
+    raw_v = (v or "").strip()
+    if not raw_v and f:
+        clean_f = f.strip().lstrip("/")
+        if R2_PUBLIC_BASE_URL and ".." not in clean_f:
+            raw_v = f"{R2_PUBLIC_BASE_URL.rstrip('/')}/{clean_f}"
+    elif not raw_v and m:
+        clean_m = os.path.basename(m.strip())
+        if clean_m:
+            raw_v = f"/clips/{clean_m}"
+    video_url, poster_url, img_w, img_h = await run_in_threadpool(resolve_trusted_clip_share_urls, raw_v, True)
     clean_title = re.sub(r"\s+", " ", (t or "").strip())[:96] or "Clipz Vertical Clip"
     esc_title = html.escape(clean_title, quote=True)
     esc_desc = html.escape("Watch and download this captioned vertical clip created in Clipz Studio.", quote=True)
@@ -5497,7 +5506,7 @@ async def share_clip_preview_page(v: str = "", t: Optional[str] = ""):
     <link rel="canonical" href="{esc_canonical}">
     <link rel="icon" type="image/png" href="https://studio.claimspilot.online/clipz-logo.png">
     <meta property="og:site_name" content="Clipz">
-    <meta property="og:type" content="video.other">
+    <meta property="og:type" content="website">
     <meta property="og:url" content="{esc_canonical}">
     <meta property="og:title" content="{esc_title}">
     <meta property="og:description" content="{esc_desc}">
@@ -5512,6 +5521,7 @@ async def share_clip_preview_page(v: str = "", t: Optional[str] = ""):
     <meta property="og:video:width" content="1080">
     <meta property="og:video:height" content="1920">
     <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:url" content="{esc_canonical}">
     <meta name="twitter:title" content="{esc_title}">
     <meta name="twitter:description" content="{esc_desc}">
     <meta name="twitter:image" content="{esc_poster}">

@@ -1113,6 +1113,9 @@ class SharePreviewTests(unittest.TestCase):
                 self.assertIn('property="og:video"', body)
                 self.assertIn("How &lt;Creators&gt; &quot;Win&quot;", body)
 
+                resp_short = asyncio.run(main.share_clip_preview_page(m=mp4_name, t="Short modal clip"))
+                self.assertIn('property="og:image"', resp_short.body.decode("utf-8"))
+
                 with self.assertRaises(HTTPException):
                     main.resolve_trusted_clip_share_urls("https://evil.example.com/clip.mp4", check_remote_poster=False)
             finally:

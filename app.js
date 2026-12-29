@@ -1791,8 +1791,22 @@ function buildClipShareUrl(clipUrl, clipTitle) {
     const origin = (window.location && window.location.origin && /^https:\/\/(studio\.claimspilot\.online|clipzstream\.netlify\.app)$/i.test(window.location.origin))
         ? window.location.origin
         : 'https://studio.claimspilot.online';
-    const params = new URLSearchParams({ v: clipUrl });
     const cleanTitle = String(clipTitle || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    const params = new URLSearchParams();
+    try {
+        const parsed = new URL(clipUrl, origin);
+        const host = parsed.hostname.toLowerCase();
+        const p = parsed.pathname || '';
+        if (host === 'pub-36d42cb5d4964f29ad7e5a6a291e41d0.r2.dev' && p.toLowerCase().endsWith('.mp4')) {
+            params.set('f', p.replace(/^\/+/, ''));
+        } else if (host === 'ibeekay1993--clipz-stream-fastapi-app.modal.run' && p.startsWith('/clips/') && p.toLowerCase().endsWith('.mp4')) {
+            params.set('m', p.slice('/clips/'.length));
+        } else {
+            params.set('v', clipUrl);
+        }
+    } catch {
+        params.set('v', clipUrl);
+    }
     if (cleanTitle) params.set('t', cleanTitle);
     return `${origin}/clip?${params.toString()}`;
 }

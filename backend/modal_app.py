@@ -50,7 +50,7 @@ image = (
         "|| true"
     )
     .env({
-        "BUILD_ID": "20261229_v37",
+        "BUILD_ID": "20261229_v38",
         "MODAL_IS_REMOTE": "1",
         "SUPABASE_URL": "https://tmfpcjbskawwqjsxeoqs.supabase.co",
         "SUPABASE_KEY": "sb_publishable_jIPY8GPLnjhrJVqdmmDvlg_gbVrRxj6",
@@ -121,7 +121,7 @@ def _ensure_bgutil_pot_server():
 def render_clip_modal_worker(spec: dict) -> dict:
     """Dedicated 4-vCPU container worker so multi-clip jobs render simultaneously with full encoding speed & sharpness."""
     import sys
-    os.environ["BUILD_ID"] = "20261229_v37"
+    os.environ["BUILD_ID"] = "20261229_v38"
     os.environ["MODAL_IS_REMOTE"] = "1"
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     sys.path.insert(0, "/root/backend")
@@ -152,7 +152,7 @@ def render_clip_modal_worker(spec: dict) -> dict:
 @modal.asgi_app()
 def fastapi_app():
     import sys
-    os.environ["BUILD_ID"] = "20261229_v37"
+    os.environ["BUILD_ID"] = "20261229_v38"
     os.environ["MODAL_IS_REMOTE"] = "1"
     _ensure_bgutil_pot_server()
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
