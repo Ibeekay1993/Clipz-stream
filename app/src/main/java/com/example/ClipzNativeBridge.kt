@@ -1097,27 +1097,46 @@ class ClipzNativeBridge(
                 val cachedFile = File(shareDir, "${safeName}_$urlHash.$ext")
 
                 if (!cachedFile.exists() || cachedFile.length() < 5_000) {
-                    emitProgress(20, "Preparing ${ext.uppercase(Locale.US)} file for sharing...")
+                    emitProgress(15, "Preparing ${ext.uppercase(Locale.US)} file for sharing...")
                     val stageFile = File(shareDir, "tmp_${urlHash}_${UUID.randomUUID().toString().take(6)}.$ext")
                     tmpFile = stageFile
                     val dlReq = Request.Builder().url(videoUrl).build()
                     httpClient.newCall(dlReq).execute().use { resp ->
                         if (!resp.isSuccessful) throw IllegalStateException("Could not fetch video (${resp.code}).")
                         val body = resp.body ?: throw IllegalStateException("Empty video response.")
+                        val totalBytes = body.contentLength()
+                        var downloaded = 0L
+                        var lastPct = 15
+                        var lastEmitMs = 0L
                         body.byteStream().use { input ->
                             FileOutputStream(stageFile).use { output ->
                                 val buf = ByteArray(64 * 1024)
                                 var read: Int
                                 while (input.read(buf).also { read = it } != -1) {
                                     output.write(buf, 0, read)
+                                    downloaded += read
+                                    val nowMs = System.currentTimeMillis()
+                                    val pct = if (totalBytes > 0L) {
+                                        (15 + ((downloaded.toDouble() / totalBytes.toDouble()) * 80.0).toInt()).coerceIn(15, 95)
+                                    } else {
+                                        (15 + ((downloaded / (256 * 1024L)).toInt() * 3)).coerceIn(15, 92)
+                                    }
+                                    if (pct > lastPct || nowMs - lastEmitMs >= 200L) {
+                                        lastPct = maxOf(lastPct, pct)
+                                        lastEmitMs = nowMs
+                                        emitProgress(lastPct, "Preparing ${ext.uppercase(Locale.US)} ($lastPct%)...")
+                                    }
                                 }
                             }
                         }
                     }
                     if (cachedFile.exists()) cachedFile.delete()
                     stageFile.renameTo(cachedFile)
+                } else {
+                    emitProgress(95, "Opening app with cached ${ext.uppercase(Locale.US)}...")
                 }
 
+                emitProgress(100, "Opening share menu...")
                 val shareUri = FileProvider.getUriForFile(context, "${BuildConfig.APPLICATION_ID}.fileprovider", cachedFile)
                 launchAndroidShareIntent(shareUri, mime, title, caption, targetApp)
                 resolveJs(callbackId, JSONObject().apply { put("ok", true) })

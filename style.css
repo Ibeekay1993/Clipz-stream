@@ -2083,7 +2083,108 @@ select.form-input {
     font-size: 0.85rem;
 }
 
-/* Direct social post buttons inside Share modal */
+/* Unified single-step Share modal inside Studio */
+.share-single-card {
+    max-width: 390px;
+    max-height: 92vh;
+    height: auto;
+    overflow-y: auto;
+    padding: 20px;
+    border-radius: 16px;
+    display: grid;
+    gap: 12px;
+}
+.share-single-head {
+    padding-right: 30px;
+}
+.share-single-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--accent);
+}
+.share-progress-wrap {
+    display: grid;
+    gap: 6px;
+}
+.share-progress-row {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.75rem;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    color: var(--text-muted);
+}
+.share-progress-track {
+    width: 100%;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--bg-inset);
+    overflow: hidden;
+}
+.share-progress-fill {
+    width: 0%;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent);
+    transition: width 180ms ease;
+}
+.share-ai-caption-box {
+    display: grid;
+    gap: 8px;
+    padding: 10px;
+    border-radius: 10px;
+    background: var(--bg-inset);
+    border: 1px solid var(--border-subtle);
+}
+.share-ai-caption-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--accent);
+}
+.share-caption-tones {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+}
+.share-mini-btn {
+    height: 25px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border-default);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: 0.7rem;
+    font-weight: 500;
+    cursor: pointer;
+}
+.share-mini-btn.is-active,
+.share-mini-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+.share-ai-caption-text {
+    width: 100%;
+    min-height: 70px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-default);
+    border-radius: 8px;
+    color: var(--text-primary);
+    padding: 8px;
+    font: inherit;
+    font-size: 0.8rem;
+    line-height: 1.4;
+    resize: vertical;
+}
+.share-single-actions {
+    display: grid;
+    gap: 8px;
+}
 .share-social-label {
     font-size: 0.75rem;
     font-weight: 500;
@@ -2100,6 +2201,16 @@ select.form-input {
     font-size: 0.8125rem;
     justify-content: center;
     gap: 6px;
+}
+.share-bottom-row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.share-bottom-row .btn {
+    height: 38px;
+    padding: 0 12px;
+    font-size: 0.8125rem;
 }
 
 .brand-kit-bar {

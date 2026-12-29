@@ -476,7 +476,7 @@
                             <button type="button" class="btn btn-primary" id="modal-download-btn" onclick="downloadClip()" style="flex: 1;">
                                 <i class="fa-solid fa-download"></i> Download
                             </button>
-                            <button type="button" class="btn btn-secondary" onclick="shareClip(window.currentClipTitle || 'Clip', window.currentClipUrl || window.location.href)" style="flex: 1;">
+                            <button type="button" class="btn btn-secondary" onclick="shareClip(window.currentClipTitle || 'Clip', window.currentClipUrl || window.location.href, window.currentClipIndex)" style="flex: 1;">
                                 <i class="fa-solid fa-share-nodes"></i> Share
                             </button>
                         </div>
@@ -520,33 +520,62 @@
         </div>
     </div>
 
-    <!-- Publish Modal -->
-    <div class="modal-overlay" id="publish-modal" onclick="closePublishModal(event)" style="display: none; z-index: 2000;">
-        <div class="modal-card" style="max-width: 360px; max-height: none; height: auto; padding: 20px; border-radius: 14px;">
+    <!-- Unified Single-Step Share Modal -->
+    <div class="modal-overlay" id="publish-modal" onclick="closePublishModal(event)" style="display: none; z-index: 2500;">
+        <div class="modal-card share-single-card" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
             <button class="modal-close" onclick="closePublishModalForce()" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
-            <div style="text-align: center; margin-bottom: 14px;">
-                <h2 class="text-title" style="font-size: 1.05rem;">Share video</h2>
-                <p class="text-body" id="share-video-status" style="margin-top: 6px; font-size: 0.8125rem;">Post directly to X, TikTok, or Shorts — or download the MP4.</p>
+            <div class="share-single-head">
+                <span class="share-single-badge" id="share-modal-badge"><i class="fa-solid fa-share-nodes"></i> Ready to share</span>
+                <h2 class="text-title" id="share-modal-title" style="font-size: 1.05rem; margin: 4px 0 2px;">Share clip</h2>
+                <p class="text-body" id="share-video-status" style="margin: 0; font-size: 0.8125rem;">Caption is ready — pick TikTok, X, Shorts, or Share via phone apps.</p>
             </div>
-            <div style="display: flex; flex-direction: column; gap: var(--space-3);">
-                <div class="share-social-label">Post MP4 directly</div>
+            <div class="share-progress-wrap" id="share-progress-wrap" style="display: none;">
+                <div class="share-progress-row">
+                    <span id="share-progress-stage">Preparing MP4...</span>
+                    <span id="share-progress-pct">0%</span>
+                </div>
+                <div class="share-progress-track">
+                    <div class="share-progress-fill" id="share-progress-fill"></div>
+                </div>
+            </div>
+            <div class="share-ai-caption-box" id="share-ai-caption-box">
+                <div class="share-ai-caption-head">
+                    <span>AI share caption</span>
+                    <div style="display: flex; gap: 6px;">
+                        <button type="button" class="share-mini-btn" id="share-refresh-caption-btn" onclick="generateSharedClipCaption(true)">Refresh</button>
+                        <button type="button" class="share-mini-btn" id="share-copy-caption-btn" onclick="copySharedClipCaption()">Copy</button>
+                    </div>
+                </div>
+                <div class="share-caption-tones" id="share-caption-tones">
+                    <button type="button" class="share-mini-btn is-active" onclick="setSharedCaptionTone('punchy', this)">Punchy</button>
+                    <button type="button" class="share-mini-btn" onclick="setSharedCaptionTone('viral hook', this)">Viral Hook</button>
+                    <button type="button" class="share-mini-btn" onclick="setSharedCaptionTone('storytelling', this)">Story</button>
+                    <button type="button" class="share-mini-btn" onclick="setSharedCaptionTone('funny witty', this)">Funny</button>
+                    <button type="button" class="share-mini-btn" onclick="setSharedCaptionTone('educational', this)">Educational</button>
+                </div>
+                <textarea id="share-ai-caption-text" class="share-ai-caption-text" placeholder="Clip caption & hashtags..."></textarea>
+            </div>
+            <div class="share-single-actions">
                 <div class="share-social-grid">
-                    <button type="button" class="btn btn-secondary share-social-btn" onclick="directShareToPlatform('x')">
-                        <i class="fa-brands fa-x-twitter"></i> X
-                    </button>
-                    <button type="button" class="btn btn-secondary share-social-btn" onclick="directShareToPlatform('tiktok')">
+                    <button type="button" class="btn btn-secondary share-social-btn" id="share-btn-tiktok" onclick="sharePreparedVideo('tiktok', this)">
                         <i class="fa-brands fa-tiktok"></i> TikTok
                     </button>
-                    <button type="button" class="btn btn-secondary share-social-btn" onclick="directShareToPlatform('youtube')">
+                    <button type="button" class="btn btn-secondary share-social-btn" id="share-btn-x" onclick="sharePreparedVideo('x', this)">
+                        <i class="fa-brands fa-x-twitter"></i> X
+                    </button>
+                    <button type="button" class="btn btn-secondary share-social-btn" id="share-btn-youtube" onclick="sharePreparedVideo('youtube', this)">
                         <i class="fa-brands fa-youtube"></i> Shorts
                     </button>
                 </div>
-                <button class="btn btn-primary btn-full" id="share-video-action" onclick="sharePreparedVideo()" hidden disabled>
-                    <i class="fa-solid fa-share-nodes"></i> Share via phone apps
-                </button>
-                <button class="btn btn-secondary btn-full" id="download-shared-video" onclick="downloadSharedVideo()" disabled>
-                    <i class="fa-solid fa-download"></i> Download MP4
-                </button>
+                <div class="share-bottom-row">
+                    <button type="button" class="btn btn-primary" id="share-video-action" onclick="sharePreparedVideo('', this)" style="flex: 1;">
+                        <i class="fa-solid fa-share-nodes"></i> Share via apps
+                    </button>
+                    <button type="button" class="btn btn-secondary" id="download-shared-video" onclick="downloadSharedVideo()">
+                        <i class="fa-solid fa-download"></i> Save MP4
+                    </button>
+                    <button type="button" class="btn btn-secondary" onclick="closePublishModalForce()">Done</button>
+                </div>
             </div>
         </div>
     </div>

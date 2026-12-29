@@ -260,19 +260,28 @@ function loadDownloadedClipsMap() {
     }
 }
 
-function isClipDownloaded(clipUrl) {
+function getDownloadedClipEntry(clipUrl) {
     const key = canonicalClipKey(clipUrl);
-    if (!key) return false;
+    if (!key) return null;
     const map = loadDownloadedClipsMap();
-    return Boolean(map[key]);
+    return map[key] || null;
 }
 
-function markClipDownloaded(clipUrl, filename) {
+function isClipDownloaded(clipUrl) {
+    return Boolean(getDownloadedClipEntry(clipUrl));
+}
+
+function markClipDownloaded(clipUrl, filename, localUri = '') {
     const key = canonicalClipKey(clipUrl);
     if (!key) return;
     try {
         const map = loadDownloadedClipsMap();
-        map[key] = { downloadedAt: Date.now(), filename: filename || 'clip.mp4' };
+        const prev = map[key] || {};
+        map[key] = {
+            downloadedAt: Date.now(),
+            filename: filename || prev.filename || 'clip.mp4',
+            localUri: localUri || prev.localUri || '',
+        };
         localStorage.setItem(DOWNLOADED_CLIPS_KEY, JSON.stringify(map));
     } catch (_e) {}
 }
@@ -1714,7 +1723,7 @@ function renderResults(resultData) {
                     <button type="button" class="clip-tool" onclick="copyClipSocialCaption(${index}, this)">Copy post</button>
                     ${clipTranscriptText ? `<button type="button" class="clip-tool" onclick="downloadClipSrt(${index})">SRT</button>` : ''}
                     <button type="button" class="clip-tool" onclick="sendClipToWorkspace(${index})">Draft</button>
-                    <button type="button" class="clip-tool clip-tool-accent" onclick="openClipSocialExport(${index})">Export MP4</button>
+                    <button type="button" class="clip-tool clip-tool-accent" onclick="openClipSocialExport(${index})" title="Schedule or auto-post if connected">Schedule</button>
                 </div>
             </div>
         `;
@@ -2008,6 +2017,7 @@ function formatClipDuration(totalSec) {
 function openVideoModal(clipIndex) {
     const clip = window.currentClips[clipIndex];
     if (!clip) return;
+    window.currentClipIndex = clipIndex;
     const rawClipUrl = clip.clipUrl || clip.clip_url || '';
     const url = rawClipUrl ? (rawClipUrl.startsWith('/') ? `${MODAL_BASE_URL}${rawClipUrl}` : rawClipUrl) : '';
     const title = clip.hookType ? `${clip.hookType} Hook` : `Clip ${clipIndex + 1}`;
@@ -2098,6 +2108,7 @@ function closeVideoModalForce() {
     modal.classList.remove('active');
     window.currentClipUrl = '';
     window.currentClipTitle = '';
+    window.currentClipIndex = null;
 }
 
 // Download helper: constructs backend attachment URL that forces direct device download
@@ -2132,19 +2143,19 @@ async function directDownloadClip(clipUrl, clipTitle, btnEl, clipIndex = null) {
     const safeTitle = (clipTitle || "clipz-video").replace(/[^a-zA-Z0-9_\-]/gi, '_').toLowerCase();
     const downloadUrl = getDirectDownloadUrl(clipUrl, safeTitle);
 
-    const finishSuccess = () => {
-        markClipDownloaded(clipUrl, `${safeTitle}.mp4`);
+    const finishSuccess = (localUri = '') => {
+        markClipDownloaded(clipUrl, `${safeTitle}.mp4`, localUri);
         updateClipDownloadedUi(clipUrl, clipTitle);
     };
 
     if (window.ClipzAppBridge && typeof window.ClipzAppBridge.hasRemoteDownloader === "function" && window.ClipzAppBridge.hasRemoteDownloader()) {
         try {
-            await window.ClipzAppBridge.downloadRemoteMedia(downloadUrl, `${safeTitle}.mp4`, (pct) => {
+            const dlRes = await window.ClipzAppBridge.downloadRemoteMedia(downloadUrl, `${safeTitle}.mp4`, (pct) => {
                 if (btnEl && typeof pct === 'number') {
                     btnEl.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${pct}%`;
                 }
             });
-            finishSuccess();
+            finishSuccess((dlRes && dlRes.local_uri) || '');
             return true;
         } catch (e) {
             console.error("In-app clip download failed:", e);
@@ -2220,115 +2231,250 @@ async function downloadClip() {
     await directDownloadClip(window.currentClipUrl, safeTitle, btn);
 }
 
-// Social
+// Unified Single-Step Clip Sharing
 let currentShareFile = null;
 let currentShareTitle = '';
 let currentShareUrl = '';
 let currentShareCaption = '';
+let currentShareClipIndex = null;
+let currentShareCaptionTone = 'punchy';
+
+function setShareProgressUi(visible, pct = 0, stage = '') {
+    const wrap = document.getElementById('share-progress-wrap');
+    const stageEl = document.getElementById('share-progress-stage');
+    const pctEl = document.getElementById('share-progress-pct');
+    const fillEl = document.getElementById('share-progress-fill');
+    if (wrap) wrap.style.display = visible ? 'grid' : 'none';
+    const cleanPct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+    if (fillEl) fillEl.style.width = `${cleanPct}%`;
+    if (pctEl) pctEl.textContent = `${cleanPct}%`;
+    if (stageEl && stage) stageEl.textContent = stage;
+}
+
+function setSharedCaptionTone(tone, btnEl) {
+    currentShareCaptionTone = tone || 'punchy';
+    document.querySelectorAll('#share-caption-tones button').forEach((b) => b.classList.remove('is-active'));
+    if (btnEl) btnEl.classList.add('is-active');
+    generateSharedClipCaption(true);
+}
+
+function copySharedClipCaption() {
+    const ta = document.getElementById('share-ai-caption-text');
+    const btn = document.getElementById('share-copy-caption-btn');
+    const text = (ta?.value || currentShareCaption || '').trim();
+    if (!text) return;
+    navigator.clipboard.writeText(text).then(() => {
+        if (btn) {
+            const orig = btn.textContent;
+            btn.textContent = 'Copied';
+            setTimeout(() => { btn.textContent = orig; }, 1400);
+        }
+    }).catch(() => {});
+}
+
+async function generateSharedClipCaption(force = false) {
+    const ta = document.getElementById('share-ai-caption-text');
+    const refreshBtn = document.getElementById('share-refresh-caption-btn');
+    const clip = typeof currentShareClipIndex === 'number' ? (window.currentClips || [])[currentShareClipIndex] : null;
+    const baseCaption = clip ? formatClipSocialPost(clip, currentShareClipIndex) : (currentShareCaption || currentShareTitle || '');
+    if (!ta) return;
+    if (!force) {
+        ta.value = baseCaption;
+        return;
+    }
+    const transcript = clip ? (clip.captions || []).map(c => c.word).join(' ').trim() : '';
+    const prevVal = ta.value;
+    if (refreshBtn) refreshBtn.disabled = true;
+    ta.value = 'Refreshing AI caption...';
+    try {
+        const resp = await fetch(`${MODAL_BASE_URL}/api/downloader/caption`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                title: currentShareTitle || (clip && clip.title) || 'Clip',
+                uploader: '',
+                platform: 'Clipz',
+                url: '',
+                description: (transcript || (clip && clip.viralReason) || baseCaption || '').slice(0, 440),
+                file_id: '',
+                tone: currentShareCaptionTone || 'punchy',
+            }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data.text) {
+            currentShareCaption = data.text;
+            ta.value = data.text;
+        } else {
+            ta.value = prevVal || baseCaption;
+        }
+    } catch (_err) {
+        ta.value = prevVal || baseCaption;
+    } finally {
+        if (refreshBtn) refreshBtn.disabled = false;
+    }
+}
 
 async function shareClip(title, url, clipIndex) {
     currentShareFile = null;
-    currentShareTitle = title || 'Clip';
+    currentShareClipIndex = typeof clipIndex === 'number' ? clipIndex : null;
+    const clip = currentShareClipIndex !== null ? (window.currentClips || [])[currentShareClipIndex] : null;
+    currentShareTitle = title || (clip && clip.title) || 'Clip';
     currentShareUrl = url || '';
-    const clip = typeof clipIndex === 'number' ? (window.currentClips || [])[clipIndex] : null;
-    currentShareCaption = clip ? formatClipSocialPost(clip, clipIndex) : (title || 'New clip from Clipz');
-    openPublishModal();
+    currentShareCaption = clip ? formatClipSocialPost(clip, currentShareClipIndex) : (currentShareTitle || 'New clip from Clipz');
+    currentShareCaptionTone = 'punchy';
+    document.querySelectorAll('#share-caption-tones button').forEach((b, idx) => b.classList.toggle('is-active', idx === 0));
+
+    const modalTitleEl = document.getElementById('share-modal-title');
+    if (modalTitleEl) modalTitleEl.textContent = tidyClipTitle(currentShareTitle, currentShareClipIndex || 0);
+    setShareProgressUi(false, 0, '');
+
+    const ta = document.getElementById('share-ai-caption-text');
+    if (ta) ta.value = currentShareCaption;
 
     const status = document.getElementById('share-video-status');
     const shareButton = document.getElementById('share-video-action');
     const downloadButton = document.getElementById('download-shared-video');
-    downloadButton.disabled = false;
+    if (downloadButton) downloadButton.disabled = false;
 
-    // Inside Clipz Android APK, native FileProvider shares the actual MP4 file to WhatsApp, TikTok, X, Shorts, Instagram.
     const hasNativeAppBridge = Boolean(window.ClipzAppBridge && typeof window.ClipzAppBridge.shareVideoFile === 'function' && window.ClipzAppBridge.isAvailable());
     const hasWebShare = typeof navigator.share === 'function';
 
     if (hasNativeAppBridge) {
-        status.textContent = 'Tap X, TikTok, Shorts, or Share via phone apps — your MP4 & copied caption open straight inside the app.';
-        shareButton.hidden = false;
-        shareButton.disabled = false;
+        if (status) status.textContent = 'Caption is ready — tap TikTok, X, Shorts, or Share via apps to post straight in the app.';
+        if (shareButton) {
+            shareButton.hidden = false;
+            shareButton.disabled = false;
+        }
     } else if (hasWebShare) {
-        status.textContent = 'Post straight to X, TikTok, or Shorts — or share via phone apps.';
-        shareButton.hidden = false;
-        shareButton.disabled = false;
+        if (status) status.textContent = 'Caption is ready — tap Share via apps or pick an option below.';
+        if (shareButton) {
+            shareButton.hidden = false;
+            shareButton.disabled = false;
+        }
     } else {
-        status.textContent = 'Post directly to X, TikTok, or Shorts — or download the MP4 to share anywhere.';
-        shareButton.hidden = true;
-        shareButton.disabled = true;
+        if (status) status.textContent = 'Caption is ready — copy it or click TikTok, X, or Shorts to save your MP4.';
+        if (shareButton) {
+            shareButton.hidden = true;
+            shareButton.disabled = true;
+        }
     }
+
+    openPublishModal();
 }
 
-async function sharePreparedVideo(targetApp = '') {
+async function sharePreparedVideo(targetApp = '', triggerBtn = null) {
     if (!currentShareUrl) return;
     const status = document.getElementById('share-video-status');
-    const btn = document.getElementById('share-video-action');
-    if (btn) btn.disabled = true;
+    const captionTa = document.getElementById('share-ai-caption-text');
+    const liveCaption = (captionTa?.value || currentShareCaption || currentShareTitle || '').trim();
+    const actionButtons = document.querySelectorAll('#publish-modal .share-social-btn, #share-video-action, #download-shared-video');
+    actionButtons.forEach((b) => { b.disabled = true; });
+    const origBtnHtml = triggerBtn ? triggerBtn.innerHTML : '';
+    const appLabel = targetApp === 'tiktok' ? 'TikTok' : targetApp === 'x' ? 'X' : targetApp === 'youtube' ? 'Shorts' : 'apps';
+    if (triggerBtn) {
+        triggerBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${appLabel}`;
+    }
+
     try {
-        if (window.ClipzAppBridge && typeof window.ClipzAppBridge.shareVideoFile === 'function' && window.ClipzAppBridge.isAvailable()) {
-            status.textContent = 'Preparing MP4 video & copying post caption...';
-            await window.ClipzAppBridge.shareVideoFile(
-                {
-                    videoUrl: currentShareUrl,
-                    title: currentShareTitle,
-                    caption: currentShareCaption,
-                    targetApp: targetApp || '',
-                },
-                (_pct, msg) => { if (msg) status.textContent = msg; }
-            );
+        try {
+            if (liveCaption && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                await navigator.clipboard.writeText(liveCaption).catch(() => {});
+            }
+        } catch (_) {}
+
+        if (window.ClipzAppBridge && window.ClipzAppBridge.isAvailable()) {
+            const localEntry = getDownloadedClipEntry(currentShareUrl);
+            if (localEntry && localEntry.localUri && typeof window.ClipzAppBridge.shareLocalUri === 'function') {
+                setShareProgressUi(true, 90, `Opening ${appLabel} with saved MP4...`);
+                try {
+                    await window.ClipzAppBridge.shareLocalUri(
+                        localEntry.localUri,
+                        currentShareTitle,
+                        targetApp || '',
+                        liveCaption,
+                    );
+                    setShareProgressUi(true, 100, `Opened ${appLabel} — caption copied!`);
+                    closePublishModalForce();
+                    return;
+                } catch (_localErr) {
+                    // Saved file may have been moved/deleted; fall back cleanly to shareVideoFile
+                }
+            }
+
+            if (typeof window.ClipzAppBridge.shareVideoFile === 'function') {
+                setShareProgressUi(true, 12, `Preparing MP4 for ${appLabel}...`);
+                if (status) status.textContent = `Preparing MP4 & copying caption for ${appLabel}...`;
+                await window.ClipzAppBridge.shareVideoFile(
+                    {
+                        videoUrl: currentShareUrl,
+                        title: currentShareTitle,
+                        caption: liveCaption,
+                        targetApp: targetApp || '',
+                    },
+                    (pct, msg) => {
+                        setShareProgressUi(true, pct || 35, msg || `Preparing MP4 for ${appLabel}...`);
+                        if (status && msg) status.textContent = msg;
+                    }
+                );
+                setShareProgressUi(true, 100, `Opened ${appLabel} — caption copied!`);
+                closePublishModalForce();
+                return;
+            }
+        }
+
+        if (typeof navigator.share === 'function') {
+            if (!currentShareFile && navigator.canShare) {
+                setShareProgressUi(true, 25, 'Fetching MP4 for share menu...');
+                if (status) status.textContent = 'Preparing MP4 for phone share menu...';
+                const resp = await fetch(getDirectDownloadUrl(currentShareUrl, currentShareTitle));
+                if (resp.ok) {
+                    const blob = await resp.blob();
+                    const safeTitle = currentShareTitle.replace(/[^a-zA-Z0-9_\-]/gi, '_').toLowerCase();
+                    const file = new File([blob], `${safeTitle || 'clip'}.mp4`, { type: 'video/mp4' });
+                    if (navigator.canShare({ files: [file] })) {
+                        currentShareFile = file;
+                    }
+                }
+                setShareProgressUi(true, 95, 'Opening share sheet...');
+            }
+            if (currentShareFile) {
+                await navigator.share({ title: currentShareTitle, text: liveCaption, files: [currentShareFile] });
+            } else {
+                await navigator.share({ title: currentShareTitle, text: liveCaption || currentShareTitle, url: buildClipShareUrl(currentShareUrl, currentShareTitle) });
+            }
             closePublishModalForce();
             return;
         }
-        if (!navigator.share) return;
-        if (!currentShareFile && navigator.canShare) {
-            status.textContent = 'Fetching MP4 for phone share sheet...';
-            const resp = await fetch(getDirectDownloadUrl(currentShareUrl, currentShareTitle));
-            if (resp.ok) {
-                const blob = await resp.blob();
-                const safeTitle = currentShareTitle.replace(/[^a-zA-Z0-9_\-]/gi, '_').toLowerCase();
-                const file = new File([blob], `${safeTitle || 'clip'}.mp4`, { type: 'video/mp4' });
-                if (navigator.canShare({ files: [file] })) {
-                    currentShareFile = file;
-                }
-            }
-        }
-        if (currentShareFile) {
-            await navigator.share({ title: currentShareTitle, files: [currentShareFile] });
-        } else {
-            await navigator.share({ title: currentShareTitle, text: currentShareCaption || currentShareTitle, url: buildClipShareUrl(currentShareUrl, currentShareTitle) });
-        }
-        closePublishModalForce();
+
+        // Desktop browser fallback: stay inside the same popup, copy caption, and save MP4 directly (no extra pages)
+        setShareProgressUi(true, 45, 'Copying caption & saving MP4...');
+        await directDownloadClip(currentShareUrl, currentShareTitle, null, currentShareClipIndex);
+        setShareProgressUi(true, 100, `MP4 saved & caption copied — ready to upload to ${appLabel}!`);
+        if (status) status.textContent = `MP4 saved & caption copied! Upload the MP4 directly in ${appLabel} and paste your caption.`;
     } catch (error) {
         if (error.name !== 'AbortError') {
             console.error('Video sharing failed:', error);
-            status.textContent = error.message || 'Download the MP4 to share it from your Gallery or Files app.';
+            setShareProgressUi(false, 0, '');
+            if (status) status.textContent = error.message || 'Save the MP4 below and share from your Gallery or Files app.';
         }
     } finally {
-        if (btn) btn.disabled = false;
+        actionButtons.forEach((b) => { b.disabled = false; });
+        if (triggerBtn && origBtnHtml) triggerBtn.innerHTML = origBtnHtml;
     }
 }
 
 async function downloadSharedVideo() {
     if (!currentShareUrl) return;
-    closePublishModalForce();
-    await directDownloadClip(currentShareUrl, currentShareTitle);
+    const btn = document.getElementById('download-shared-video');
+    setShareProgressUi(true, 20, 'Saving MP4 to downloads...');
+    const ok = await directDownloadClip(currentShareUrl, currentShareTitle, btn, currentShareClipIndex);
+    if (ok) {
+        setShareProgressUi(true, 100, 'Saved! Ready to share.');
+    }
 }
 
 function directShareToPlatform(platform) {
-    if (!currentShareUrl) return;
-    const url = currentShareUrl;
-    const title = currentShareTitle || 'New clip from Clipz';
-    const caption = currentShareCaption || title;
-    closePublishModalForce();
-    if (window.ClipzPublish && typeof window.ClipzPublish.openExportModal === 'function') {
-        window.ClipzPublish.openExportModal({
-            videoUrl: url,
-            title,
-            caption,
-            platform: platform || 'x',
-        });
-    } else {
-        window.location.href = '/workspace/?view=connections';
-    }
+    return sharePreparedVideo(platform || '');
 }
 
 function openPublishModal() {

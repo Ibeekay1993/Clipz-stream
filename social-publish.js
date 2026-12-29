@@ -311,9 +311,9 @@
                 statusEl.className = "cp-status";
                 statusEl.textContent = `Opens ${meta.label} on your phone with the actual MP4 video ready and your caption copied to clipboard.`;
             } else if (!hasCloudKey) {
-                submitBtn.textContent = `Export MP4 to ${meta.label}`;
+                submitBtn.textContent = `Save MP4 & copy caption`;
                 statusEl.className = "cp-status";
-                statusEl.textContent = "Server auto-post requires optional OAuth API keys in Modal (clipz-secrets). For instant zero-setup sharing, download the MP4 or use the Clipz Android app.";
+                statusEl.textContent = `Use the Share button to post straight through ${meta.label}, or click below to copy your caption and save the MP4.`;
             } else {
                 submitBtn.textContent = `Export MP4 to ${meta.label}`;
             }
@@ -397,6 +397,29 @@
                     submitBtn.disabled = false;
                     refreshUi();
                 }
+                return;
+            }
+            if (!hasCloudKey && !hasNativeShareBridge) {
+                submitBtn.disabled = true;
+                const capText = captionEl.value.trim();
+                try {
+                    if (capText && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+                        await navigator.clipboard.writeText(capText).catch(() => {});
+                    }
+                } catch {}
+                const safeName = (backdrop.querySelector("#cp-title").value.trim() || "clipz_video").replace(/[^a-zA-Z0-9_-]/g, "_");
+                const dlUrl = `${backendBase()}/api/download?url=${encodeURIComponent(videoUrl)}&name=${encodeURIComponent(safeName)}`;
+                const a = document.createElement("a");
+                a.href = dlUrl;
+                a.setAttribute("download", `${safeName}.mp4`);
+                a.style.display = "none";
+                document.body.appendChild(a);
+                a.click();
+                setTimeout(() => { try { a.remove(); } catch {} }, 800);
+                statusEl.className = "cp-status ok";
+                statusEl.textContent = "MP4 downloading & caption copied — ready to upload!";
+                submitBtn.textContent = "Downloaded & copied";
+                setTimeout(() => { submitBtn.disabled = false; refreshUi(); }, 1800);
                 return;
             }
             submitBtn.disabled = true;
