@@ -51,6 +51,7 @@ class ClipzNativeBridge(
     private val inspectExecutor = Executors.newFixedThreadPool(2)
     private val mediaJobExecutor = Executors.newFixedThreadPool(2)
     private val remoteMonitorExecutor = Executors.newSingleThreadExecutor()
+    private val updateExecutor = Executors.newSingleThreadExecutor()
     private val activeFgJobs = AtomicInteger(0)
     @Volatile private var activeMonitorJobId: String? = null
     @Volatile private var activeMonitorGen = 0
@@ -67,7 +68,6 @@ class ClipzNativeBridge(
     @Volatile
     private var initError: String? = null
 
-    // Released once the yt-dlp self-update check finishes (instant when cached < 12h).
     private val updateLatch = CountDownLatch(1)
 
     @Volatile
@@ -80,7 +80,15 @@ class ClipzNativeBridge(
                 FFmpeg.getInstance().init(context.applicationContext)
                 ytdlReady = true
                 Log.i(TAG, "youtubedl-android + FFmpeg initialized on device")
-                maybeUpdateYtdlp()
+                // Defer yt-dlp self-update check so app launch & initial downloads start at 0ms delay.
+                updateExecutor.execute {
+                    try {
+                        Thread.sleep(15_000L)
+                        maybeUpdateYtdlp()
+                    } catch (_: InterruptedException) {
+                        updateLatch.countDown()
+                    }
+                }
             } catch (e: Exception) {
                 initError = e.message ?: "Failed to initialize on-device extractor"
                 updateLatch.countDown()
@@ -224,15 +232,18 @@ class ClipzNativeBridge(
     private fun applyCommonOptions(
         req: YoutubeDLRequest,
         url: String,
-        useAltClient: Boolean = false,
+        useFallbackJsClient: Boolean = false,
         includeRemoteEjs: Boolean = true,
     ) {
         req.addOption("--no-playlist")
         req.addOption("--no-warnings")
         req.addOption("--no-update")
         req.addOption("--no-part")
-        req.addOption("--concurrent-fragments", "12")
-        req.addOption("--socket-timeout", "20")
+        // Force IPv4 so Android mobile/dual-stack networks never stall 20-60s waiting on IPv6 blackholes.
+        req.addOption("--force-ipv4")
+        req.addOption("--concurrent-fragments", "6")
+        req.addOption("--socket-timeout", "12")
+        req.addOption("--fragment-retries", "2")
         req.addOption("--retries", "2")
 
         val ytdlpCacheDir = File(context.cacheDir, "ytdlp_cache")
@@ -241,14 +252,16 @@ class ClipzNativeBridge(
         }
         req.addOption("--cache-dir", ytdlpCacheDir.absolutePath)
 
-        // youtubedl-android 0.18.1 already injects --js-runtimes quickjs:<binDir>/libqjs.so
-        // inside YoutubeDL.executeImpl(); enable remote EJS solver scripts for YouTube.
         if (isYouTube(url)) {
-            if (includeRemoteEjs) {
-                req.addOption("--remote-components", "ejs:github")
-            }
-            if (useAltClient) {
-                req.addOption("--extractor-args", "youtube:player_client=android_vr,android,ios,mweb,web")
+            if (!useFallbackJsClient) {
+                // Fast pass: native Android VR / Android / iOS clients resolve streams in ~1-2s without GitHub EJS fetch or QuickJS player decryption.
+                req.addOption("--extractor-args", "youtube:player_client=android_vr,android,ios")
+            } else {
+                // Fallback pass: full web/mweb JS solver only if native clients failed.
+                if (includeRemoteEjs) {
+                    req.addOption("--remote-components", "ejs:github")
+                }
+                req.addOption("--extractor-args", "youtube:player_client=mweb,web,tv_simply,android_vr,ios")
             }
         }
     }
@@ -263,17 +276,19 @@ class ClipzNativeBridge(
             text.contains("broken pipe")
     }
 
-    private fun <T> runWithYouTubeFallback(url: String, block: (useAltClient: Boolean) -> T): T {
+    private fun <T> runWithYouTubeFallback(url: String, block: (useFallbackJsClient: Boolean) -> T): T {
         return try {
             block(false)
         } catch (first: Exception) {
             if (isTransientNetworkError(first)) {
-                Log.w(TAG, "Transient network/DNS failure, waiting 2s before retry: ${cleanYtdlpError(first)}")
-                try { Thread.sleep(2000) } catch (_: InterruptedException) {}
-                return block(isYouTube(url))
+                Log.w(TAG, "Transient network/DNS failure, retrying once: ${cleanYtdlpError(first)}")
+                try { Thread.sleep(1500) } catch (_: InterruptedException) {}
+                return block(false)
             }
             if (!isYouTube(url)) throw first
-            Log.w(TAG, "Primary YouTube extraction failed (${cleanYtdlpError(first)}); retrying with alt player_client", first)
+            Log.w(TAG, "Fast YouTube client failed (${cleanYtdlpError(first)}); retrying JS fallback client", first)
+            emitProgress(9, "Switching to fallback YouTube resolver...")
+            awaitFreshExtractor(url)
             block(true)
         }
     }
@@ -355,7 +370,6 @@ class ClipzNativeBridge(
                 }
 
                 ensureReady()
-                awaitFreshExtractor(url)
                 val info = runWithYouTubeFallback(url) { useAltClient ->
                     val req = YoutubeDLRequest(url)
                     applyCommonOptions(req, url, useAltClient, includeRemoteEjs = false)
@@ -453,8 +467,7 @@ class ClipzNativeBridge(
             try {
                 withWakeLock("DownloadJob", fgTitle) {
                     ensureReady()
-                    awaitFreshExtractor(url)
-                    emitMonotonicProgress(maxProgress, 5, "Resolving video stream on your phone...", fgTitle)
+                    emitMonotonicProgress(maxProgress, 8, "Resolving video stream on your phone...", fgTitle)
                     val isAudio = quality == "audio_mp3"
                     val outTemplate = File(workDir, "%(title).60s.%(ext)s").absolutePath
 
@@ -489,11 +502,11 @@ class ClipzNativeBridge(
                             req.addOption("--audio-format", "mp3")
                             req.addOption("--audio-quality", "192K")
                         } else {
-                            // Prefer true 1080p/720p DASH H.264+AAC streams before progressive 360p MP4 fallbacks.
+                            // Prefer fast single-stream MP4 at requested HD resolution before split DASH+ffmpeg muxing.
                             val fmt = when (quality) {
-                                "480p_mp4" -> "bestvideo[height<=480][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=480]/best"
-                                "720p_mp4" -> "bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720]/best"
-                                else -> "bestvideo[height<=1080][height>=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][height>=720]+bestaudio/best[height<=1080][height>=720]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
+                                "480p_mp4" -> "best[height<=480][ext=mp4]/bestvideo[height<=480][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=480]/best"
+                                "720p_mp4" -> "best[height<=720][ext=mp4]/bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/best[height<=720]/best"
+                                else -> "best[height<=1080][height>=720][ext=mp4]/bestvideo[height<=1080][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080][ext=mp4]/best[ext=mp4]/best"
                             }
                             req.addOption("-f", fmt)
                             if (isYouTube(url)) {
@@ -846,7 +859,6 @@ class ClipzNativeBridge(
             try {
                 withWakeLock("ClipJob", fgTitle) {
                     ensureReady()
-                    awaitFreshExtractor(url)
 
                     var isLiveStream = false
                     var mediaDurationSec = 0
@@ -1301,6 +1313,12 @@ class ClipzNativeBridge(
             updateLatch.countDown()
             return
         }
+        // Never overwrite yt-dlp binaries while user-triggered downloads or clip jobs are running.
+        if (activeFgJobs.get() > 0) {
+            updateStatus = "deferred_busy"
+            updateLatch.countDown()
+            return
+        }
         try {
             for (channel in listOf(YoutubeDL.UpdateChannel.NIGHTLY, YoutubeDL.UpdateChannel.STABLE)) {
                 try {
@@ -1319,10 +1337,10 @@ class ClipzNativeBridge(
         }
     }
 
-    /** YouTube breaks often, so wait (bounded) for the self-update only when cache expired. */
+    /** Only wait briefly for background extractor update during fallback retries. */
     private fun awaitFreshExtractor(url: String) {
         if (isYouTube(url)) {
-            updateLatch.await(5, TimeUnit.SECONDS)
+            updateLatch.await(3, TimeUnit.SECONDS)
         }
     }
 

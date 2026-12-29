@@ -1,12 +1,12 @@
 {
-  "versionCode": 14,
-  "versionName": "1.13",
+  "versionCode": 15,
+  "versionName": "1.14",
   "apkUrl": "https://studio.claimspilot.online/clipz-android.apk",
   "highlights": [
-    "One-step clip sharing with live AI captions, Copy, and direct TikTok, X & Shorts launch",
-    "Instant sharing for clips you already saved without re-downloading",
-    "Background clipping stays running cleanly when your screen locks or you switch apps",
-    "Crisper 1080p HD clips with two-speaker split-screen framing and AI B-roll cutaways"
+    "Faster YouTube stream lookup so downloads start right away instead of waiting at 6%",
+    "One-step clip sharing with AI captions and direct TikTok, X & Shorts handoff",
+    "Instant sharing for saved clips without re-downloading",
+    "Background clipping with completion alerts and 1080p two-speaker framing"
   ],
-  "notes": "Single-step clip sharing with editable AI captions and direct TikTok/X/Shorts handoff, plus background clipping & 1080p quality upgrades."
+  "notes": "Faster YouTube phone stream startup, single-step clip sharing, and rock-solid download progress layout."
 }
