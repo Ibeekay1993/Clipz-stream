@@ -4,9 +4,84 @@ const DL_HISTORY_KEY = "clipz_downloader_history_v1";
 const DL_AUTOFILL_LAST_KEY = "clipz_dl_autofill_url_v1";
 
 let currentInspectedMedia = null;
+let currentInspectedSourceUrl = "";
 let downloaderYtServerEnabled = false;
 let downloaderAutoInspectTimer = null;
 let dlInspectInFlight = false;
+let activeInspectSeq = 0;
+let activeInspectController = null;
+let activeInspectUrl = "";
+let lastAutoInputInspectUrl = "";
+
+function extractCleanMediaUrl(rawText) {
+    if (!rawText || typeof rawText !== "string") return "";
+    const match = rawText.trim().match(/https?:\/\/[^\s<>"'()]+/i);
+    if (!match) return "";
+    const candidate = match[0].replace(/[.,;:!?)\]]+$/, "");
+    try {
+        const parsed = new URL(candidate);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+        return parsed.toString();
+    } catch (_err) {
+        return "";
+    }
+}
+
+function normalizeUrlForCompare(rawUrl) {
+    const clean = extractCleanMediaUrl(rawUrl);
+    if (clean) return clean.replace(/\/+$/, "");
+    return String(rawUrl || "").trim().replace(/\/+$/, "");
+}
+
+function clearLoadedMediaUi({ clearStatus = false } = {}) {
+    currentInspectedMedia = null;
+    currentInspectedSourceUrl = "";
+    currentDownloadedLocalUri = "";
+    currentDownloadedFilename = "";
+    currentDownloadedRemoteUrl = "";
+    currentDownloadedFileId = "";
+    prefetchedCaptionText = "";
+    const previewCard = document.getElementById("dl-preview-card");
+    const thumb = document.getElementById("dl-thumb");
+    const titleEl = document.getElementById("dl-video-title");
+    const authorEl = document.getElementById("dl-video-author");
+    const grid = document.getElementById("dl-options-grid");
+    if (previewCard) previewCard.style.display = "none";
+    if (thumb) {
+        thumb.removeAttribute("src");
+        thumb.style.display = "none";
+    }
+    if (titleEl) titleEl.textContent = "Video title";
+    if (authorEl) authorEl.textContent = "";
+    if (grid) grid.innerHTML = "";
+    if (clearStatus) {
+        hideStatus();
+        hideYouTubeAppNotice();
+    }
+}
+
+function cancelPendingInspect() {
+    activeInspectSeq += 1;
+    if (activeInspectController) {
+        try { activeInspectController.abort(); } catch (_e) {}
+        activeInspectController = null;
+    }
+    activeInspectUrl = "";
+    dlInspectInFlight = false;
+    const btn = document.getElementById("dl-inspect-btn");
+    if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fa-solid fa-magnifying-glass"></i> Fetch video';
+    }
+}
+
+function resetDownloaderButtonDefault() {
+    const btn = document.getElementById("dl-inspect-btn");
+    if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fa-solid fa-magnifying-glass"></i> Fetch video';
+    }
+}
 
 async function loadDownloaderCapabilities() {
     try {
@@ -23,26 +98,58 @@ document.addEventListener("DOMContentLoaded", () => {
     loadDownloaderCapabilities();
     const inputEl = document.getElementById("dl-url-input");
     if (inputEl) {
-        inputEl.addEventListener("paste", () => {
+        inputEl.addEventListener("paste", (e) => {
             clearTimeout(downloaderAutoInspectTimer);
-            downloaderAutoInspectTimer = setTimeout(() => {
-                const val = inputEl.value.trim();
+            const pastedRaw = (e.clipboardData && typeof e.clipboardData.getData === "function")
+                ? e.clipboardData.getData("text/plain") || e.clipboardData.getData("text") || ""
+                : "";
+            const pastedUrl = extractCleanMediaUrl(pastedRaw);
+            if (pastedUrl) {
+                e.preventDefault();
+                inputEl.value = pastedUrl;
+                lastAutoInputInspectUrl = pastedUrl;
                 onDlUrlChange();
-                if (/^https?:\/\/[^\s]+$/i.test(val)) {
-                    inspectVideoUrl(val);
+                inspectVideoUrl(pastedUrl);
+                return;
+            }
+            downloaderAutoInspectTimer = setTimeout(() => {
+                const rawVal = inputEl.value.trim();
+                const cleanUrl = extractCleanMediaUrl(rawVal);
+                if (cleanUrl && cleanUrl !== rawVal) {
+                    inputEl.value = cleanUrl;
                 }
-            }, 60);
+                onDlUrlChange();
+                if (cleanUrl) {
+                    lastAutoInputInspectUrl = cleanUrl;
+                    inspectVideoUrl(cleanUrl);
+                }
+            }, 50);
+        });
+        inputEl.addEventListener("input", (e) => {
+            if (e && (e.inputType === "insertFromPaste" || e.inputType === "insertReplacementText")) {
+                const cleanUrl = extractCleanMediaUrl(inputEl.value);
+                if (cleanUrl && normalizeUrlForCompare(cleanUrl) !== normalizeUrlForCompare(lastAutoInputInspectUrl)) {
+                    if (cleanUrl !== inputEl.value.trim()) inputEl.value = cleanUrl;
+                    lastAutoInputInspectUrl = cleanUrl;
+                    onDlUrlChange();
+                    inspectVideoUrl(cleanUrl);
+                }
+            }
         });
     }
     const params = new URLSearchParams(window.location.search);
     const rawUrl = (params.get("url") || "").trim();
     const rawText = (params.get("text") || "").trim();
-    const extractedFromText = (rawText.match(/https?:\/\/[^\s]+/i) || [""])[0].trim();
-    const incomingUrl = rawUrl || extractedFromText;
+    const incomingUrl = extractCleanMediaUrl(rawUrl) || extractCleanMediaUrl(rawText);
     if (incomingUrl) {
+        // Strip transient ?url= query so later OS tab/WebView reloads never re-fetch an old video.
+        try {
+            window.history.replaceState(null, "", window.location.pathname || "/downloader.html");
+        } catch (_e) {}
         const input = document.getElementById("dl-url-input");
         if (input) {
             input.value = incomingUrl;
+            lastAutoInputInspectUrl = incomingUrl;
             onDlUrlChange();
             inspectVideoUrl(incomingUrl);
         }
@@ -50,6 +157,14 @@ document.addEventListener("DOMContentLoaded", () => {
         autoDetectClipboardForDownloader();
     }
     window.addEventListener("focus", autoDetectClipboardForDownloader);
+    window.addEventListener("clipz:app-focus", autoDetectClipboardForDownloader);
+    window.addEventListener("pageshow", (event) => {
+        if (event && event.persisted && !activeInspectController) {
+            dlInspectInFlight = false;
+            resetDownloaderButtonDefault();
+        }
+        autoDetectClipboardForDownloader();
+    });
     document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") autoDetectClipboardForDownloader();
     });
@@ -65,14 +180,16 @@ function autoDetectClipboardForDownloader() {
     if (!input) return;
     // Never overwrite an active/loaded/downloaded video or interrupt a live download modal
     if (input.value.trim() || currentInspectedMedia || hasModalOpen || dlInspectInFlight) return;
+    const seqAtStart = activeInspectSeq;
     window.ClipzClipboard.peekClipboard({ respectDismissed: true }).then((found) => {
         if (!found || !found.url) return;
-        if (input.value.trim() || currentInspectedMedia || dlInspectInFlight) return;
+        if (seqAtStart !== activeInspectSeq || input.value.trim() || currentInspectedMedia || dlInspectInFlight) return;
         try {
             if (sessionStorage.getItem(DL_AUTOFILL_LAST_KEY) === found.url) return;
             sessionStorage.setItem(DL_AUTOFILL_LAST_KEY, found.url);
         } catch (_e) {}
         input.value = found.url;
+        lastAutoInputInspectUrl = found.url;
         onDlUrlChange();
         if (typeof window.ClipzClipboard.refreshBanner === "function") {
             window.ClipzClipboard.refreshBanner();
@@ -83,18 +200,18 @@ function autoDetectClipboardForDownloader() {
 }
 
 window.ClipzDownloaderLoadUrl = function loadUrlFromBanner(rawUrl) {
-    const cleanUrl = String(rawUrl || "").trim();
+    const cleanUrl = extractCleanMediaUrl(rawUrl) || String(rawUrl || "").trim();
     if (!cleanUrl) return;
     closeDownloadModal();
     try { sessionStorage.setItem(DL_AUTOFILL_LAST_KEY, cleanUrl); } catch (_e) {}
     const input = document.getElementById("dl-url-input");
     if (input) {
         input.value = cleanUrl;
+        lastAutoInputInspectUrl = cleanUrl;
         onDlUrlChange();
     }
     try {
-        const nextQuery = `?url=${encodeURIComponent(cleanUrl)}`;
-        window.history.replaceState(null, "", `/downloader.html${nextQuery}`);
+        window.history.replaceState(null, "", "/downloader.html");
     } catch (_e) {}
     if (window.ClipzClipboard && typeof window.ClipzClipboard.refreshBanner === "function") {
         window.ClipzClipboard.refreshBanner();
@@ -102,6 +219,26 @@ window.ClipzDownloaderLoadUrl = function loadUrlFromBanner(rawUrl) {
     window.scrollTo({ top: 0, behavior: "smooth" });
     inspectVideoUrl(cleanUrl);
 };
+
+function clearDlInput() {
+    const input = document.getElementById("dl-url-input");
+    if (input) {
+        input.value = "";
+        input.focus();
+    }
+    lastAutoInputInspectUrl = "";
+    cancelPendingInspect();
+    clearLoadedMediaUi({ clearStatus: true });
+    onDlUrlChange();
+    try {
+        if (window.location.search) {
+            window.history.replaceState(null, "", window.location.pathname || "/downloader.html");
+        }
+    } catch (_e) {}
+    if (window.ClipzClipboard && typeof window.ClipzClipboard.refreshBanner === "function") {
+        window.ClipzClipboard.refreshBanner();
+    }
+}
 
 function detectPlatformLabel(rawUrl) {
     try {
@@ -127,8 +264,30 @@ function onDlUrlChange() {
     const input = document.getElementById("dl-url-input");
     const pill = document.getElementById("dl-detected-pill");
     const text = document.getElementById("dl-detected-text");
+    const clearBtn = document.getElementById("dl-clear-btn");
     if (!input || !pill || !text) return;
     const rawVal = input.value.trim();
+    if (clearBtn) {
+        clearBtn.classList.toggle("visible", rawVal.length > 0);
+    }
+    const normalizedInput = normalizeUrlForCompare(rawVal);
+    if (activeInspectUrl && normalizedInput !== normalizeUrlForCompare(activeInspectUrl)) {
+        cancelPendingInspect();
+        hideStatus();
+    }
+    if (currentInspectedMedia) {
+        const normSource = normalizeUrlForCompare(currentInspectedSourceUrl);
+        const normMedia = normalizeUrlForCompare(currentInspectedMedia.url);
+        const normPage = normalizeUrlForCompare(currentInspectedMedia.webpage_url);
+        const stillMatches = Boolean(normalizedInput) && (
+            normalizedInput === normSource ||
+            normalizedInput === normMedia ||
+            normalizedInput === normPage
+        );
+        if (!stillMatches) {
+            clearLoadedMediaUi({ clearStatus: !dlInspectInFlight });
+        }
+    }
     const platform = detectPlatformLabel(rawVal);
     if (platform) {
         text.textContent = `${platform} link detected`;
@@ -150,9 +309,14 @@ async function pasteFromClipboard() {
         const clipText = (await navigator.clipboard.readText() || "").trim();
         const input = document.getElementById("dl-url-input");
         if (input && clipText) {
-            input.value = clipText;
+            const cleanUrl = extractCleanMediaUrl(clipText) || clipText;
+            input.value = cleanUrl;
+            lastAutoInputInspectUrl = cleanUrl;
             onDlUrlChange();
             input.focus();
+            if (extractCleanMediaUrl(cleanUrl)) {
+                inspectVideoUrl(cleanUrl);
+            }
         }
     } catch (_err) {
         showStatus("Clipboard permission was blocked. Press Ctrl+V (or long-press Paste) inside the box.", true);
@@ -213,12 +377,17 @@ function escapeHtml(value) {
 async function handleInspectSubmit(event) {
     if (event && event.preventDefault) event.preventDefault();
     const input = document.getElementById("dl-url-input");
-    const url = input ? input.value.trim() : "";
-    if (!url) {
+    const rawVal = input ? input.value.trim() : "";
+    const cleanUrl = extractCleanMediaUrl(rawVal) || rawVal;
+    if (!cleanUrl) {
         showStatus("Please paste a video link first.", true);
         return;
     }
-    await inspectVideoUrl(url);
+    if (input && cleanUrl !== rawVal) {
+        input.value = cleanUrl;
+        onDlUrlChange();
+    }
+    await inspectVideoUrl(cleanUrl);
 }
 
 function hideYouTubeAppNotice() {
@@ -244,16 +413,37 @@ function showYouTubeAppNotice() {
     text.textContent = "Kindly download the app — YouTube links run free in the Clipz Android app.";
 }
 
-async function inspectVideoUrl(url) {
+async function inspectVideoUrl(rawUrl) {
+    const url = extractCleanMediaUrl(rawUrl) || String(rawUrl || "").trim();
+    if (!url) return;
+
+    const reqSeq = ++activeInspectSeq;
+    if (activeInspectController) {
+        try { activeInspectController.abort(); } catch (_e) {}
+    }
+    const controller = new AbortController();
+    activeInspectController = controller;
+    activeInspectUrl = url;
     dlInspectInFlight = true;
+
+    clearLoadedMediaUi({ clearStatus: false });
+
     const btn = document.getElementById("dl-inspect-btn");
-    const previewCard = document.getElementById("dl-preview-card");
-    if (previewCard) previewCard.style.display = "none";
+    const input = document.getElementById("dl-url-input");
+    if (input && input.value.trim() !== url) {
+        input.value = url;
+    }
+
     const isYt = /(?:youtube\.com|youtu\.be)\//i.test(url);
     const hasNative = window.ClipzAppBridge && window.ClipzAppBridge.isAvailable();
     if (isYt && !hasNative && !downloaderYtServerEnabled) {
-        dlInspectInFlight = false;
-        showYouTubeAppNotice();
+        if (reqSeq === activeInspectSeq) {
+            activeInspectController = null;
+            activeInspectUrl = "";
+            dlInspectInFlight = false;
+            resetDownloaderButtonDefault();
+            showYouTubeAppNotice();
+        }
         return;
     }
     if (btn) {
@@ -261,6 +451,13 @@ async function inspectVideoUrl(url) {
         btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Checking...';
     }
     showStatus("Inspecting video link & available formats...", false, true);
+
+    const isStillCurrent = () => {
+        if (reqSeq !== activeInspectSeq) return false;
+        const currentRaw = document.getElementById("dl-url-input")?.value?.trim() || "";
+        if (!currentRaw) return false;
+        return normalizeUrlForCompare(currentRaw) === normalizeUrlForCompare(url);
+    };
 
     try {
         const canNative = Boolean(window.ClipzAppBridge && window.ClipzAppBridge.isAvailable());
@@ -272,7 +469,9 @@ async function inspectVideoUrl(url) {
         if (preferPhone) {
             showStatus("Inspecting YouTube video directly on your phone...", false, true);
             const data = await window.ClipzAppBridge.inspectYouTube(url);
+            if (!isStillCurrent()) return;
             currentInspectedMedia = data;
+            currentInspectedSourceUrl = url;
             hideStatus();
             renderInspectedPreview(data);
             saveToHistory({
@@ -286,14 +485,18 @@ async function inspectVideoUrl(url) {
         const res = await fetch(`${MODAL_BASE_URL}/api/downloader/inspect`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ url })
+            body: JSON.stringify({ url }),
+            signal: controller.signal
         });
         const data = await res.json().catch(() => ({}));
+        if (!isStillCurrent()) return;
         if (!res.ok) {
             if (canNative && window.ClipzAppBridge.isSupportedOnDeviceUrl(url)) {
                 showStatus("Trying direct phone inspection...", false, true);
                 const nativeData = await window.ClipzAppBridge.inspectYouTube(url);
+                if (!isStillCurrent()) return;
                 currentInspectedMedia = nativeData;
+                currentInspectedSourceUrl = url;
                 hideStatus();
                 renderInspectedPreview(nativeData);
                 saveToHistory({
@@ -311,6 +514,7 @@ async function inspectVideoUrl(url) {
             throw new Error(data.detail || "Could not fetch video details. Check that the link is public.");
         }
         currentInspectedMedia = data;
+        currentInspectedSourceUrl = url;
         hideStatus();
         renderInspectedPreview(data);
         saveToHistory({
@@ -320,19 +524,22 @@ async function inspectVideoUrl(url) {
             savedAt: Date.now()
         });
     } catch (err) {
+        if (err && err.name === "AbortError") return;
+        if (!isStillCurrent()) return;
         if (isYt && !window.ClipzNative) {
             showYouTubeAppNotice();
         } else {
             showStatus(err.message || "Unable to inspect this video link. Please try again.", true);
         }
     } finally {
-        dlInspectInFlight = false;
-        if (btn) {
-            btn.disabled = false;
-            btn.innerHTML = '<i class="fa-solid fa-magnifying-glass"></i> Fetch Video';
-        }
-        if (window.ClipzClipboard && typeof window.ClipzClipboard.refreshBanner === "function") {
-            window.ClipzClipboard.refreshBanner();
+        if (reqSeq === activeInspectSeq) {
+            activeInspectController = null;
+            activeInspectUrl = "";
+            dlInspectInFlight = false;
+            resetDownloaderButtonDefault();
+            if (window.ClipzClipboard && typeof window.ClipzClipboard.refreshBanner === "function") {
+                window.ClipzClipboard.refreshBanner();
+            }
         }
     }
 }
@@ -350,11 +557,11 @@ function renderInspectedPreview(media) {
     const grid = document.getElementById("dl-options-grid");
 
     if (thumb) {
+        thumb.removeAttribute("src");
         if (media.thumbnail) {
             thumb.src = media.thumbnail;
             thumb.style.display = "block";
         } else {
-            thumb.removeAttribute("src");
             thumb.style.display = "none";
         }
     }
